@@ -202,7 +202,7 @@ object PhoneTools {
             put("path", buildJsonObject { put("type", "string"); put("description", "应用私有文件相对路径，如 notes/todo.md") })
             put("content", buildJsonObject { put("type", "string") })
         })
-        domain("phone_screen", "屏幕：read 读取当前前台应用与屏幕可见文本 / back 返回键 / home 主页 / recents 最近任务（需用户在设置「系统能力」中启用澄言屏幕服务）", listOf("read", "back", "home", "recents"), buildJsonObject { })
+        domain("phone_screen", "屏幕：read 读前台应用与屏幕可见文本 / capture 截取当前屏幕（画面直接返回给你看）/ back 返回 / home 主页 / recents 最近任务。走 Shizuku 或无线调试任一通道，**不需要无障碍**", listOf("read", "capture", "back", "home", "recents"), buildJsonObject { })
         domain("phone_sys", "系统能力：shizuku_grant 通过 Shizuku（shell 级）授予本应用被系统限制的权限，如 READ_SMS/SEND_SMS/READ_CALL_LOG（需已安装并授权 Shizuku）", listOf("shizuku_grant"), buildJsonObject { })
         domain("workspace", "工作区：AI 文件根目录（用户可在输入框选择手机任意文件夹，默认应用内）。list 列目录 / read 读文件 / write 写文件 / mkdir 建目录 / delete 删除，path 为相对工作区路径", listOf("list", "read", "write", "mkdir", "delete"), buildJsonObject {
             put("path", buildJsonObject { put("type", "string"); put("description", "相对路径，如 reports/周报.md；read 默认 index.md 可省略") })
@@ -218,7 +218,7 @@ object PhoneTools {
         domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string") })
         })
-        domain("virtual_screen", "后台虚拟屏：在看不见的独立屏上操作应用，不干扰用户主屏。create 创建（可带 w/h/dpi）/ status 查询 / top 查当前顶层 Activity / launch 启动应用（pkg 必需，activity 可选）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏 / destroy 销毁。需要 Shizuku 或无线调试 ADB 授权", listOf("create", "status", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
+        domain("virtual_screen", "后台虚拟屏：在用户看不见的独立屏上操作应用，不干扰主屏。create 创建（可带 w/h/dpi）/ status 查询 / channels 查可用特权通道 / top 查顶层 Activity / launch 启动应用（pkg 必需）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏（画面直接返回给你看）/ destroy 销毁。**只需 Shizuku 或无线调试 ADB 任意一个通道，不需要无障碍，也不需要同时开启**", listOf("create", "status", "channels", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.tencent.mm") })
             put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名") })
             put("x", buildJsonObject { put("type", "number") })
@@ -254,7 +254,7 @@ object PhoneTools {
                 "phone_apps" -> apps(context, action, args)
                 "phone_device" -> device(context, action, args)
                 "phone_files" -> files(context, action, args)
-                "phone_screen" -> screen(action)
+                "phone_screen" -> screen(context, action)
                 "phone_sys" -> sys(context, action)
                 "workspace" -> workspace(action, args)
                 "adb_shell" -> adbShell(action, args)
@@ -753,26 +753,96 @@ object PhoneTools {
         }
     }
 
-    /* ---------- phone_screen：屏幕读取与全局动作（真实无障碍能力） ---------- */
+    /* ---------- phone_screen：屏幕读取 / 全局动作 / 截图 ----------
+     * 🔴 铁律：**不依赖无障碍**。读屏用 dumpsys + uiautomator dump，动作用 input keyevent，
+     *    二者都走 [PrivilegedShell]（Shizuku / 无线调试 / USB / Root 任一即可）。
+     *    无障碍只在已启用时作为"更快的补充"，绝不是前置条件。
+     */
 
-    private fun screen(action: String): ToolOutcome {
+    private fun screen(context: Context, action: String): ToolOutcome {
+        if (action == "capture") {
+            val bytes = kotlinx.coroutines.runBlocking { VirtualScreenManager.screenshotMainScreen(context) }
+                ?: return ToolOutcome("截图失败：没有可用的特权通道。\n" + PrivilegedShell.hint())
+            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            return ToolOutcome("已截取当前屏幕（${bytes.size / 1024} KB）。画面见附图。", b64)
+        }
         return when (action) {
-            "read" -> {
-                val svc = com.chengyan.app.service.ChengYanAccessibilityService.instance
-                if (svc == null) {
-                    ToolOutcome("无障碍屏幕服务未启用。请告知用户：设置 → 系统能力 → 屏幕服务 → 去启用。")
-                } else {
-                    val pkg = com.chengyan.app.service.ChengYanAccessibilityService.lastPkg
-                    val text = com.chengyan.app.service.ChengYanAccessibilityService.lastText
-                    if (text.isBlank()) ToolOutcome("前台应用：${pkg ?: "未知"}；暂未捕获窗口文本（可能刚切换，可重试 read）。")
-                    else ToolOutcome("前台应用：${pkg ?: "未知"}\n屏幕可见文本：\n$text")
+            "read" -> readScreen(context)
+            "back" -> pressKey("back", 4, "已执行返回。")
+            "home" -> pressKey("home", 3, "已回到主页。")
+            "recents" -> pressKey("recents", 187, "已打开最近任务。")
+            else -> ToolOutcome("未知 action：$action（支持 read / capture / back / home / recents）")
+        }
+    }
+
+    /** 按键：特权通道优先，无障碍兜底（都不行才报错并给出"开一个就行"的指引）。 */
+    private fun pressKey(accAction: String, keyCode: Int, okText: String): ToolOutcome {
+        runCatching {
+            PrivilegedShell.execBlocking("input keyevent $keyCode", 12_000)
+            return ToolOutcome(okText)
+        }
+        val acc = com.chengyan.app.service.ChengYanAccessibilityService.perform(accAction)
+        return if (acc) ToolOutcome("$okText（经无障碍服务）")
+        else ToolOutcome("无法执行：没有可用的特权通道，无障碍服务也未启用。\n" + PrivilegedShell.hint())
+    }
+
+    /**
+     * 读屏：先用 dumpsys 定位前台，再取可见文本。
+     * 文本来源优先级：无障碍缓存（最快）→ uiautomator dump（特权通道，不需要无障碍）。
+     */
+    private fun readScreen(context: Context): ToolOutcome {
+        val focus = runCatching {
+            PrivilegedShell.execBlocking(
+                "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -6", 15_000,
+            )
+        }.getOrNull()
+        val pkg = focus?.let {
+            Regex("""([\w.]+)/[\w.$]+""").find(it)?.groupValues?.get(1)
+        }
+
+        // ① 无障碍缓存（若已启用，最省时）
+        runCatching {
+            if (com.chengyan.app.service.ChengYanAccessibilityService.instance != null) {
+                val text = com.chengyan.app.service.ChengYanAccessibilityService.lastText
+                if (text.isNotBlank()) {
+                    val p = com.chengyan.app.service.ChengYanAccessibilityService.lastPkg ?: pkg
+                    return ToolOutcome("前台应用：${p ?: "未知"}\n屏幕可见文本（无障碍缓存）：\n$text")
                 }
             }
-            "back" -> ToolOutcome(if (com.chengyan.app.service.ChengYanAccessibilityService.perform("back")) "已执行返回。" else "无障碍服务未启用，无法执行返回。")
-            "home" -> ToolOutcome(if (com.chengyan.app.service.ChengYanAccessibilityService.perform("home")) "已回到主页。" else "无障碍服务未启用，无法执行主页动作。")
-            "recents" -> ToolOutcome(if (com.chengyan.app.service.ChengYanAccessibilityService.perform("recents")) "已打开最近任务。" else "无障碍服务未启用，无法执行最近任务。")
-            else -> ToolOutcome("未知 action：$action")
         }
+
+        // ② uiautomator dump（特权通道，完全不需要无障碍）
+        val dump = runCatching {
+            PrivilegedShell.execBlocking(
+                "uiautomator dump /data/local/tmp/cy_ui.xml >/dev/null 2>&1; " +
+                    "cat /data/local/tmp/cy_ui.xml 2>/dev/null | head -c 260000; rm -f /data/local/tmp/cy_ui.xml",
+                35_000,
+            )
+        }.getOrNull().orEmpty()
+
+        if (dump.isBlank() || !dump.contains("<hierarchy")) {
+            val head = focus?.trim()?.lines()?.firstOrNull()
+            return ToolOutcome(
+                buildString {
+                    append("前台应用：${pkg ?: "未知"}")
+                    if (!head.isNullOrBlank()) append("\n窗口焦点：$head")
+                    append("\n没能取到界面文本：")
+                    append(if (PrivilegedShell.canExec()) "uiautomator dump 本次无输出（界面可能在动画中，稍后重试）"
+                    else "没有可用的特权通道。\n" + PrivilegedShell.hint())
+                }
+            )
+        }
+
+        val texts = Regex("""text="([^"]+)"""").findAll(dump)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(200)
+            .toList()
+        return ToolOutcome(
+            "前台应用：${pkg ?: "未知"}\n屏幕可见文本（uiautomator，共 ${texts.size} 条）：\n" +
+                texts.joinToString("\n") { "· $it" }
+        )
     }
 
     /* ---------- phone_sys：Shizuku shell 级授权 ---------- */
@@ -878,20 +948,62 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
     val vsm = com.chengyan.app.net.VirtualScreenManager
     fun arg(key: String): String? = args[key]?.jsonPrimitive?.contentOrNull
     fun num(key: String, def: Int): Int = arg(key)?.toIntOrNull() ?: def
+
+    // 截图单独走：要把画面（base64）一并交给模型，而不是只给路径
+    if (action == "screenshot") {
+        val bytes = kotlinx.coroutines.runBlocking { vsm.screenshotBytes(context) }
+            ?: return ToolOutcome(
+                "截图失败：虚拟屏没有画面，也没有可用的截图通道。\n" +
+                    "先 create，再用 status/channels 确认通道；通道状态：${com.chengyan.app.net.PrivilegedShell.describe()}"
+            )
+        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        val saved = runCatching {
+            com.chengyan.app.data.WorkspaceManager.writeBytes(
+                context, "vscreen-${System.currentTimeMillis()}.png", bytes,
+            )
+        }.getOrNull()
+        val top = runCatching {
+            kotlinx.coroutines.runBlocking { vsm.topActivityNow(context) }
+        }.getOrNull()
+        return ToolOutcome(
+            buildString {
+                append("已截取后台虚拟屏（${bytes.size / 1024} KB）")
+                if (!top.isNullOrBlank()) append("，当前顶层：$top")
+                if (saved != null) append("\n已存到 $saved")
+                append("\n画面见附图。")
+            },
+            b64,
+        )
+    }
+
     return runCatching {
         kotlinx.coroutines.runBlocking {
             when (action) {
                 "create" -> {
                     val info = vsm.create(context, num("w", 720), num("h", 1600), 320)
-                    "虚拟屏已创建：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}），现在可用 launch 在其上启动应用"
+                    "虚拟屏已创建：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}），" +
+                        "引擎=${vsm.currentEngine.label}，通道=${com.chengyan.app.net.PrivilegedShell.describe()}。" +
+                        "现在可用 launch 在其上启动应用"
                 }
                 "status" -> {
                     val info = vsm.info(context)
-                    if (info == null) "虚拟屏未运行（可 create 创建）" else "虚拟屏运行中：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}）"
+                    buildString {
+                        if (info == null) append("虚拟屏未运行（可 create 创建）")
+                        else append("虚拟屏运行中：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}），引擎=${vsm.currentEngine.label}")
+                        append("\n特权通道：" + com.chengyan.app.net.PrivilegedShell.describe())
+                        vsm.lastErrorReason?.let { append("\n最近错误：$it") }
+                    }
+                }
+                "channels" -> {
+                    val rows = com.chengyan.app.net.PrivilegedShell.statuses()
+                    "特权通道（任意一个就够，不需要同时开）：\n" + rows.joinToString("\n") {
+                        "· ${it.kind.label}：${if (it.ready) "✅ 可用" else "❌ 不可用"} — ${it.detail}"
+                    } + "\n\n无障碍服务：${if (com.chengyan.app.service.ChengYanAccessibilityService.instance != null) "已启用（可选，不必要）" else "未启用（不影响本功能）"}"
                 }
                 "top" -> {
                     vsm.ensureDisplay(context)
-                    vsm.topActivity(context)?.let { "后台屏顶层 Activity：$it" } ?: "后台屏当前没有顶层 Activity（可能还没 launch 应用）"
+                    vsm.topActivityNow(context)?.let { "后台屏顶层 Activity：$it" }
+                        ?: "后台屏当前没有顶层 Activity（可能还没 launch 应用）"
                 }
                 "launch" -> {
                     val pkg = arg("pkg") ?: return@runBlocking "launch 需要 pkg"
@@ -907,7 +1019,6 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                     val kc = arg("keycode") ?: return@runBlocking "key 需要 keycode"
                     vsm.key(context, kc)
                 }
-                "screenshot" -> vsm.screenshot(context)
                 "destroy" -> vsm.destroy(context)
                 else -> "未知 action：$action"
             }

@@ -104,6 +104,28 @@ object WorkspaceManager {
         return "已写入 $name（${content.length} 字符）"
     }
 
+    /**
+     * 写二进制（截图/音视频落盘）。SAF 目录按 mime 建文件，应用内直接写字节。
+     * 返回可直接展示给模型的落盘说明。
+     */
+    fun writeBytes(ctx: Context, subPath: String, bytes: ByteArray, mime: String = "image/png"): String {
+        val rel = rel(subPath)
+        if (treeUri(ctx) == null) {
+            val f = java.io.File(appRoot(ctx), rel)
+            f.parentFile?.mkdirs()
+            f.writeBytes(bytes)
+            return "应用工作区 /$rel（${bytes.size / 1024} KB）"
+        }
+        val parent = descend(ctx, rel.substringBeforeLast('/', ""))
+        val name = rel.substringAfterLast('/')
+        val existing = parent.findFile(name)
+        val f = if (existing != null) existing
+        else parent.createFile(mime, name) ?: throw IllegalStateException("创建失败（父目录不可写？）：$rel")
+        ctx.contentResolver.openOutputStream(f.uri, "wt")?.use { it.write(bytes) }
+            ?: throw IllegalStateException("写入失败：$rel")
+        return "$name（${bytes.size / 1024} KB，位于所选工作区）"
+    }
+
     fun mkdir(ctx: Context, subPath: String): String {
         val rel = rel(subPath)
         if (treeUri(ctx) == null) {

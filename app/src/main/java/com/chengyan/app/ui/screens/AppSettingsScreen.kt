@@ -120,7 +120,14 @@ fun AppSettingsSheet(
                     }
                     "skills" -> SkillsContent(context, innerBack)
                     "adb" -> AdbContent(context)
-                    "vscreen" -> VScreenContent(context)
+                    "vscreen" -> VScreenContent(context) { layer ->
+                        // 通道不可用 → 直接跳到已有的授权页，不在本页重复造一套授权流程
+                        when (layer) {
+                            "shizuku", "syscap" -> stack.add("syscap")
+                            "adb", "wireless" -> stack.add("adb")
+                            else -> stack.add("syscap")
+                        }
+                    }
                     "plugins" -> PluginsContent(context)
                     "about" -> AboutContent(context)
                     "syscap" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -731,7 +738,7 @@ private fun WirelessAdbSection(context: android.content.Context) {
 /* ==================== 后台虚拟屏（Shizuku / ADB 双通道） ==================== */
 
 @Composable
-private fun VScreenContent(context: android.content.Context) {
+private fun VScreenContent(context: android.content.Context, onNavigate: (String) -> Unit = {}) {
     var tick by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     var info by remember(tick) { mutableStateOf<com.chengyan.app.net.VirtualScreenManager.Info?>(null) }
@@ -747,7 +754,8 @@ private fun VScreenContent(context: android.content.Context) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text(
-            "AI 在一个看不见的独立屏上打开并操作应用，不弹到你面前、不干扰你用手机。通道优先级：Shizuku 特权服务 → root → 无线 ADB → USB ADB，有其一即可。AI 侧工具为 virtual_screen。",
+            "AI 在一个看不见的独立屏上打开并操作应用，不弹到你面前、不干扰你用手机。\n" +
+                "通道只需任选其一：Shizuku / 无线调试 ADB / USB 调试 / Root —— 不需要同时开启，也不需要无障碍服务。",
             fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
         )
         Spacer(Modifier.height(14.dp))
@@ -763,6 +771,9 @@ private fun VScreenContent(context: android.content.Context) {
                         info?.let { "displayId=${it.id} · ${it.w}x${it.h}@${it.dpi}" } ?: "点下方按钮创建",
                         fontSize = 12.sp, color = Ink3,
                     )
+                    if (info != null) {
+                        Text("引擎：${vsState.engine.label} · 画面：${vsState.frameSource}", fontSize = 11.sp, color = Ink4)
+                    }
                     vsState.topActivity?.takeIf { it.isNotBlank() }?.let {
                         Text("当前前台：$it", fontSize = 11.sp, color = AccentInk, maxLines = 1)
                     }
@@ -779,7 +790,7 @@ private fun VScreenContent(context: android.content.Context) {
                 onClick = {
                     busy = true; scope.launch {
                         runCatching { com.chengyan.app.net.VirtualScreenManager.create(context) }
-                            .onSuccess { info = it; msg = "" }
+                            .onSuccess { info = it; msg = "已创建（引擎：${com.chengyan.app.net.VirtualScreenManager.currentEngine.label}）" }
                             .onFailure { msg = "创建失败：${it.message}" }
                         busy = false; tick++
                     }
@@ -797,6 +808,57 @@ private fun VScreenContent(context: android.content.Context) {
                 },
                 modifier = Modifier.weight(1f),
             ) { Text("销毁", color = Err) }
+        }
+
+        // ── 特权通道矩阵：四个通道各自独立判定，任意一个可用就能跑 ──
+        // 🔴 探测要起 su/Shizuku ping 进程 → 必须后台跑，组合期同步调用会 ANR
+        var channels by remember { mutableStateOf<List<com.chengyan.app.net.PrivilegedShell.Status>>(emptyList()) }
+        LaunchedEffect(tick) {
+            channels = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { com.chengyan.app.net.VirtualScreenManager.channels() }.getOrDefault(emptyList())
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("特权通道", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (channels.any { it.ready }) "任一可用即可" else "全部不可用",
+                fontSize = 11.sp,
+                color = if (channels.any { it.ready }) Ok else Err,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        channels.forEach { st ->
+            Surface(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+                    .clickable {
+                        when (st.kind) {
+                            com.chengyan.app.net.PrivilegedShell.Kind.SHIZUKU,
+                            com.chengyan.app.net.PrivilegedShell.Kind.ROOT -> onNavigate("syscap")
+                            com.chengyan.app.net.PrivilegedShell.Kind.WIRELESS_ADB,
+                            com.chengyan.app.net.PrivilegedShell.Kind.USB_ADB -> onNavigate("adb")
+                        }
+                    },
+                shape = RoundedCornerShape(10.dp),
+                color = if (st.ready) AccentSoft else Paper2,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+            ) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (st.ready) "●" else "○", fontSize = 11.sp, color = if (st.ready) Ok else Ink4)
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(st.kind.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Ink)
+                        Text(st.detail, fontSize = 11.sp, color = Ink3, lineHeight = 15.sp)
+                    }
+                    if (!st.ready) Text("去开启 ›", fontSize = 11.sp, color = AccentInk)
+                }
+            }
+        }
+        TextButton(onClick = { tick++ }, modifier = Modifier.align(Alignment.End)) {
+            Text("重新探测", fontSize = 12.sp, color = Ink3)
         }
         // 实时画面：帧流直接渲染（比例 ≤360 的缩略帧），点一下等于在后台屏上点一下
         frame?.let { bmp ->
@@ -833,8 +895,21 @@ private fun VScreenContent(context: android.content.Context) {
                 )
             }
         }
+        // 截图：验证"能不能出画面"的最快手段（AI 侧对应 virtual_screen(screenshot)，画面会直接给模型看）
+        if (info != null) {
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    busy = true; scope.launch {
+                        msg = runCatching { com.chengyan.app.net.VirtualScreenManager.screenshot(context) }
+                            .getOrElse { "截图失败：${it.message}" }
+                        busy = false
+                    }
+                },
+            ) { Text("截一张看画面", fontSize = 12.sp, color = AccentInk) }
+        }
         Text(
-            "也可以直接对 AI 说：「用后台虚拟屏打开微信给我抢个红包」——它会自动 create/launch/操作/截图。",
+            "也可以直接对 AI 说：「用后台虚拟屏打开微信给我抢个红包」——它会自动 create → 截图看清界面 → 点击操作。",
             fontSize = 11.sp, color = Ink4, lineHeight = 15.sp, modifier = Modifier.padding(top = 10.dp),
         )
         if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2, modifier = Modifier.padding(top = 8.dp))

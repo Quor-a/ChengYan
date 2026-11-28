@@ -1,291 +1,473 @@
 package com.chengyan.app.net
 
 import android.content.Context
-import com.chengyan.app.ChengYanApp
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.SystemClock
+import com.chengyan.app.ChengYanApp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 后台虚拟屏 —— 真实机制（对齐 zorv AI / Mika）：
- * Shizuku AIDL UserService（shell uid 特权进程）里 createVirtualDisplay，
- * 画面经 Surface 回到本进程 ImageReader —— 截图不走无障碍/screencap，注入走 InputManager。
- * 特权服务不可用时回退旧的 app_process VdHelper + input/screencap --display 通道（ADB/root/shizuku exec）。
+ * 后台虚拟屏 —— 双引擎，通道互不依赖。
+ *
+ * 引擎 A（首选，能出实时帧）：Shizuku AIDL UserService 里 createVirtualDisplay，
+ *   Surface 回到本进程 ImageReader。需要 Shizuku 已授权（应用本来就有这套授权）。
+ * 引擎 B（兜底，Shizuku 未开也能跑）：以 shell/root uid 起**常驻** app_process 跑
+ *   [com.chengyan.app.shell.VdHelper]，display 建在进程里，帧由它编码成 PNG 写文件，
+ *   App 直接读文件。只要有 **无线调试 ADB / USB 调试 / Root / Shizuku** 任意一条通道即可。
+ *
+ * 🔴 设计铁律（本轮修复的核心）：
+ *  1. 绝不为虚拟屏另起一套 Shizuku 对接——统一走 [PrivilegedShell]。
+ *  2. 通道**任选其一**即可工作，绝不要求 Shizuku + 无障碍 + 无线调试同时开。
+ *  3. 任何操作（启动/点击/滑动/按键/查顶层/截图）都不硬绑某个引擎：
+ *     引擎 A 不可用就走 shell 命令，反之亦然。
+ *  4. **不依赖无障碍服务**：截图走 ImageReader 或 `screencap`，注入走 InputManager 或 `input`。
  */
 object VirtualScreenManager {
 
     data class Info(val id: Int, val w: Int, val h: Int, val dpi: Int)
 
-    /**
-     * 管理界面需要的屏状态快照（移植自 ZorvAI QuroVirtualScreen.UiState，去品牌化）。
-     * UI 通过 [state] / [frames] 两个流观察后台屏，画中画/管理页据此显示。
-     */
+    /** 当前屏状态（UI 与工具共用）。 */
     data class UiState(
         val ready: Boolean = false,
         val displayId: Int = -1,
-        /** 当前最上层 Activity 完整类名（判断 AI 走到哪一步）。 */
+        /** 最上层 Activity 完整类名（判断 AI 走到哪一步）。 */
         val topActivity: String? = null,
         /** 最近一次失败原因，非空时界面应显示。 */
         val error: String? = null,
+        /** 当前引擎：AIDL / DAEMON / NONE。 */
+        val engine: Engine = Engine.NONE,
+        /** 画面来源说明（AIDL 实时帧 / 常驻进程帧文件 / 无画面）。 */
+        val frameSource: String = "无",
     )
 
-    @Volatile private var display: AgentDisplay? = null
+    enum class Engine(val label: String) {
+        /** Shizuku AIDL 特权服务 + 本进程 ImageReader（实时帧）。 */
+        AIDL("Shizuku 特权服务"),
+        /** 常驻 app_process 建屏（任意 shell 通道）。 */
+        DAEMON("常驻建屏进程"),
+        NONE("未就绪"),
+    }
+
+    @Volatile private var display: AgentDisplay? = null          // 引擎 A
+    @Volatile private var daemonInfo: Info? = null               // 引擎 B
+    @Volatile private var engine: Engine = Engine.NONE
     @Volatile private var awakeThread: Thread? = null
     @Volatile private var lastError: String? = null
-    // 帧收集用独立长期作用域：不能继承 withContext(IO) 的 Job（返回后即被取消，帧流收不到）
+    @Volatile private var lastFrameAt = 0L
+
     private val frameScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + Dispatchers.Default
     )
-    @Volatile private var frameJob: kotlinx.coroutines.Job? = null
+    @Volatile private var frameJob: Job? = null
 
     private val _state = MutableStateFlow(UiState())
-    /** 屏状态（是否就绪、屏号、当前 Activity、错误），供 UI 观察。 */
     val state: StateFlow<UiState> = _state.asStateFlow()
+
     private val _frames = MutableStateFlow<Bitmap?>(null)
-    /** 后台屏实时画面（宽 ≤360 的缩略帧），供管理页/画中画显示。 */
+    /** 后台屏实时画面（宽 ≤360 的缩略帧），供管理页显示。 */
     val frames: StateFlow<Bitmap?> = _frames.asStateFlow()
 
     val lastErrorReason: String? get() = lastError
-    val isReady: Boolean get() = display != null
-    val displayId: Int get() = display?.displayId ?: -1
+    val isReady: Boolean get() = engine != Engine.NONE
+    val displayId: Int get() = display?.displayId ?: daemonInfo?.id ?: -1
+    val currentEngine: Engine get() = engine
 
-    /** 真实渲染出来的帧尺寸（触摸坐标换算用）；无帧时退回屏记录值，都没有返回 0。 */
-    fun frameWidth(): Int = _frames.value?.width ?: display?.width ?: 0
-    fun frameHeight(): Int = _frames.value?.height ?: display?.height ?: 0
+    /** 通道矩阵（给设置页显示"开一个就能用"）。 */
+    fun channels(): List<PrivilegedShell.Status> = PrivilegedShell.statuses()
 
-    fun frameBitmap(): Bitmap? = display?.latestFrameBitmap()
+    fun frameWidth(): Int = _frames.value?.width ?: display?.width ?: daemonInfo?.w ?: 0
+    fun frameHeight(): Int = _frames.value?.height ?: display?.height ?: daemonInfo?.h ?: 0
 
-    // ---------- 通道 ----------
+    // ═══════════════ 画面文件（引擎 B） ═══════════════
 
-    private suspend fun shellExec(cmd: String): String = when {
-        ShizukuUserService.available -> ShizukuUserService.exec(cmd) ?: ""
-        RootBridge.available() -> RootBridge.exec(cmd) ?: ""
-        AdbManager.connected() -> AdbManager.shell(ChengYanApp.instance, cmd)
-        UsbAdbManager.connected -> UsbAdbManager.shell(cmd)
-        ShizukuBridge.available() -> ShizukuBridge.exec(cmd) ?: ""
-        else -> throw IllegalStateException("需要 Shizuku 授权或无线/USB 调试（设置 › 系统能力）")
-    }
+    /** App 可读的帧目录：external files（shell 可写）→ 私有 files 兜底。 */
+    private fun frameDir(ctx: Context): File =
+        (ctx.getExternalFilesDir(null) ?: ctx.filesDir).apply { mkdirs() }
 
-    // ---------- 生命周期 ----------
+    private fun frameFile(ctx: Context): File = File(frameDir(ctx), "chengyan_vs_frame.png")
+
+    // ═══════════════ 生命周期 ═══════════════
 
     suspend fun create(ctx: Context, w: Int = 0, h: Int = 0, dpi: Int = 0): Info = withContext(Dispatchers.IO) {
         val metrics = ctx.resources.displayMetrics
         val ww = if (w > 0) w else metrics.widthPixels.coerceAtLeast(320)
         val hh = if (h > 0) h else metrics.heightPixels.coerceAtLeast(320)
         val dd = if (dpi > 0) dpi else metrics.densityDpi.coerceAtLeast(120)
-        // 主通道：Shizuku 特权 UserService（与 zorv 相同机制）
-        val shell = ShizukuUserService.await(5000)
-        if (shell != null) {
-            try {
-                val d = AgentDisplay(shell, ww, hh, dd)
-                display = d
-                startAwake(shell, d.displayId)
-                lastError = null
-                // 帧流转发到 _frames（管理页/画中画只依赖本对象）；状态置就绪
-                frameJob?.cancel()
-                frameJob = frameScope.launch {
-                    d.frames.collect { bmp -> _frames.value = bmp }
-                }
-                _state.value = UiState(ready = true, displayId = d.displayId, error = null)
-                refreshTopActivity()
-                return@withContext Info(d.displayId, ww, hh, dd)
-            } catch (t: Throwable) {
-                lastError = "特权建屏失败：${t.message}，尝试回退通道"
+
+        val errors = mutableListOf<String>()
+
+        // ── 引擎 A：Shizuku AIDL（能出实时帧，不需要常驻进程） ──
+        if (ShizukuUserService.available || ShizukuBridge.granted()) {
+            val shell = ShizukuUserService.await(4000)
+            if (shell != null) {
+                runCatching {
+                    val d = AgentDisplay(shell, ww, hh, dd)
+                    display = d
+                    daemonInfo = null
+                    engine = Engine.AIDL
+                    lastError = null
+                    startAwake(shell, d.displayId)
+                    frameJob?.cancel()
+                    frameJob = frameScope.launch { d.frames.collect { bmp -> _frames.value = bmp } }
+                    _state.value = UiState(
+                        ready = true, displayId = d.displayId,
+                        engine = Engine.AIDL, frameSource = "Shizuku 实时帧",
+                    )
+                    refreshTopActivity()
+                    return@withContext Info(d.displayId, ww, hh, dd)
+                }.onFailure { errors += "Shizuku 特权服务建屏失败：${it.message}" }
+            } else {
+                errors += "Shizuku 已授权但 AIDL 特权服务 4s 未就绪"
             }
-        } else {
-            lastError = "Shizuku 特权服务未就绪（5s 超时）：请确认 Shizuku 已安装、已授权并正在运行"
         }
-        // 回退通道：app_process VdHelper
-        val out = shellExec("app_process -Djava.class.path=${ctx.packageCodePath} /system/bin --nice-name=chengyan-vscreen com.chengyan.app.shell.VdHelper create $ww $hh $dd").trim()
-        val ok = Regex("^OK (\\d+)").find(out).also {
-            if (it == null) _state.value = UiState(error = lastError ?: out)
-        } ?: throw IllegalStateException("创建虚拟屏失败：${lastError ?: out}")
-        val info = Info(id = ok.groupValues[1].toInt(), w = ww, h = hh, dpi = dd)
-        _state.value = UiState(ready = true, displayId = info.id)
-        info
+
+        // ── 引擎 B：常驻 app_process（任意 shell 通道，一条即可） ──
+        val ready = PrivilegedShell.readyKinds()
+        if (ready.isEmpty()) {
+            val msg = "没有任何 shell 级通道。\n" + PrivilegedShell.hint()
+            errors += msg
+            lastError = errors.joinToString("\n")
+            _state.value = UiState(error = lastError, engine = Engine.NONE)
+            throw IllegalStateException(lastError)
+        }
+        runCatching { startDaemon(ctx, ww, hh, dd) }
+            .onSuccess { info ->
+                lastError = null
+                startFramePolling(ctx)
+                _state.value = UiState(
+                    ready = true, displayId = info.id, engine = Engine.DAEMON,
+                    frameSource = "常驻进程帧文件（${ready.joinToString("+") { it.short }}）",
+                )
+                refreshTopActivity()
+                return@withContext info
+            }
+            .onFailure { errors += "常驻建屏失败：${it.message}" }
+
+        lastError = errors.joinToString("\n")
+        _state.value = UiState(error = lastError, engine = Engine.NONE)
+        throw IllegalStateException(lastError)
     }
 
-    /** 取（必要时创建）后台屏的幂等入口（对齐 ZorvAI ensureDisplay 语义）。 */
+    /** 起常驻 VdHelper：`(cmd >log 2>&1 </dev/null &)` 后台化，避免 exec 被常驻进程挂住。 */
+    private suspend fun startDaemon(ctx: Context, w: Int, h: Int, dpi: Int): Info {
+        // 前一实例先停掉，避免残留
+        runCatching { PrivilegedShell.exec("touch /data/local/tmp/chengyan_vscreen.destroy", 8_000) }
+        runCatching { Thread.sleep(900) }
+
+        val dir = frameDir(ctx).absolutePath
+        val log = "/data/local/tmp/chengyan_vscreen.log"
+        // 🔴 --nice-name 必须在 <parent-dir> 之前，否则会被当成主类名 → app_process 直接失败
+        val cli = "app_process -Djava.class.path=${ctx.packageCodePath} --nice-name=chengyan-vscreen " +
+            "/system/bin com.chengyan.app.shell.VdHelper create $w $h $dpi $dir"
+        val cmd = "rm -f $log /data/local/tmp/chengyan_vscreen.destroy; " +
+            "( $cli > $log 2>&1 < /dev/null & ) ; " +
+            // 轮询等 daemon 打印 OK（dex 首次加载可能 3~5s，固定 sleep 2 会误报失败）
+            "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do grep -q '^OK' $log 2>/dev/null && break; sleep 0.6; done; cat $log"
+        val out = PrivilegedShell.exec(cmd, 25_000)
+        val m = Regex("OK (\\d+) (\\d+)").find(out)
+            ?: throw IllegalStateException(
+                "app_process 没能建屏：" + out.lines().take(4).joinToString(" / ").ifBlank { "无输出" }
+            )
+        val info = Info(m.groupValues[1].toInt(), w, h, dpi)
+        daemonInfo = info
+        display = null
+        engine = Engine.DAEMON
+        return info
+    }
+
+    /** 引擎 B 的预览帧：轮询读常驻进程写的 PNG（文件没变就跳过，几乎零成本）。 */
+    private fun startFramePolling(ctx: Context) {
+        frameJob?.cancel()
+        frameJob = frameScope.launch {
+            var lastModified = -1L
+            while (true) {
+                val f = frameFile(ctx)
+                val m = runCatching { f.lastModified() }.getOrDefault(0L)
+                if (m > 0 && m != lastModified) {
+                    lastModified = m
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        BitmapFactory.decodeFile(f.absolutePath, opts)
+                    }.getOrNull()?.let {
+                        // 不 recycle 旧帧：Compose 可能仍在绘制引用，交给 GC（预览帧很小）
+                        _frames.value = it
+                        lastFrameAt = SystemClock.uptimeMillis()
+                    }
+                }
+                kotlinx.coroutines.delay(700)
+            }
+        }
+    }
+
     suspend fun ensureDisplay(ctx: Context): Info? = withContext(Dispatchers.IO) {
         display?.let { return@withContext Info(it.displayId, it.width, it.height, 0) }
+        daemonInfo?.let { return@withContext it }
         val existing = info(ctx)
         existing ?: runCatching { create(ctx) }.getOrNull()
     }
 
-    /** 刷新「当前最上层 Activity」（管理界面用，也用于判断 AI 走到哪一步）。 */
-    fun refreshTopActivity() {
-        val d = display ?: return
-        val shell = ShizukuUserService.service() ?: return
-        val top = runCatching { shell.topActivity(d.displayId) }.getOrNull()
-        _state.value = _state.value.copy(topActivity = top)
+    suspend fun info(ctx: Context): Info? = withContext(Dispatchers.IO) {
+        display?.let { return@withContext Info(it.displayId, it.width, it.height, 0) }
+        daemonInfo?.let { return@withContext it }
+        runCatching {
+            val line = PrivilegedShell.exec("cat /data/local/tmp/chengyan_vscreen 2>/dev/null", 8_000).trim()
+            if (line.isBlank()) return@withContext null
+            val p = line.split(" ").filter { it.isNotBlank() }
+            val id = p.getOrNull(0)?.toIntOrNull() ?: return@withContext null
+            Info(
+                id,
+                p.getOrNull(1)?.toIntOrNull() ?: 720,
+                p.getOrNull(2)?.toIntOrNull() ?: 1600,
+                p.getOrNull(3)?.toIntOrNull() ?: 320,
+            ).also { daemonInfo = it; if (engine == Engine.NONE) engine = Engine.DAEMON }
+        }.getOrNull()
     }
 
-    /** 后台屏当前最上层 Activity；无任务返回 null。 */
-    fun topActivity(ctx: Context): String? {
-        refreshTopActivity()
-        return _state.value.topActivity
+    suspend fun destroy(ctx: Context): String = withContext(Dispatchers.IO) {
+        runCatching { display?.release() }
+        display = null
+        stopAwake()
+        frameJob?.cancel(); frameJob = null
+        val old = _frames.value
+        _frames.value = null
+        old?.recycle()
+        daemonInfo = null
+        engine = Engine.NONE
+        _state.value = UiState()
+        runCatching { frameFile(ctx).delete() }
+        val r = runCatching {
+            PrivilegedShell.exec(
+                "touch /data/local/tmp/chengyan_vscreen.destroy ; sleep 1.4 ; rm -f /data/local/tmp/chengyan_vscreen /data/local/tmp/chengyan_vscreen.destroy",
+                15_000,
+            )
+        }
+        if (r.isFailure) "虚拟屏已销毁（本地清理完成；远端未响应可忽略）" else "虚拟屏已销毁"
     }
 
-    /**
-     * 当前画面的粗签名（0=还没画面）。动作前后各取一次即可判断界面是否变化
-     * （移植自 ZorvAI frameSignature 语义）。
-     */
-    fun frameSignature(): Long {
-        val bmp = frameBitmap() ?: return 0L
-        return try {
-            var h = 0L
-            val step = maxOf(1, bmp.width / 32)
-            for (y in 0 until bmp.height step maxOf(1, bmp.height / 32)) {
-                for (x in 0 until bmp.width step step) {
-                    h = h * 31 + (bmp.getPixel(x, y).toLong() and 0xFFFFFF)
-                }
-            }
-            h
-        } finally { bmp.recycle() }
-    }
-
-    /** 主通道下这块屏自成显示组，不报用户活动会自己息屏（画面不再变化）。 */
+    /** 主通道 A 需定期报用户活动，否则自成显示组的屏会自己息屏（画面冻结）。 */
     private fun startAwake(shell: com.chengyan.app.IChengyanShellService, id: Int) {
         stopAwake()
         awakeThread = Thread {
             while (!Thread.currentThread().isInterrupted) {
                 runCatching { shell.pokeUserActivity(id) }
-                runCatching { Thread.sleep(30_000) } ?: break
+                runCatching { Thread.sleep(30_000) }
             }
         }.apply { isDaemon = true; start() }
     }
 
     private fun stopAwake() { awakeThread?.interrupt(); awakeThread = null }
 
-    suspend fun info(ctx: Context): Info? = withContext(Dispatchers.IO) {
-        display?.let { return@withContext Info(it.displayId, it.width, it.height, 0) }
+    // ═══════════════ 屏上操作（引擎无关） ═══════════════
+
+    /** 查顶层 Activity：AIDL 直读，否则走 dumpsys（任意通道）。不依赖无障碍。 */
+    suspend fun topActivityNow(ctx: Context): String? = withContext(Dispatchers.IO) {
+        display?.let { d ->
+            ShizukuUserService.service()?.let { svc ->
+                runCatching { svc.topActivity(d.displayId) }.getOrNull()?.let { return@withContext it }
+            }
+        }
+        val id = display?.displayId ?: daemonInfo?.id ?: info(ctx)?.id ?: return@withContext null
         runCatching {
-            val line = shellExec("cat /data/local/tmp/chengyan_vscreen 2>/dev/null").trim()
-            if (line.isBlank()) return@withContext null
-            val p = line.split(" ")
-            val id = p.getOrNull(0)?.toIntOrNull() ?: return@withContext null
-            Info(id, p.getOrNull(1)?.toIntOrNull() ?: 720, p.getOrNull(2)?.toIntOrNull() ?: 1600, p.getOrNull(3)?.toIntOrNull() ?: 320)
+            val out = PrivilegedShell.exec("dumpsys activity activities --display $id 2>/dev/null", 15_000)
+            val cmp = Regex("""(?:mResumedActivity|topResumedActivity|ResumedActivity)[^\n]*?\s([\w.]+/[\w.$]+)""")
+                .find(out)?.groupValues?.get(1)
+            cmp
         }.getOrNull()
     }
 
-    suspend fun destroy(ctx: Context): String = withContext(Dispatchers.IO) {
-        display?.release(); display = null; stopAwake()
-        frameJob?.cancel(); frameJob = null
-        _frames.value = null
-        _state.value = UiState()
-        runCatching { shellExec("app_process -Djava.class.path=${ctx.packageCodePath} /system/bin com.chengyan.app.shell.VdHelper destroy") }
-        "虚拟屏已销毁"
+    fun refreshTopActivity() {
+        if (!isReady) return
+        frameScope.launch {
+            val top = runCatching { topActivityNow(ChengYanApp.instance) }.getOrNull()
+            _state.value = _state.value.copy(topActivity = top)
+        }
+    }
+
+    suspend fun topActivity(ctx: Context): String? {
+        topActivityNow(ctx)?.let { _state.value = _state.value.copy(topActivity = it) }
+        return _state.value.topActivity
     }
 
     /**
-     * 后台屏最新画面 PNG（字节）：优先 Shizuku ImageReader，失败退回 shell 的
-     * `screencap -d <displayId>`（Shizuku 特权进程或无线/USB ADB 均可，任一通道出图）。
-     * 移植自 ZorvAI captureDisplay 语义，去品牌化。
+     * 当前画面的粗签名（0=还没画面）。动作前后各取一次即可判断界面是否变化。
+     * AIDL 引擎取真实帧；DAEMON 引擎取帧文件字节长度 + 修改时间。
      */
-    suspend fun screenshotBytes(ctx: Context): ByteArray? = withContext(Dispatchers.IO) {
-        display?.latestFramePng()?.let { return@withContext it }
-        val id = display?.displayId ?: info(ctx)?.id ?: return@withContext null
-        val path = "/sdcard/chengyan_vd_capture.png"
-        val ran = runCatching { shellExec("screencap -d $id -p $path") }.isSuccess
-        if (!ran) return@withContext null
-        val f = File(path)
-        if (!f.isFile || f.length() == 0L) return@withContext null
-        runCatching { f.readBytes().also { f.delete() } }.getOrNull()
+    fun frameSignature(): Long {
+        display?.let { d ->
+            val bmp = runCatching { d.latestFrameBitmap() }.getOrNull() ?: return 0L
+            return try {
+                var h = 0L
+                val stepX = maxOf(1, bmp.width / 32)
+                val stepY = maxOf(1, bmp.height / 32)
+                for (y in 0 until bmp.height step stepY) {
+                    for (x in 0 until bmp.width step stepX) {
+                        h = h * 31 + (bmp.getPixel(x, y).toLong() and 0xFFFFFF)
+                    }
+                }
+                h
+            } finally { bmp.recycle() }
+        }
+        val f = frameFile(ChengYanApp.instance)
+        if (!f.isFile) return 0L
+        return f.length() * 31 + f.lastModified()
     }
-
-    // ---------- 虚拟屏上的操作 ----------
 
     suspend fun launchApp(ctx: Context, pkg: String, activity: String? = null): String {
         val d = display
         if (d != null) {
-            val shell = ShizukuUserService.service() ?: return "特权服务未就绪"
-            val code = runCatching { shell.startApp(d.displayId, pkg) }.getOrElse { return "启动失败：${it.message}" }
-            return when (code) {
-                0 -> "已在虚拟屏打开 $pkg"
-                10 -> "已在虚拟屏回到前台 $pkg"
-                11 -> "已把 $pkg 从主屏挪到虚拟屏（任务保留）"
-                12 -> "已在虚拟屏另起独立实例 $pkg（主屏不受影响）"
-                13 -> "已接管主屏的 $pkg 到虚拟屏"
-                2 -> "未找到 $pkg 的启动入口（检查包名）"
-                1 -> "$pkg 正在被用户使用且无法接管"
-                else -> "启动失败（code=$code）"
+            ShizukuUserService.service()?.let { svc ->
+                val code = runCatching { svc.startApp(d.displayId, pkg) }.getOrElse { -1 }
+                when (code) {
+                    0 -> return "已在虚拟屏打开 $pkg"
+                    10 -> return "已在虚拟屏回到前台 $pkg"
+                    11 -> return "已把 $pkg 从主屏挪到虚拟屏（任务保留）"
+                    12 -> return "已在虚拟屏另起独立实例 $pkg（主屏不受影响）"
+                    13 -> return "已接管主屏的 $pkg 到虚拟屏"
+                    2 -> return "未找到 $pkg 的启动入口（检查包名）"
+                    1 -> return "$pkg 正在被用户使用且无法接管"
+                    else -> {} // 其它码 → 掉到 shell 兜底
+                }
             }
         }
         val info = info(ctx) ?: throw IllegalStateException("虚拟屏未创建，先 create")
-        val comp = if (activity.isNullOrBlank()) " $pkg" else " -n $pkg/${activity.removePrefix("$pkg/")}"
-        return shellExec("am start --display ${info.id}$comp").trim().lines().firstOrNull() ?: "已发送启动"
+        val comp = if (activity.isNullOrBlank()) {
+            "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $pkg"
+        } else "-n $pkg/${activity.removePrefix("$pkg/")}"
+        val out = PrivilegedShell.exec("am start -W --display ${info.id} $comp", 25_000).trim()
+        return when {
+            out.contains("Error", true) || out.contains("Exception") -> "启动失败：${out.lines().take(3).joinToString(" / ")}"
+            else -> "已在虚拟屏打开 $pkg"
+        }
     }
 
     suspend fun tap(ctx: Context, x: Int, y: Int): String {
-        display?.let {
-            val shell = ShizukuUserService.service() ?: return "特权服务未就绪"
-            return if (shell.injectTap(it.displayId, x, y)) "已点击 ($x,$y)" else "注入失败"
+        display?.let { d ->
+            ShizukuUserService.service()?.let { svc ->
+                if (runCatching { svc.injectTap(d.displayId, x, y) }.getOrDefault(false)) return "已点击 ($x,$y)"
+            }
         }
-        val info = info(ctx) ?: throw IllegalStateException("虚拟屏未创建")
-        return runCatching { shellExec("input --display ${info.id} tap $x $y") }
-            .recover { shellExec("input tap $x $y") }
-            .getOrDefault("").trim().ifBlank { "已点击 ($x,$y)" }
+        val id = display?.displayId ?: info(ctx)?.id ?: throw IllegalStateException("虚拟屏未创建")
+        // `input -d <id>` 才是官方写法；老 ROM 不认则退全屏注入
+        val out = runCatching { PrivilegedShell.exec("input -d $id tap $x $y", 15_000) }
+            .recoverCatching { PrivilegedShell.exec("input tap $x $y", 15_000) }
+            .getOrElse { return "点击失败：${it.message}" }
+        return if (out.contains("Error", true) || out.contains("Exception")) "点击失败：$out" else "已点击 ($x,$y)"
     }
 
     suspend fun swipe(ctx: Context, x1: Int, y1: Int, x2: Int, y2: Int, ms: Int = 300): String {
-        display?.let {
-            val shell = ShizukuUserService.service() ?: return "特权服务未就绪"
-            val n = 8
-            val xs = IntArray(n) { i -> x1 + (x2 - x1) * i / (n - 1) }
-            val ys = IntArray(n) { i -> y1 + (y2 - y1) * i / (n - 1) }
-            val ts = LongArray(n) { i -> ms.toLong() * i / (n - 1) }
-            return if (shell.injectStroke(it.displayId, xs, ys, ts)) "已滑动" else "注入失败"
+        display?.let { d ->
+            ShizukuUserService.service()?.let { svc ->
+                val n = 8
+                val xs = IntArray(n) { i -> x1 + (x2 - x1) * i / (n - 1) }
+                val ys = IntArray(n) { i -> y1 + (y2 - y1) * i / (n - 1) }
+                val ts = LongArray(n) { i -> ms.toLong() * i / (n - 1) }
+                if (runCatching { svc.injectStroke(d.displayId, xs, ys, ts) }.getOrDefault(false)) return "已滑动"
+            }
         }
-        val info = info(ctx) ?: throw IllegalStateException("虚拟屏未创建")
-        return runCatching { shellExec("input --display ${info.id} swipe $x1 $y1 $x2 $y2 $ms") }
-            .recover { shellExec("input swipe $x1 $y1 $x2 $y2 $ms") }
-            .getOrDefault("").trim().ifBlank { "已滑动" }
+        val id = display?.displayId ?: info(ctx)?.id ?: throw IllegalStateException("虚拟屏未创建")
+        val out = runCatching { PrivilegedShell.exec("input -d $id swipe $x1 $y1 $x2 $y2 $ms", 20_000) }
+            .recoverCatching { PrivilegedShell.exec("input swipe $x1 $y1 $x2 $y2 $ms", 20_000) }
+            .getOrElse { return "滑动失败：${it.message}" }
+        return if (out.contains("Error", true) || out.contains("Exception")) "滑动失败：$out" else "已滑动"
     }
 
     suspend fun type(ctx: Context, text: String): String {
-        val info = info(ctx) ?: throw IllegalStateException("虚拟屏未创建")
-        val safe = text.replace("\\", "\\\\").replace(" ", "%s").replace("\"", "\\\"")
-        return shellExec("input text \"$safe\"").trim().ifBlank { "已输入文本" }
+        val id = display?.displayId ?: info(ctx)?.id ?: throw IllegalStateException("虚拟屏未创建")
+        // input text 只吃 ASCII 安全集；空格用 %s，其余特殊字符转义
+        val safe = text.replace("\\", "\\\\")
+            .replace(" ", "%s")
+            .replace("\"", "\\\"")
+            .replace("'", "\\'")
+            .replace("(", "\\(").replace(")", "\\)")
+            .replace("&", "\\&").replace("<", "\\<").replace(">", "\\>")
+            .replace("|", "\\|").replace(";", "\\;").replace("$", "\\$")
+        return runCatching { PrivilegedShell.exec("input -d $id text \"$safe\"", 20_000) }
+            .map { "已输入文本" }
+            .getOrElse { "输入失败：${it.message}（中文建议改用 ADB 的 `input text` 或 App 内粘贴）" }
     }
 
     suspend fun key(ctx: Context, keycode: String): String {
-        display?.let {
-            val shell = ShizukuUserService.service() ?: return "特权服务未就绪"
-            val code = when (keycode.trim().uppercase()) {
-                "BACK" -> 4; "DEL" -> 67; "ENTER" -> 66; "ESCAPE" -> 111; "TAB" -> 61;
-                "SPACE" -> 62; "UP" -> 19; "DOWN" -> 20; "LEFT" -> 21; "RIGHT" -> 22;
-                "HOME" -> 3; "RECENT" -> 187; "MENU" -> 82
-                else -> keycode.trim().toIntOrNull() ?: return "未知按键 $keycode"
+        val code = keyCodeOf(keycode) ?: return "未知按键 $keycode"
+        display?.let { d ->
+            ShizukuUserService.service()?.let { svc ->
+                if (runCatching { svc.injectKey(d.displayId, code) }.getOrDefault(false)) return "已发送按键 $keycode"
             }
-            return if (shell.injectKey(it.displayId, code)) "已发送按键 $keycode" else "按键被白名单拒绝或注入失败"
         }
-        val info = info(ctx) ?: throw IllegalStateException("虚拟屏未创建")
-        return runCatching { shellExec("input --display ${info.id} keyevent $keycode") }
-            .recover { shellExec("input keyevent $keycode") }
-            .getOrDefault("").trim().ifBlank { "已发送按键 $keycode" }
+        val id = display?.displayId ?: info(ctx)?.id ?: throw IllegalStateException("虚拟屏未创建")
+        val out = runCatching { PrivilegedShell.exec("input -d $id keyevent $code", 15_000) }
+            .recoverCatching { PrivilegedShell.exec("input keyevent $code", 15_000) }
+            .getOrElse { return "按键失败：${it.message}" }
+        return if (out.contains("Error", true) || out.contains("Exception")) "按键失败：$out" else "已发送按键 $keycode"
     }
 
-    /** 主通道：ImageReader 最新帧 → PNG 存应用私有目录（无需任何存储权限）。 */
+    private fun keyCodeOf(name: String): Int? = when (name.trim().uppercase()) {
+        "BACK" -> 4; "DEL" -> 67; "ENTER" -> 66; "ESCAPE" -> 111; "TAB" -> 61
+        "SPACE" -> 62; "UP" -> 19; "DOWN" -> 20; "LEFT" -> 21; "RIGHT" -> 22
+        "HOME" -> 3; "RECENT", "APP_SWITCH" -> 187; "MENU" -> 82
+        else -> name.trim().toIntOrNull()
+    }
+
+    // ═══════════════ 截图（工具直接给模型看） ═══════════════
+
+    /**
+     * 后台屏画面 PNG 字节。三级来源，任一成功即返回：
+     *  ① AIDL ImageReader 最新帧（最准，含安全窗口内容之外的正常渲染）
+     *  ② 常驻进程写的帧文件（引擎 B）
+     *  ③ `screencap -d <id>`（Android 14+ 支持；任一条 shell 通道）
+     * 全程**不碰无障碍服务**。
+     */
+    suspend fun screenshotBytes(ctx: Context): ByteArray? = withContext(Dispatchers.IO) {
+        display?.latestFramePng()?.let { return@withContext it }
+
+        val f = frameFile(ctx)
+        if (f.isFile && f.length() > 0 && SystemClock.uptimeMillis() - f.lastModified() < 60_000) {
+            runCatching { return@withContext f.readBytes() }
+        }
+
+        val id = display?.displayId ?: daemonInfo?.id ?: info(ctx)?.id ?: return@withContext null
+        val tmp = File(frameDir(ctx), "chengyan_vs_shot.png")
+        runCatching {
+            PrivilegedShell.exec("screencap -d $id -p ${tmp.absolutePath} 2>&1", 25_000)
+        }.onFailure { return@withContext null }
+        if (tmp.isFile && tmp.length() > 0) {
+            val bytes = runCatching { tmp.readBytes() }.getOrNull()
+            runCatching { tmp.delete() }
+            if (bytes != null && bytes.isNotEmpty()) return@withContext bytes
+        }
+        // 退一次全屏截图（有些 ROM 不认 -d，但至少给模型看到点东西并说明）
+        runCatching { PrivilegedShell.exec("screencap -p ${tmp.absolutePath} 2>&1", 25_000) }
+        if (tmp.isFile && tmp.length() > 0) {
+            val bytes = runCatching { tmp.readBytes() }.getOrNull()
+            runCatching { tmp.delete() }
+            return@withContext bytes
+        }
+        null
+    }
+
+    /** 兼容旧调用：落盘到工作区并返回说明文本（工具层现在优先用 [screenshotBytes]）。 */
     suspend fun screenshot(ctx: Context): String {
-        val path = "${ctx.filesDir.absolutePath}/chengyan_vs.png"
-        display?.let {
-            val png = it.latestFramePng() ?: return "还没有画面（屏刚建好或 App 未渲染），稍等再试"
-            File(path).writeBytes(png)
-            return "已截图 → 应用工作区 /chengyan_vs.png（可用 workspace read 或让 AI 直接引用）"
-        }
-        val info = info(ctx) ?: throw IllegalStateException("虚拟屏未创建")
-        val tmp = "/data/local/tmp/chengyan_vs.png"
-        val out = runCatching { shellExec("screencap -d ${info.id} -p $tmp").trim() }.getOrElse { "" }
-        return if (out.contains("invalid") || out.contains("unknown") || out.contains("Error", true))
-            "截图失败：本 ROM screencap 不支持 -d 参数（Android 14+ 才支持）；请用 Shizuku 通道（主通道）"
-        else {
-            runCatching { shellExec("cat $tmp > /sdcard/Download/chengyan_vs.png 2>/dev/null") }
-            "已截图 → Download/chengyan_vs.png"
-        }
+        val bytes = screenshotBytes(ctx) ?: return "截图失败：没有画面也没有可用的截图通道（确认虚拟屏已创建）"
+        val name = "chengyan_vs_${System.currentTimeMillis()}.png"
+        val path = com.chengyan.app.data.WorkspaceManager.writeBytes(ctx, name, bytes)
+        return "已截图 → $path（${bytes.size / 1024} KB）"
+    }
+
+    /** 主屏当前画面（不创建虚拟屏），同样不依赖无障碍。 */
+    suspend fun screenshotMainScreen(ctx: Context): ByteArray? = withContext(Dispatchers.IO) {
+        val tmp = File(frameDir(ctx), "chengyan_main_shot.png")
+        runCatching { PrivilegedShell.exec("screencap -p ${tmp.absolutePath} 2>&1", 25_000) }
+            .onFailure { return@withContext null }
+        if (!tmp.isFile || tmp.length() == 0L) return@withContext null
+        val bytes = runCatching { tmp.readBytes() }.getOrNull()
+        runCatching { tmp.delete() }
+        bytes
     }
 }

@@ -519,10 +519,10 @@ class ChatViewModel(
             "【A2UI 富界面】需要交互式界面（信息面板/选项卡/流程展示）时，输出 ```a2ui 围栏 JSON，客户端会渲染成原生组件：{\"createSurface\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t1\",\"b1\"]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"标题\",\"variant\":\"h2\"},{\"id\":\"b1\",\"component\":\"Button\",\"label\":\"确认执行\",\"action\":{\"name\":\"confirm\"}}]}}。可用组件：Text（variant h1/h2/h3/body/caption，weight bold）、Row（justify start/center/end/between，gap）、Column（align，gap）、Card（child）、Button（label+action{name,context}，用户点击后会作为消息回传给你继续编排）、Image（url）、Divider、TextField（label+placeholder，value 可 @path 绑定 dataModel）、CheckBox（label，value true/false 或 @path）、Tabs（tabs:[{label,child:组件id}]）、Progress（label，value/max 或 @path）、Select（label，options:[..]，value 选中下标）。动态绑定：{\"@path\":\"/path/in/dataModel\"} 从 createSurface.dataModel 取值。仅用于真正需要结构化界面的场景，普通回答不要用。" +
             "【工具使用】查资料/新闻/事实核实用 web_search（回复末尾会自动生成可点击来源胶囊）；跑命令/操作文件/数据处理用 linux 工具（不要假设发行版与已装软件，动手前先 uname -a / cat /etc/os-release / which 自检环境）；" +
             "AI 文件产出（报告/笔记/代码交付物）写到 workspace 工具（用户可在输入框选择手机任意文件夹作为工作区，默认应用内；list/read/write/mkdir/delete）；" +
-            "需要在用户看不见的后台屏上操作手机应用时用 virtual_screen（create → launch → tap/swipe/type/key → screenshot，不干扰主屏；需要 Root/Shizuku/无线调试任一授权）；" +
+            "需要在用户看不见的后台屏上操作手机应用时用 virtual_screen（create → launch → screenshot 看清界面 → tap/swipe/type/key，不干扰主屏）。特权通道只需 **Shizuku / 无线调试 ADB / USB 调试 / Root 任意一个**，不需要同时开、也不需要无障碍；screenshot 会把画面直接返回给你看，动手前先截图确认再点；通道状态不明时先调 virtual_screen(channels) 自查；" +
             "控制别的设备（手机/平板/电视/模拟器）：对方开 USB 调试用数据线直连则 adb_shell(devices/usb_connect/usb_shell)；本机已 root 时用 root_shell(shell/check) 以 root uid 执行任意命令（优先级 root>shizuku>adb）；" +
             "已安装的澄言插件 APK 用 plugin(list/launch) 列出并启动；" +
-            "需要了解用户手机当前屏幕内容或替用户点返回/主页时用 phone_screen（需用户已在设置开启屏幕服务）；" +
+            "需要了解用户手机当前屏幕内容、截屏或替用户点返回/主页时用 phone_screen（read 读可见文本 / capture 截图给你看 / back / home / recents；同样只需上面任一特权通道，**不依赖无障碍**）；" +
             "短信/通话记录等权限被系统拒绝时，先让用户装好并启动 Shizuku，再用 phone_sys(shizuku_grant) 一键授权后重试；" +
             "已连接的 MCP 服务器工具以 mcp_ 前缀出现；已启用的连接器工具（GitHub/高德等应用）以 conn_ 前缀出现，均可直接调用。" +
             (if (current?.enabledTools.orEmpty().isNotEmpty())
@@ -545,6 +545,16 @@ class ChatViewModel(
                     turns.add(OpenAiClient.ChatTurn("assistant", m.content, toolCalls = calls))
                     m.toolCalls.forEach { tc ->
                         turns.add(OpenAiClient.ChatTurn("tool", tc.result, toolCallId = tc.id))
+                    }
+                    // 工具带回的截图必须跟着回放，否则多轮之后模型"失忆"，看不到自己截过的屏
+                    if (m.images.isNotEmpty()) {
+                        turns.add(
+                            OpenAiClient.ChatTurn(
+                                "user",
+                                "（上一轮工具返回的画面截图）",
+                                images = m.images,
+                            )
+                        )
                     }
                 } else {
                     // 结构化附件 → 多模态输入：图片走 data URL，文档文本内联。
@@ -735,6 +745,9 @@ class ChatViewModel(
                     // assistant.tool_calls 与后续 tool 结果一一对应，漏一个 API 会报错。
                     val allCalls = pendingCalls.values.toList()
                     val executed = mutableListOf<com.chengyan.app.data.ToolCallInfo>()
+                    // 工具带回的截图/照片：role=tool 协议上不能带图，本轮结束后补一条 user 图消息，
+                    // 否则模型"截了图却看不到"，只能靠猜坐标。
+                    val toolImages = mutableListOf<String>()
                     for ((idx, tc) in allCalls.withIndex()) {
                         if (!streaming) break   // 用户点停止：中断后续调用（此时消息会标记已停止）
                         val args = tc.result
@@ -760,8 +773,11 @@ class ChatViewModel(
                                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                 com.chengyan.app.net.ToolOutcome(com.chengyan.app.net.Tools.execute(tc.name, args))
                             }
-                        // 手机工具带回的图片（相机/相册）附加到 AI 消息：用户可见，多模态模型下一轮也能看到
-                        outcome.imageBase64?.let { b64 -> if (ai.images.size < 4) ai.images = ai.images + b64 }
+                        // 手机工具带回的图片（相机/相册/屏幕截图）附加到 AI 消息：用户可见，多模态模型下一轮也能看到
+                        outcome.imageBase64?.let { b64 ->
+                            if (ai.images.size < 6) ai.images = ai.images + b64
+                            if (toolImages.size < 4) toolImages += b64
+                        }
                         val info = com.chengyan.app.data.ToolCallInfo(tc.id, tc.name, args, outcome.result)
                         executed.add(info)
                         // 每完成一个就刷新：工具卡片逐个出现，而不是末尾齐刷
@@ -776,7 +792,15 @@ class ChatViewModel(
                     // 回传本轮全部结果继续生成（tool_calls 与 tool 结果严格一一对应）
                     turns = turns + OpenAiClient.ChatTurn("assistant", contentBuf.toString(), toolCalls =
                         executed.map { OpenAiClient.ToolCallData(it.id, it.name, it.arguments) }) +
-                        executed.map { OpenAiClient.ChatTurn("tool", it.result, toolCallId = it.id) }
+                        executed.map { OpenAiClient.ChatTurn("tool", it.result, toolCallId = it.id) } +
+                        // 截图让模型真正看到画面（role=user 才能带图）
+                        (if (toolImages.isEmpty()) emptyList() else listOf(
+                            OpenAiClient.ChatTurn(
+                                "user",
+                                "（以上工具返回的画面截图，供你判断下一步：界面里有什么、该点哪里）",
+                                images = toolImages.toList(),
+                            )
+                        ))
                 }
                 if (cancelled && ai.content.isBlank()) ai.content = "（已停止生成）"
             } catch (_: kotlinx.coroutines.CancellationException) {
