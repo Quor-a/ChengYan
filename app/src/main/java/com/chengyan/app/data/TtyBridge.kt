@@ -184,6 +184,19 @@ object TtyBridge {
             }
         }
         runCatching { stamp.writeText("v=$installTime\nav=$ASSET_VERSION\n$assetName=${dest.length()}\n") }
+
+        // 内置 bash + ncurses APK（离线可装，不依赖 dl-cdn 网络）
+        runCatching {
+            val apkDir = File(filesDir, "apk").apply { mkdirs() }
+            for (name in BUNDLED_APKS) {
+                val f = File(apkDir, name)
+                if (f.exists() && f.length() > 10_000) continue
+                val stream = try { ctx!!.assets.open("linux_env/$name") } catch (e: Throwable) {
+                    try { ctx!!.assets.open(name) } catch (_: Throwable) { continue }
+                }
+                stream.use { input -> f.outputStream().use { input.copyTo(it) } }
+            }
+        }
     }
 
     /** common.sh —— 宿主侧 install_alpine 解压用（纯文件操作，不开 proot）。 */
@@ -213,6 +226,15 @@ install_alpine(){
 #    两者实测都会临时缺数据，必须双源。
 fetch_bash(){
   [ -x "${'$'}GUEST_PATH/bin/bash" ] || [ -x "${'$'}GUEST_PATH/usr/bin/bash" ] && return 0
+  # 离线优先：APK 内置的 bash/ncurses apk（assets/linux_env 已拷到 filesDir/apk）
+  for f in "${'$'}HOME"/apk/bash-*.apk "${'$'}HOME"/apk/libncursesw-*.apk "${'$'}HOME"/apk/ncurses-terminfo-*.apk; do
+    [ -f "${'$'}f" ] || continue
+    gzip -dc "${'$'}f" | busybox tar -x -C "${'$'}GUEST_PATH" 2>/dev/null
+  done
+  if [ -x "${'$'}GUEST_PATH/bin/bash" ] || [ -x "${'$'}GUEST_PATH/usr/bin/bash" ]; then
+    echo BASH_OK
+    return 0
+  fi
   CDN=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64
   APKIDX=${'$'}TMPDIR/APKINDEX
   # APKINDEX 尽力拉取（失败不影响，走目录页兜底）
@@ -229,10 +251,12 @@ fetch_bash(){
     fi
     echo "${'$'}page" | grep -o '"'"${'$'}name"'-[0-9][^"<>]*\.apk' | sort -u | tail -1
   }
-  for name in bash readline libncursesw ncurses-libs ncurses-terminfo-base; do
+  for name in bash libncursesw ncurses-terminfo-base; do
     f=${'$'}(resolve_pkg "${'$'}name")
     [ -n "${'$'}f" ] || continue
-    wget -qO "${'$'}TMPDIR/${'$'}f" "${'$'}CDN/${'$'}f" 2>/dev/null || continue
+    wget -qO "${'$'}TMPDIR/${'$'}f" "${'$'}CDN/${'$'}f" 2>/dev/null \
+      || wget -qO "${'$'}TMPDIR/${'$'}f" "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/main/aarch64/${'$'}f" 2>/dev/null \
+      || continue
     # 🔴 apk 是多段 gzip 拼接（签名+控制+数据），tar xzf 只解第一段必须 gzip -dc | tar
     gzip -dc "${'$'}TMPDIR/${'$'}f" | busybox tar -x -C "${'$'}GUEST_PATH" 2>/dev/null
     rm -f "${'$'}TMPDIR/${'$'}f"
@@ -375,7 +399,7 @@ fetch_bash(){
             pty = p
             append("ChengYan terminal ready (Alpine 3.24 musl + bash/ash, via proot + real PTY)\n")
             append("[tip] 首次联网启动会自动从 Alpine 官方源安装 bash（BASH_OK=成功）；python3/gcc 等用 `apk add` 装；下载用 busybox wget\n")
-            append("[build] v1.9.35 (35) · ${com.chengyan.app.BuildConfig.BUILD_STAMP}\n")
+            append("[build] v1.9.36 (36) · ${com.chengyan.app.BuildConfig.BUILD_STAMP}\n")
             return 1L
         }
     }
@@ -567,7 +591,7 @@ fetch_bash(){
 
     fun diag(): String = buildString {
         appendLine("runtime=Alpine Linux 3.24 rootfs + proot + real PTY")
-        appendLine("[build] v1.9.35 (35) · ${com.chengyan.app.BuildConfig.BUILD_STAMP}")
+        appendLine("[build] v1.9.36 (36) · ${com.chengyan.app.BuildConfig.BUILD_STAMP}")
         appendLine("rootfs=${File(usrDir, "var/lib/proot-distro/installed-rootfs/alpine").absolutePath}")
         appendLine("tarball=${File(filesDir, ALPINE_FILENAME).let { "${it.exists()} ${it.length()}" }}")
         appendLine("cyBash=${File(binDir, "cy-bash").let { "${it.exists()} ${it.canExecute()}" }}")
@@ -580,6 +604,9 @@ fetch_bash(){
         appendLine("lastError=$lastError")
     }
 
+    private val BUNDLED_APKS = listOf(
+        "bash-5.3.9-r1.apk", "libncursesw-6.6_p20260516-r0.apk", "ncurses-terminfo-base-6.6_p20260516-r0.apk",
+    )
     private const val ALPINE_FILENAME = "alpine-minirootfs-3.24.0-aarch64.tar.gz"
     private const val ASSET_VERSION = 1
 }
