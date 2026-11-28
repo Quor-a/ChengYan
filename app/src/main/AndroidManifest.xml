@@ -130,6 +130,22 @@
             </intent-filter>
         </receiver>
 
+        <!--
+          Shower 后台虚拟屏的 Binder 握手入口（原样取自 ZorvAI `ShowerBinderReceiver`）。
+          服务端是独立 app_process 进程，不注册系统服务，而是把 IShowerService 的 Binder
+          用广播回传。两个 action 都要注册：jar 内部硬编码的是上游 `operit` 品牌名，
+          另一个是本 App 自己的名字（日后替换自编译 jar 时用）。
+          exported=true 是必须的：广播来自另一个 uid 的独立进程。
+        -->
+        <receiver
+            android:name=".shower.ShowerBinderReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.ai.assistance.operit.action.SHOWER_BINDER_READY" />
+                <action android:name="com.chengyan.app.action.SHOWER_BINDER_READY" />
+            </intent-filter>
+        </receiver>
+
         <!-- 无障碍服务（真实能力：屏幕读取 + 全局动作） -->
         <service
             android:name=".service.ChengYanAccessibilityService"

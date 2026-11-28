@@ -120,14 +120,7 @@ fun AppSettingsSheet(
                     }
                     "skills" -> SkillsContent(context, innerBack)
                     "adb" -> AdbContent(context)
-                    "vscreen" -> VScreenContent(context) { layer ->
-                        // 通道不可用 → 直接跳到已有的授权页，不在本页重复造一套授权流程
-                        when (layer) {
-                            "shizuku", "syscap" -> stack.add("syscap")
-                            "adb", "wireless" -> stack.add("adb")
-                            else -> stack.add("syscap")
-                        }
-                    }
+                    "vscreen" -> VirtualScreenSection()
                     "plugins" -> PluginsContent(context)
                     "about" -> AboutContent(context)
                     "syscap" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -1045,421 +1038,218 @@ private fun WirelessAdbSection(context: android.content.Context) {
     }
 }
 
-/* ==================== 后台虚拟屏（App 自建屏 · 拉真实应用进去） ==================== */
+/* ==================== 后台虚拟屏（ZorvAI Shower · 悬浮窗） ==================== */
 
 @Composable
-private fun VScreenContent(context: android.content.Context, onNavigate: (String) -> Unit = {}) {
-    var tick by remember { mutableStateOf(0) }
-    val scope = rememberCoroutineScope()
-    var info by remember(tick) { mutableStateOf<com.chengyan.app.net.VirtualScreenManager.Info?>(null) }
-    var msg by remember { mutableStateOf("") }
+private fun VirtualScreenSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    // 实时画面 + 屏状态（与 ZorvAI 的管理页一致：看得见、点得动）
-    val vsState by com.chengyan.app.net.VirtualScreenManager.state.collectAsState()
-    val frame by com.chengyan.app.net.VirtualScreenManager.frames.collectAsState()
-    var frameBox by remember { mutableStateOf(androidx.compose.ui.geometry.Size.Zero) }
+    var msg by remember { mutableStateOf("") }
+    var displayId by remember { mutableStateOf<Int?>(null) }
+    var videoSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var preview by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var showPicker by remember { mutableStateOf(false) }
 
-    suspend fun refresh() { info = com.chengyan.app.net.VirtualScreenManager.info(context) }
-    LaunchedEffect(Unit) { refresh() }
+    fun refreshState() {
+        displayId = com.chengyan.app.shower.ShowerScreen.displayId()
+        videoSize = com.chengyan.app.shower.ShowerScreen.videoSize()
+    }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    androidx.compose.runtime.LaunchedEffect(Unit) { refreshState() }
+
+    Column(Modifier.fillMaxWidth()) {
+        Text("后台虚拟屏", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Spacer(Modifier.height(6.dp))
         Text(
-            "AI 在一个独立的虚拟屏上打开并操作应用，不弹到你面前、不干扰你用手机。\n" +
-                "创建后按 Home 键回桌面 —— 这块屏会**浮在桌面上**（悬浮窗），你随时能看见 AI 在干什么。\n" +
-                "⚠️ 刚创建的屏是**空的**（黑屏），这正常：必须往里面「启动应用」才有画面。" +
-                "AI 会自己拉（virtual_screen: create → apps → launch），你也可以点下面「往屏里启动应用」手动拉一个验证。\n" +
-                "建屏与截图不需要任何特权；只有「把第三方应用拉进这块屏」才需要 Shizuku / 无线调试 / USB / Root 任选其一，" +
-                "不需要同时开启，也不需要无障碍服务。",
-            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
+            "AI 在一块**独立的虚拟屏**上打开并操作真实应用（微信、设置、浏览器…），" +
+                "不弹到你面前、不干扰你用手机。这块屏会以**悬浮窗**浮在桌面上，你随时能看见它在干什么。\n\n" +
+                "建屏与悬浮窗由 Shower 服务进程完成（ZorvAI 同款：app_process 起服务 + H.264 视频流），" +
+                "所以需要 Shizuku / 无线调试 ADB / USB / Root **任选一个**通道，不需要无障碍。",
+            fontSize = 12.sp, color = Ink2, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(14.dp))
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Paper2, border = androidx.compose.foundation.BorderStroke(1.dp, Line2)) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).background(if (info != null) AccentSoft else Ink.copy(alpha = 0.06f), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
-                    Text("屏", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = if (info != null) AccentInk else Ink3)
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(if (info != null) "虚拟屏运行中" else "虚拟屏未创建", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                    Text(
-                        info?.let { "displayId=${it.id} · ${it.w}x${it.h}@${it.dpi}" } ?: "点下方按钮创建",
-                        fontSize = 12.sp, color = Ink3,
-                    )
-                    if (info != null) {
-                        Text("引擎：${vsState.engine.label} · 画面：${vsState.frameSource}", fontSize = 11.sp, color = Ink4)
-                    }
-                    vsState.topActivity?.takeIf { it.isNotBlank() }?.let {
-                        Text("当前前台：$it", fontSize = 11.sp, color = AccentInk, maxLines = 1)
-                    }
-                    vsState.error?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, fontSize = 11.sp, color = Err, lineHeight = 15.sp)
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        // 分辨率档位（对齐 ZorvAI VdisplayPrefs.SCALES）：0.5 / 0.75 / 1.0，默认 0.75。
-        // 这是虚拟屏相对真机的等比缩放；densityDpi 同步缩放，否则屏里控件会挤成一团。
-        var scaleSel by remember { mutableStateOf(com.chengyan.app.net.VScreenPrefs.scale(context)) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("分辨率档位", fontSize = 13.sp, color = Ink2)
-            Spacer(Modifier.width(12.dp))
-            com.chengyan.app.net.VScreenPrefs.SCALES.forEach { sc ->
-                val on = kotlin.math.abs(scaleSel - sc) < 0.01
-                Surface(
-                    Modifier.padding(end = 8.dp).clickable {
-                        scaleSel = sc
-                        com.chengyan.app.net.VScreenPrefs.setScale(context, sc)
-                        msg = "已设为 ${(sc * 100).toInt()}%（下次创建生效；已建屏请先销毁再创建）"
-                    },
-                    shape = RoundedCornerShape(9.dp),
-                    color = if (on) Accent.copy(alpha = 0.16f) else Paper2,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, if (on) Accent.copy(alpha = 0.5f) else Line2),
-                ) {
-                    Text(
-                        "${(sc * 100).toInt()}%",
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = if (on) AccentInk else Ink2,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            androidx.compose.material3.Button(
-                enabled = !busy && info == null,
-                onClick = {
-                    busy = true; scope.launch {
-                        runCatching { com.chengyan.app.net.VirtualScreenManager.create(context) }
-                            .onSuccess { info = it; msg = "已创建：displayId=${it.id}（${it.w}x${it.h}）—— 屏里还是空的，让 AI 用 virtual_screen(launch) 把应用拉进去" }
-                            .onFailure { msg = "创建失败：${it.message}" }
-                        busy = false; tick++
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) { Text("创建虚拟屏", fontSize = 13.sp) }
-            OutlinedButton(
-                enabled = !busy && info != null,
-                onClick = {
-                    busy = true; scope.launch {
-                        msg = runCatching { com.chengyan.app.net.VirtualScreenManager.destroy(context) }
-                            .getOrElse { "销毁失败：${it.message}" }
-                        refresh(); busy = false; tick++
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) { Text("销毁", color = Err) }
-        }
 
-        // ── 往屏里拉应用（这块屏是给真实应用用的，不拉就是空的） ────────────────
-        //
-        // 为什么必须有这个入口：VirtualDisplay 建出来是**一块空屏**（黑）。用户看到黑屏的
-        // 第一反应就是「根本没有屏」。ZorvAI 的做法从来不是往屏里塞自己的界面，而是把
-        // **真实应用**拉进去 —— AI 走 android_vdisplay_launch_app，人在这里手动拉一个验证。
-        if (info != null) {
-            var pickApps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-            var showPicker by remember { mutableStateOf(false) }
-            var loadingApps by remember { mutableStateOf(false) }
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                enabled = !busy && !loadingApps,
-                onClick = {
-                    loadingApps = true
-                    scope.launch {
-                        pickApps = runCatching {
-                            com.chengyan.app.net.VirtualScreenManager.launchableApps(context, 200)
-                        }.getOrDefault(emptyList())
-                        loadingApps = false
-                        if (pickApps.isEmpty()) msg = "读不到可启动应用清单（PackageManager 查询为空）"
-                        else showPicker = true
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (loadingApps) "读取应用…" else "往屏里启动应用（让屏里有真实画面）", fontSize = 13.sp)
-            }
-            if (showPicker) {
-                androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { showPicker = false },
-                    title = { Text("选择要拉进虚拟屏的应用", fontSize = 15.sp) },
-                    text = {
-                        Column(
-                            Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())
-                        ) {
-                            pickApps.forEach { (label, pkg) ->
-                                Text(
-                                    "$label  ·  $pkg",
-                                    fontSize = 12.sp,
-                                    color = Ink,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clickable {
-                                            showPicker = false
-                                            busy = true
-                                            scope.launch {
-                                                msg = com.chengyan.app.net.VirtualScreenManager
-                                                    .launchApp(context, pkg)
-                                                busy = false; tick++
-                                            }
-                                        }
-                                        .padding(vertical = 9.dp),
-                                )
-                            }
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showPicker = false }) { Text("关闭") }
-                    },
-                )
-            }
-        }
-
-        // ── 桌面悬浮窗（对齐 ZorvAI `VdisplayFloat`） ──────────────────────────
-        //
-        // 用户原话：「你这个是虚拟屏隐藏在他的设置界面里面，乱七八糟」。
-        // ZorvAI 的「后台虚拟屏」是**系统级悬浮窗**：App 退到后台时，虚拟屏画面浮在桌面上，
-        // 能拖动、右下角缩放、点按出 ✕ 收起成贴边把手。这一页里的 SurfaceView 只是
-        // 「在前台时的查看器」，两者是同一块屏的两个 viewer —— 别再把浮窗做成这一页的控件。
-        var floatOn by remember { mutableStateOf(com.chengyan.app.net.VScreenFloat.enabled(context)) }
-        var overlayOk by remember { mutableStateOf(com.chengyan.app.net.VScreenFloat.canDrawOverlays(context)) }
-        Spacer(Modifier.height(14.dp))
         Surface(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = Paper2,
-            border = androidx.compose.foundation.BorderStroke(1.dp, if (floatOn && overlayOk) Accent.copy(alpha = 0.35f) else Line2),
+            shape = RoundedCornerShape(14.dp), color = Paper2,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
         ) {
-            Column(Modifier.padding(16.dp)) {
+            Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("桌面悬浮窗", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Box(
+                        Modifier.size(8.dp).background(if (displayId != null) Ok else Ink4, androidx.compose.foundation.shape.CircleShape),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (displayId != null) "虚拟屏运行中" else "未创建",
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (displayId != null) {
+                        "displayId=" + displayId +
+                            (videoSize?.let { "（" + it.first + "x" + it.second + "）" } ?: "")
+                    } else {
+                        "建完屏是**空的**，要 launch 把应用拉进去才有画面 —— 这是正常的。"
+                    },
+                    fontSize = 12.sp, color = Ink2, lineHeight = 17.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp), color = Accent,
+                        onClick = {
+                            if (busy) return@Surface
+                            busy = true
+                            scope.launch {
+                                msg = runCatching {
+                                    val id = com.chengyan.app.shower.ShowerScreen.create(context)
+                                    "已创建 displayId=" + id + "，悬浮窗已浮在桌面（贴边把手，点一下展开）"
+                                }.getOrElse { "创建失败：" + (it.message ?: "") }
+                                busy = false
+                                refreshState()
+                            }
+                        },
+                    ) {
                         Text(
-                            "退到后台时把这块屏浮在桌面上：可拖动、右下角缩放、点一下出 ✕ 收起成贴边把手。\n" +
-                                "收起不会销毁虚拟屏 —— AI 还在里面操作，点把手就恢复。",
-                            fontSize = 11.sp, color = Ink3, lineHeight = 15.sp,
+                            if (busy) "处理中…" else if (displayId == null) "创建虚拟屏" else "重建",
+                            fontSize = 13.sp, color = AccentInk,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    androidx.compose.material3.Switch(
-                        checked = floatOn && overlayOk,
-                        enabled = overlayOk || !floatOn,
-                        onCheckedChange = { on ->
-                            if (on && !overlayOk) {
-                                com.chengyan.app.net.VScreenFloat.requestOverlayPermission(context)
-                            } else {
-                                com.chengyan.app.net.VScreenFloat.setEnabled(context, on)
-                                floatOn = on
-                                if (!on) msg = "已关闭悬浮窗"
-                            }
-                        },
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                if (!overlayOk) {
-                    Text(
-                        "缺少「显示在其他应用上层」权限，悬浮窗无法显示。",
-                        fontSize = 11.sp, color = Err, lineHeight = 15.sp,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = { com.chengyan.app.net.VScreenFloat.requestOverlayPermission(context) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("去授予悬浮窗权限", fontSize = 12.sp, color = AccentInk) }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        androidx.compose.material3.Button(
-                            enabled = info != null,
+                    if (displayId != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp), color = Paper2,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
                             onClick = {
-                                overlayOk = com.chengyan.app.net.VScreenFloat.canDrawOverlays(context)
-                                val ok = com.chengyan.app.net.VScreenFloat.show(context, force = true)
-                                msg = if (ok) "悬浮窗已显示（按 Home 键回桌面能看到；它是系统级窗口，会压在桌面上）"
-                                else "显示失败：没有虚拟屏或权限被拒 —— 先创建虚拟屏"
+                                com.chengyan.app.shower.ShowerScreen.destroy(context)
+                                msg = "已销毁虚拟屏，悬浮窗已摘掉"
+                                preview = null
+                                refreshState()
                             },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("立即显示悬浮窗", fontSize = 12.sp) }
-                        OutlinedButton(
-                            onClick = {
-                                com.chengyan.app.net.VScreenFloat.hide(ignorePinned = true)
-                                msg = "已隐藏悬浮窗"
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("隐藏", fontSize = 12.sp, color = Ink3) }
+                        ) {
+                            Text(
+                                "销毁", fontSize = 13.sp, color = Ink,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp), color = Paper2,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                            onClick = { showPicker = true },
+                        ) {
+                            Text(
+                                "拉应用进来", fontSize = 13.sp, color = Ink,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                            )
+                        }
                     }
                 }
-            }
-        }
-
-        // ── 特权通道矩阵：四个通道各自独立判定，任意一个可用就能跑 ──
-        // 🔴 探测要起 su/Shizuku ping 进程 → 必须后台跑，组合期同步调用会 ANR
-        var channels by remember { mutableStateOf<List<com.chengyan.app.net.PrivilegedShell.Status>>(emptyList()) }
-        LaunchedEffect(tick) {
-            channels = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { com.chengyan.app.net.VirtualScreenManager.channels() }.getOrDefault(emptyList())
-            }
-        }
-        Spacer(Modifier.height(18.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("特权通道", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (channels.any { it.ready }) "任一可用即可" else "全部不可用",
-                fontSize = 11.sp,
-                color = if (channels.any { it.ready }) Ok else Err,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        channels.forEach { st ->
-            Surface(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 3.dp)
-                    .clickable {
-                        when (st.kind) {
-                            com.chengyan.app.net.PrivilegedShell.Kind.STARTER,
-                            com.chengyan.app.net.PrivilegedShell.Kind.WIRELESS_ADB,
-                            com.chengyan.app.net.PrivilegedShell.Kind.USB_ADB -> onNavigate("adb")
-                            com.chengyan.app.net.PrivilegedShell.Kind.SHIZUKU,
-                            com.chengyan.app.net.PrivilegedShell.Kind.ROOT -> onNavigate("syscap")
-                        }
-                    },
-                shape = RoundedCornerShape(10.dp),
-                color = if (st.ready) AccentSoft else Paper2,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
-            ) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (st.ready) "●" else "○", fontSize = 11.sp, color = if (st.ready) Ok else Ink4)
-                    Spacer(Modifier.width(9.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(st.kind.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Ink)
-                        Text(st.detail, fontSize = 11.sp, color = Ink3, lineHeight = 15.sp)
-                    }
-                    if (!st.ready) Text("去开启 ›", fontSize = 11.sp, color = AccentInk)
-                }
-            }
-        }
-        TextButton(onClick = { tick++ }, modifier = Modifier.align(Alignment.End)) {
-            Text("重新探测", fontSize = 12.sp, color = Ink3)
-        }
-        // ── 画面 ──
-        // 应用内建屏：用真 SurfaceView 挂到 VirtualDisplay 的输出面 —— 这就是"看得见的屏"，
-        // 不是缩略帧、不是文件轮询。其它引擎（Shizuku AIDL / 常驻进程）仍走缩略帧。
-        if (info != null && vsState.engine == com.chengyan.app.net.VirtualScreenManager.Engine.APP) {
-            Spacer(Modifier.height(14.dp))
-            Text("后台屏真实画面（点按 = 在屏上点击）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-            Spacer(Modifier.height(6.dp))
-            val iw = com.chengyan.app.net.VirtualScreenManager.frameWidth().coerceAtLeast(1)
-            val ih = com.chengyan.app.net.VirtualScreenManager.frameHeight().coerceAtLeast(1)
-            val ratio = (iw.toFloat() / ih.toFloat()).takeIf { it in 0.15f..6.5f } ?: 0.62f
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = androidx.compose.ui.graphics.Color.Black,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
-            ) {
-                androidx.compose.ui.viewinterop.AndroidView(
-                    factory = { c ->
-                        android.view.SurfaceView(c).apply {
-                            holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                                override fun surfaceCreated(h: android.view.SurfaceHolder) {
-                                    com.chengyan.app.net.VirtualScreenManager.attachViewer(h.surface, "settings")
-                                }
-
-                                override fun surfaceChanged(h: android.view.SurfaceHolder, f: Int, w: Int, hh: Int) {
-                                    com.chengyan.app.net.VirtualScreenManager.attachViewer(h.surface, "settings")
-                                }
-
-                                override fun surfaceDestroyed(h: android.view.SurfaceHolder) {
-                                    com.chengyan.app.net.VirtualScreenManager.detachViewer("settings")
-                                }
-                            })
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(ratio)
-                        .onSizeChanged { frameBox = androidx.compose.ui.geometry.Size(it.width.toFloat(), it.height.toFloat()) }
-                        .pointerInput(info!!.id, iw, ih) {
-                            detectTapGestures { off ->
-                                if (frameBox.width <= 0f || frameBox.height <= 0f) return@detectTapGestures
-                                val sx = iw / frameBox.width
-                                val sy = ih / frameBox.height
+                if (displayId != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        TextButton(
+                            onClick = {
                                 scope.launch {
                                     msg = runCatching {
-                                        com.chengyan.app.net.VirtualScreenManager.tap(
-                                            context, (off.x * sx).toInt(), (off.y * sy).toInt(),
-                                        )
-                                    }.getOrElse { "点击失败：${it.message}" }
+                                        val b = com.chengyan.app.shower.ShowerScreen.screenshot()
+                                        if (b == null) "取帧失败：屏里还没有画面（先拉应用进来）"
+                                        else {
+                                            preview = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)
+                                            "已取帧 " + (b.size / 1024) + " KB —— 这就是 AI 看到的画面"
+                                        }
+                                    }.getOrElse { "取帧失败：" + it.message }
                                 }
-                            }
-                        },
-                )
-            }
-            TextButton(onClick = {
-                scope.launch {
-                    msg = runCatching {
-                        val b = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            com.chengyan.app.net.AppVDisplay.screenshotPng()
-                        }
-                        if (b == null) "读不到画面（屏上没有内容？先用「启动应用」把 App 拉进来）"
-                        else "已取帧 ${b.size / 1024} KB —— 这就是 AI 看到的画面"
-                    }.getOrElse { "取帧失败：${it.message}" }
-                }
-            }) { Text("取一帧看看（AI 视角）", fontSize = 12.sp, color = AccentInk) }
-        } else frame?.let { bmp ->
-            Spacer(Modifier.height(14.dp))
-            Text("实时画面（点按 = 在后台屏点击）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-            Spacer(Modifier.height(6.dp))
-            val img = remember(bmp) { bmp.asImageBitmap() }
-            Surface(
-                shape = RoundedCornerShape(12.dp), color = Ink.copy(alpha = 0.04f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
-            ) {
-                androidx.compose.foundation.Image(
-                    bitmap = img,
-                    contentDescription = "后台虚拟屏实时画面",
-                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .onSizeChanged { frameBox = androidx.compose.ui.geometry.Size(it.width.toFloat(), it.height.toFloat()) }
-                        .pointerInput(bmp) {
-                            detectTapGestures { off ->
-                                val fw = com.chengyan.app.net.VirtualScreenManager.frameWidth()
-                                val fh = com.chengyan.app.net.VirtualScreenManager.frameHeight()
-                                if (fw <= 0 || fh <= 0 || frameBox.width <= 0f) return@detectTapGestures
-                                val sx = fw / frameBox.width
-                                val sy = fh / frameBox.height
-                                scope.launch {
-                                    com.chengyan.app.net.VirtualScreenManager.tap(
-                                        context, (off.x * sx).toInt(), (off.y * sy).toInt(),
-                                    )
-                                }
-                            }
-                        },
-                )
-            }
-        }
-        // 截图：验证"能不能出画面"的最快手段（AI 侧对应 virtual_screen(screenshot)，画面会直接给模型看）
-        if (info != null) {
-            TextButton(
-                enabled = !busy,
-                onClick = {
-                    busy = true; scope.launch {
-                        msg = runCatching { com.chengyan.app.net.VirtualScreenManager.screenshot(context) }
-                            .getOrElse { "截图失败：${it.message}" }
-                        busy = false
+                            },
+                        ) { Text("取一帧看看（AI 视角）", fontSize = 12.sp, color = AccentInk) }
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    com.ai.assistance.calw.os.ui.common.displays.VirtualDisplayOverlay
+                                        .getInstance(context, "default").show(displayId!!)
+                                    msg = "悬浮窗已显示（按 Home 键回桌面能看到）"
+                                }.getOrElse { msg = "显示失败：" + it.message }
+                            },
+                        ) { Text("立即显示悬浮窗", fontSize = 12.sp, color = AccentInk) }
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    com.ai.assistance.calw.os.ui.common.displays.VirtualDisplayOverlay.hide("default")
+                                    msg = "已收起悬浮窗（虚拟屏仍在跑）"
+                                }.getOrElse { msg = "收起失败：" + it.message }
+                            },
+                        ) { Text("收起悬浮窗", fontSize = 12.sp, color = AccentInk) }
                     }
-                },
-            ) { Text("截一张看画面", fontSize = 12.sp, color = AccentInk) }
+                }
+                if (preview != null) {
+                    Spacer(Modifier.height(10.dp))
+                    val bmp = preview!!
+                    Surface(
+                        shape = RoundedCornerShape(12.dp), color = Ink.copy(alpha = 0.04f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                    ) {
+                        androidx.compose.foundation.Image(
+                            bitmap = remember(bmp) { bmp.asImageBitmap() },
+                            contentDescription = "后台虚拟屏画面",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                        )
+                    }
+                }
+                if (msg.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(msg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp)
+                }
+            }
         }
+
+        Spacer(Modifier.height(10.dp))
         Text(
-            "也可以直接对 AI 说：「用后台虚拟屏打开微信给我抢个红包」——它会自动 create → 截图看清界面 → 点击操作。",
-            fontSize = 11.sp, color = Ink4, lineHeight = 15.sp, modifier = Modifier.padding(top = 10.dp),
+            "特权通道：" + runCatching { com.chengyan.app.net.PrivilegedShell.describe() }.getOrDefault("探测失败") +
+                "\n服务日志：/data/local/tmp/shower.log（起不来时先看这个）",
+            fontSize = 11.sp, color = Ink4, lineHeight = 15.sp,
         )
-        if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2, modifier = Modifier.padding(top = 8.dp))
+        Text(
+            "也可以直接对 AI 说：「用后台虚拟屏打开微信抢个红包」——它会自动 create → launch → 截图看清界面 → 点击操作。",
+            fontSize = 11.sp, color = Ink4, lineHeight = 15.sp, modifier = Modifier.padding(top = 6.dp),
+        )
         Spacer(Modifier.height(24.dp))
     }
-}
 
+    if (showPicker) {
+        val apps = remember { com.chengyan.app.shower.ShowerScreen.launchableApps(context) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showPicker = false },
+            title = { Text("选择要拉进虚拟屏的应用", fontSize = 15.sp) },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    items(apps.size) { idx ->
+                        val (label, pkg) = apps[idx]
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    showPicker = false
+                                    scope.launch {
+                                        msg = if (com.chengyan.app.shower.ShowerScreen.launch(context, pkg))
+                                            "已把 " + label + " 拉进虚拟屏，点「取一帧看看」确认画面"
+                                        else "launch 失败：" + pkg
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                        ) {
+                            Text(label, fontSize = 14.sp, color = Ink)
+                            Text(pkg, fontSize = 11.sp, color = Ink4)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPicker = false }) { Text("关闭") }
+            },
+        )
+    }
+}
 /* ==================== ADB · USB（USB Host 直连其他设备，完整 ADB） ==================== */
 
 @Composable

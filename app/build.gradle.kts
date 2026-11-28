@@ -12,8 +12,8 @@ android {
         applicationId = "com.chengyan.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 44
-        versionName = "1.9.44"
+        versionCode = 45
+        versionName = "1.9.45"
         // 构建指纹：终端/自检里直接可见，杜绝"装的到底是不是新包"的版本错位问题。
         // 优先取构建命令注入的 -PBUILD_COMMIT=<远端HEAD>（发布包必须带，与 GitHub main 一一对应）；
         // 没注入时退回本地 git（开发期）。
@@ -73,6 +73,9 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.05.00")
     implementation(composeBom)
 
+    // 后台虚拟屏：ZorvAI 的 Shower 客户端（app_process 服务 + AIDL + H.264 视频流）
+    implementation(project(":showerclient"))
+
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
@@ -81,6 +84,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    // ZorvAI 虚拟屏悬浮窗原样引用了这套图标别名（TI），不加就整份编不过
+    implementation("br.com.devsrsouza.compose.icons:tabler-icons-android:1.1.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
     // Shizuku：真实集成（授权后用 shell 级 pm grant 授予被系统限制的权限）

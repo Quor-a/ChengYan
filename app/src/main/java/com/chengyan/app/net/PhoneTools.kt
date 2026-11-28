@@ -800,7 +800,7 @@ object PhoneTools {
 
     private fun screen(context: Context, action: String): ToolOutcome {
         if (action == "capture") {
-            val bytes = kotlinx.coroutines.runBlocking { VirtualScreenManager.screenshotMainScreen(context) }
+            val bytes = kotlinx.coroutines.runBlocking { screenshotMainScreen() }
                 ?: return ToolOutcome("截图失败：没有可用的特权通道。\n" + PrivilegedShell.hint())
             val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
             return ToolOutcome("已截取当前屏幕（${bytes.size / 1024} KB）。画面见附图。", b64)
@@ -1036,31 +1036,30 @@ private fun plugin(context: Context, action: String, args: JsonObject): ToolOutc
 }
 
 private fun virtualScreen(context: Context, action: String, args: JsonObject): ToolOutcome {
-    val vsm = com.chengyan.app.net.VirtualScreenManager
     fun arg(key: String): String? = args[key]?.jsonPrimitive?.contentOrNull
     fun num(key: String, def: Int): Int = arg(key)?.toIntOrNull() ?: def
+    val agent = "default"
 
     // 截图单独走：要把画面（base64）一并交给模型，而不是只给路径
     if (action == "screenshot") {
-        val bytes = kotlinx.coroutines.runBlocking { vsm.screenshotBytes(context) }
+        val bytes = kotlinx.coroutines.runBlocking { com.chengyan.app.shower.ShowerScreen.screenshot(agent) }
             ?: return ToolOutcome(
-                "截图失败：虚拟屏没有画面，也没有可用的截图通道。\n" +
-                    "先 create，再用 status/channels 确认通道；通道状态：${com.chengyan.app.net.PrivilegedShell.describe()}"
+                "截图失败：虚拟屏没有画面。先 create，再 launch 把应用拉进去；" +
+                    "服务日志 /data/local/tmp/shower.log。通道状态：" +
+                    com.chengyan.app.net.PrivilegedShell.describe()
             )
         val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
         val saved = runCatching {
             com.chengyan.app.data.WorkspaceManager.writeBytes(
-                context, "vscreen-${System.currentTimeMillis()}.png", bytes,
+                context, "vscreen-" + System.currentTimeMillis() + ".png", bytes,
             )
-        }.getOrNull()
-        val top = runCatching {
-            kotlinx.coroutines.runBlocking { vsm.topActivityNow(context) }
         }.getOrNull()
         return ToolOutcome(
             buildString {
-                append("已截取后台虚拟屏（${bytes.size / 1024} KB）")
-                if (!top.isNullOrBlank()) append("，当前顶层：$top")
-                if (saved != null) append("\n已存到 $saved")
+                append("已截取后台虚拟屏（")
+                append(bytes.size / 1024)
+                append(" KB）")
+                if (saved != null) append("\n已存到 " + saved)
                 append("\n画面见附图。")
             },
             b64,
@@ -1071,60 +1070,142 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
         kotlinx.coroutines.runBlocking {
             when (action) {
                 "create" -> {
-                    // 尺寸默认 0 = 按设置里的分辨率档位（0.5/0.75/1.0）从真机等比缩放
-                    val info = vsm.create(context, num("w", 0), num("h", 0), num("dpi", 0))
-                    "虚拟屏已创建：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}）。\n" +
-                        "屏里现在是**空的** —— 用 apps 看能拉哪个应用，再 launch 把它拉进去（这一步需要特权通道）；" +
-                        "create/screenshot 本身不需要任何特权。\n" +
+                    val id = com.chengyan.app.shower.ShowerScreen.create(
+                        context, agent, num("w", 0), num("h", 0), num("dpi", 0),
+                    )
+                    val size = com.chengyan.app.shower.ShowerScreen.videoSize(agent)
+                    val sizeText = if (size != null) "（" + size.first + "x" + size.second + "）" else ""
+                    "虚拟屏已创建：displayId=" + id + sizeText + "。\n" +
+                        "已经浮到桌面上了（贴边把手，点一下展开）。屏里现在是空的 —— " +
+                        "用 apps 看能拉哪个应用，再 launch 把它拉进去。\n" +
                         "特权通道：" + com.chengyan.app.net.PrivilegedShell.describe()
                 }
                 "status" -> {
-                    val info = vsm.info(context)
+                    val id = com.chengyan.app.shower.ShowerScreen.displayId(agent)
+                    val size = com.chengyan.app.shower.ShowerScreen.videoSize(agent)
                     buildString {
-                        if (info == null) append("虚拟屏未运行（可 create 创建）")
-                        else append(
-                            "虚拟屏运行中：alias=${com.chengyan.app.net.AppVDisplay.ALIAS}，" +
-                                "displayId=${info.id}（${info.w}x${info.h}@${info.dpi}，缩放 ${"%.2f".format(com.chengyan.app.net.AppVDisplay.scale)}x）\n" +
-                                "坐标范围：x 0~${info.w - 1}，y 0~${info.h - 1}（基于这块屏自身像素）"
-                        )
+                        if (id == null) {
+                            append("虚拟屏未运行（可 create 创建）")
+                        } else {
+                            append("虚拟屏运行中：displayId=")
+                            append(id)
+                            if (size != null) {
+                                append("（")
+                                append(size.first)
+                                append("x")
+                                append(size.second)
+                                append("）")
+                            }
+                            append("\n坐标范围：x 0~")
+                            append((size?.first ?: 1) - 1)
+                            append("，y 0~")
+                            append((size?.second ?: 1) - 1)
+                            append("（基于这块屏自身像素）")
+                        }
                         append("\n特权通道：" + com.chengyan.app.net.PrivilegedShell.describe())
-                        vsm.lastErrorReason?.let { append("\n最近错误：$it") }
                     }
                 }
                 "channels" -> {
                     val rows = com.chengyan.app.net.PrivilegedShell.statuses()
                     "特权通道（任意一个就够，不需要同时开）：\n" + rows.joinToString("\n") {
-                        "· ${it.kind.label}：${if (it.ready) "✅ 可用" else "❌ 不可用"} — ${it.detail}"
-                    } + "\n\n无障碍服务：${if (com.chengyan.app.service.ChengYanAccessibilityService.instance != null) "已启用（可选，不必要）" else "未启用（不影响本功能）"}"
+                        "· " + it.kind.label + "：" + (if (it.ready) "可用" else "不可用") + " — " + it.detail
+                    }
                 }
                 "top" -> {
-                    vsm.ensureDisplay(context)
-                    vsm.topActivityNow(context)?.let { "后台屏顶层 Activity：$it" }
-                        ?: "后台屏当前没有顶层 Activity（可能还没 launch 应用）"
+                    val id = com.chengyan.app.shower.ShowerScreen.displayId(agent)
+                    if (id == null) "虚拟屏未运行，先 create"
+                    else topActivityOnDisplay(context, id) ?: "该屏当前没有顶层 Activity（还没 launch 应用？）"
                 }
                 "apps" -> {
-                    val list = vsm.launchableApps(context, 60)
+                    val list = launchableApps(context, 60)
                     if (list.isEmpty()) "读不到可启动应用清单（PackageManager 查询为空）"
                     else "可拉进虚拟屏的应用（应用名 — 包名），launch 时用包名：\n" +
-                        list.joinToString("\n") { "· ${it.first} — ${it.second}" }
+                        list.joinToString("\n") { "· " + it.first + " — " + it.second }
                 }
                 "launch" -> {
-                    val pkg = arg("pkg") ?: return@runBlocking "launch 需要 pkg（不知道包名先调 apps）"
-                    vsm.launchApp(context, pkg, arg("activity"))
+                    val pkg = arg("pkg")
+                    if (pkg == null) "launch 需要 pkg（不知道包名先调 apps）"
+                    else if (com.chengyan.app.shower.ShowerScreen.launch(context, pkg, agent))
+                        "已把 " + pkg + " 拉到虚拟屏。用 screenshot 看画面确认。"
+                    else
+                        "launch 失败：Shower 服务没接受这个包名（应用未安装 / 服务已退出）。详见 /data/local/tmp/shower.log"
                 }
-                "tap" -> vsm.tap(context, num("x", 0), num("y", 0))
-                "swipe" -> vsm.swipe(context, num("x", 0), num("y", 0), num("x2", 0), num("y2", 0))
+                "tap" -> {
+                    val x = num("x", 0)
+                    val y = num("y", 0)
+                    if (com.chengyan.app.shower.ShowerScreen.tap(agent, x, y)) "已点击 (" + x + ", " + y + ")"
+                    else "点击失败（屏未就绪）"
+                }
+                "swipe" -> {
+                    if (com.chengyan.app.shower.ShowerScreen.swipe(
+                            agent, num("x", 0), num("y", 0), num("x2", 0), num("y2", 0),
+                        )
+                    ) "已滑动" else "滑动失败（屏未就绪）"
+                }
                 "type" -> {
-                    val text = arg("text") ?: return@runBlocking "type 需要 text"
-                    vsm.type(context, text)
+                    val text = arg("text")
+                    if (text == null) "type 需要 text"
+                    else if (com.chengyan.app.shower.ShowerScreen.type(context, text, agent))
+                        "已输入 " + text.length + " 个字符（清空原内容后经剪贴板粘贴）"
+                    else "输入失败：PASTE 没送进去（先 tap 一下输入框让它拿到焦点）"
                 }
                 "key" -> {
-                    val kc = arg("keycode") ?: return@runBlocking "key 需要 keycode"
-                    vsm.key(context, kc)
+                    val kc = arg("keycode")
+                    if (kc == null) "key 需要 keycode"
+                    else {
+                        val code = runCatching {
+                            android.view.KeyEvent::class.java.getField(kc.uppercase()).getInt(null)
+                        }.getOrNull()
+                        if (code == null) "未知 keycode：" + kc
+                        else if (com.chengyan.app.shower.ShowerScreen.key(agent, code)) "已发送按键 " + kc
+                        else "按键发送失败（屏未就绪）"
+                    }
                 }
-                "destroy" -> vsm.destroy(context)
-                else -> "未知 action：$action"
+                "destroy" -> {
+                    com.chengyan.app.shower.ShowerScreen.destroy(context, agent)
+                    "虚拟屏已销毁，悬浮窗已摘掉"
+                }
+                else -> "未知 action：" + action
             }
         }
-    }.map { r -> ToolOutcome(r) }.getOrElse { ToolOutcome("虚拟屏操作失败：${it.message}") }
+    }.map { r -> ToolOutcome(r) }.getOrElse { ToolOutcome("虚拟屏操作失败：" + it.message) }
 }
+
+/** 可启动应用清单（零特权，PackageManager 查询）。 */
+private fun launchableApps(context: Context, limit: Int): List<Pair<String, String>> {
+    val pm = context.packageManager
+    val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+        .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+    val list = pm.queryIntentActivities(intent, 0)
+        .mapNotNull { ri ->
+            val pkg = ri.activityInfo?.packageName
+            if (pkg == null) null
+            else {
+                val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg)
+                label to pkg
+            }
+        }
+        .distinctBy { it.second }
+        .sortedBy { it.first }
+    return if (list.size > limit) list.take(limit) else list
+}
+
+/** 读某块 display 上的顶层 Activity（dumpsys 过滤，避免整段 40KB+ 被截断）。 */
+private fun topActivityOnDisplay(context: Context, displayId: Int): String? = runCatching {
+    val out = kotlinx.coroutines.runBlocking {
+        com.chengyan.app.net.PrivilegedShell.exec("dumpsys activity activities", 20_000)
+    }
+    var inTarget = false
+    for (line in out.lineSequence()) {
+        val t = line.trim()
+        if (t.startsWith("Display #")) {
+            inTarget = t.startsWith("Display #" + displayId)
+            continue
+        }
+        if (inTarget && t.contains("ActivityRecord{")) {
+            return@runCatching t.take(160)
+        }
+    }
+    null
+}.getOrNull()
+

@@ -20,3 +20,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ChengYan"
 include(":app")
+include(":showerclient")

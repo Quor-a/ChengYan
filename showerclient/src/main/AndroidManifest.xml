@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!--
+      Shower 虚拟屏客户端（后台虚拟屏的完整移植，原样取自 ZorvAI :showerclient）。
+
+      只提供客户端能力，不声明任何组件：
+      - AIDL com.ai.assistance.shower.IShowerService / IShowerVideoSink
+      - ShowerController：建屏 / 拉应用 / 注入输入 / 截图
+      - ShowerServerManager：从 assets 释放 shower-server.jar 并用 shell 身份
+        `CLASSPATH=<jar> app_process / com.ai.assistance.shower.Main <pkg>` 启动
+      - ShowerVideoRenderer：H.264 硬解渲染到 Surface
+      - ShowerSurfaceView：承载渲染的 SurfaceView
+
+      宿主 App 需在启动时配置 ShowerEnvironment.shellRunner，
+      并注册接收 SHOWER_BINDER_READY 广播的 Receiver。
+    -->
+</manifest>

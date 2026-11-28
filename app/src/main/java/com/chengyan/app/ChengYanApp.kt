@@ -19,12 +19,28 @@ class ChengYanApp : Application() {
         /** 全局实例：adb 等无 Context 工具类取 filesDir 用。 */
         @JvmStatic lateinit var instance: ChengYanApp
             private set
+
+        /** 进程启动时刻（毫秒）：AppLogger 用它给日志文件命名，与 ZorvAI 同名同语义。 */
+        @JvmStatic
+        val appStartupTimeMs: Long = System.currentTimeMillis()
     }
 
     override fun onCreate() {
         super.onCreate()
         instance = this
         LinuxBridge.init(this)
+        // 后台虚拟屏（ZorvAI Shower）：客户端要 shell 通道来起 app_process 服务，
+        // 必须在这里就把 runner 挂上，否则 ShowerServerManager 直接返回 false（虚拟屏起不来）。
+        runCatching {
+            com.ai.assistance.showerclient.ShowerEnvironment.shellRunner =
+                com.chengyan.app.shower.ChengYanShowerShellRunner
+            com.ai.assistance.showerclient.ShowerEnvironment.logSink =
+                com.ai.assistance.showerclient.ShowerLogSink { priority, tag, message, throwable ->
+                    if (throwable != null) android.util.Log.println(priority, tag, message + " | " + throwable)
+                    else android.util.Log.println(priority, tag, message)
+                }
+            com.ai.assistance.showerclient.ShowerEnvironment.emitToSystemLog = false
+        }
         // 保活/自启动：渠道注册 + 前台常驻服务（息屏/后台任务持续执行）
         runCatching { com.chengyan.app.service.KeepAliveService.ensureChannels(this) }
         runCatching { com.chengyan.app.service.KeepAliveService.start(this) }
