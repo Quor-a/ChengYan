@@ -760,9 +760,23 @@ private fun WirelessAdbSection(context: android.content.Context) {
                     TextButton(enabled = !busy, onClick = {
                         busy = true
                         scope.launch {
-                            msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                com.chengyan.app.net.AdbBootstrap.exec("id -u; getprop ro.build.version.release")
-                            }.let { com.chengyan.app.net.AdbBootstrap.stripExit(it).let { o -> "root? 实际 uid=" + o.lines().joinToString(" / ") } }
+                            // 🔴 这里以前直接调 AdbBootstrap.exec()：starter 没起来时它抛
+                            //    IllegalStateException（ECONNREFUSED），Compose 协程里没人接住 →
+                            //    整个 App FATAL 闪退（用户贴的堆栈就是这一行）。改成永不抛的 execSafe。
+                            msg = runCatching {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    val raw = com.chengyan.app.net.AdbBootstrap.execSafe(
+                                        "id -u; getprop ro.build.version.release"
+                                    )
+                                    val out = com.chengyan.app.net.AdbBootstrap.stripExit(raw)
+                                    if (out.isBlank()) {
+                                        com.chengyan.app.net.AdbBootstrap.describe(context)
+                                    } else {
+                                        "常驻特权可用 · uid / 版本 = " + out.lines()
+                                            .filter { it.isNotBlank() }.joinToString(" / ")
+                                    }
+                                }
+                            }.getOrElse { "测试失败：${it.message ?: it.javaClass.simpleName}" }
                             busy = false; tick++
                         }
                     }) { Text("测试命令", color = AccentInk) }
@@ -1024,8 +1038,71 @@ private fun VScreenContent(context: android.content.Context, onNavigate: (String
         TextButton(onClick = { tick++ }, modifier = Modifier.align(Alignment.End)) {
             Text("重新探测", fontSize = 12.sp, color = Ink3)
         }
-        // 实时画面：帧流直接渲染（比例 ≤360 的缩略帧），点一下等于在后台屏上点一下
-        frame?.let { bmp ->
+        // ── 画面 ──
+        // 应用内建屏：用真 SurfaceView 挂到 VirtualDisplay 的输出面 —— 这就是"看得见的屏"，
+        // 不是缩略帧、不是文件轮询。其它引擎（Shizuku AIDL / 常驻进程）仍走缩略帧。
+        if (info != null && vsState.engine == com.chengyan.app.net.VirtualScreenManager.Engine.APP) {
+            Spacer(Modifier.height(14.dp))
+            Text("后台屏真实画面（点按 = 在屏上点击）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            Spacer(Modifier.height(6.dp))
+            val iw = com.chengyan.app.net.VirtualScreenManager.frameWidth().coerceAtLeast(1)
+            val ih = com.chengyan.app.net.VirtualScreenManager.frameHeight().coerceAtLeast(1)
+            val ratio = (iw.toFloat() / ih.toFloat()).takeIf { it in 0.15f..6.5f } ?: 0.62f
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = androidx.compose.ui.graphics.Color.Black,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+            ) {
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { c ->
+                        android.view.SurfaceView(c).apply {
+                            holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                                override fun surfaceCreated(h: android.view.SurfaceHolder) {
+                                    com.chengyan.app.net.VirtualScreenManager.attachViewer(h.surface)
+                                }
+
+                                override fun surfaceChanged(h: android.view.SurfaceHolder, f: Int, w: Int, hh: Int) {
+                                    com.chengyan.app.net.VirtualScreenManager.attachViewer(h.surface)
+                                }
+
+                                override fun surfaceDestroyed(h: android.view.SurfaceHolder) {
+                                    com.chengyan.app.net.VirtualScreenManager.detachViewer()
+                                }
+                            })
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(ratio)
+                        .onSizeChanged { frameBox = androidx.compose.ui.geometry.Size(it.width.toFloat(), it.height.toFloat()) }
+                        .pointerInput(info!!.id, iw, ih) {
+                            detectTapGestures { off ->
+                                if (frameBox.width <= 0f || frameBox.height <= 0f) return@detectTapGestures
+                                val sx = iw / frameBox.width
+                                val sy = ih / frameBox.height
+                                scope.launch {
+                                    msg = runCatching {
+                                        com.chengyan.app.net.VirtualScreenManager.tap(
+                                            context, (off.x * sx).toInt(), (off.y * sy).toInt(),
+                                        )
+                                    }.getOrElse { "点击失败：${it.message}" }
+                                }
+                            }
+                        },
+                )
+            }
+            TextButton(onClick = {
+                scope.launch {
+                    msg = runCatching {
+                        val b = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.chengyan.app.net.AppVDisplay.screenshotPng()
+                        }
+                        if (b == null) "读不到画面（屏上没有内容？先用「启动应用」把 App 拉进来）"
+                        else "已取帧 ${b.size / 1024} KB —— 这就是 AI 看到的画面"
+                    }.getOrElse { "取帧失败：${it.message}" }
+                }
+            }) { Text("取一帧看看（AI 视角）", fontSize = 12.sp, color = AccentInk) }
+        } else frame?.let { bmp ->
             Spacer(Modifier.height(14.dp))
             Text("实时画面（点按 = 在后台屏点击）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink)
             Spacer(Modifier.height(6.dp))

@@ -256,7 +256,7 @@ object PhoneTools {
         domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string") })
         })
-        domain("virtual_screen", "后台虚拟屏：在用户看不见的独立屏上操作应用，不干扰主屏。create 创建（可带 w/h/dpi）/ status 查询 / channels 查可用特权通道 / top 查顶层 Activity / launch 启动应用（pkg 必需）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏（画面直接返回给你看）/ destroy 销毁。**只需 Shizuku 或无线调试 ADB 任意一个通道，不需要无障碍，也不需要同时开启**", listOf("create", "status", "channels", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
+        domain("virtual_screen", "后台虚拟屏：在用户看不见的独立屏上操作应用，不干扰主屏。create 创建（可带 w/h/dpi，省略则按真机比例）/ status 查询 / channels 查可用特权通道 / top 查顶层 Activity / launch 启动应用（pkg 必需）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏（画面直接返回给你看）/ destroy 销毁。**create 与 screenshot 不需要任何特权**（App 自建屏，Android 14+）；只有 launch / tap / swipe / type / key 需要 Shizuku、无线调试 ADB、USB 调试、Root 四者之一，不需要无障碍，也不需要同时开启。", listOf("create", "status", "channels", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.tencent.mm") })
             put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名") })
             put("x", buildJsonObject { put("type", "number") })
@@ -267,6 +267,7 @@ object PhoneTools {
             put("keycode", buildJsonObject { put("type", "string"); put("description", "key 时按键名，如 BACK/HOME/4(KEYCODE_BACK)——用数字码或大写名") })
             put("w", buildJsonObject { put("type", "number") })
             put("h", buildJsonObject { put("type", "number") })
+            put("dpi", buildJsonObject { put("type", "number"); put("description", "create 时的屏幕密度，省略按真机比例") })
         })
     }
 
@@ -1070,10 +1071,14 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
         kotlinx.coroutines.runBlocking {
             when (action) {
                 "create" -> {
-                    val info = vsm.create(context, num("w", 720), num("h", 1600), 320)
-                    "虚拟屏已创建：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}），" +
-                        "引擎=${vsm.currentEngine.label}，通道=${com.chengyan.app.net.PrivilegedShell.describe()}。" +
-                        "现在可用 launch 在其上启动应用"
+                    // 尺寸默认 0 = 交给引擎按真机比例算（写死 720x1600 在 1080x2400 的机器上比例会不对）
+                    val info = vsm.create(context, num("w", 0), num("h", 0), num("dpi", 0))
+                    "虚拟屏已创建：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}），引擎=${vsm.currentEngine.label}。" +
+                        if (vsm.currentEngine == com.chengyan.app.net.VirtualScreenManager.Engine.APP) {
+                            "\n这块屏是 App 自己建的，**不需要任何特权通道**。要往里放应用（launch）才需要 Shizuku / 无线调试 / USB / Root 任一。"
+                        } else {
+                            "\n通道=${com.chengyan.app.net.PrivilegedShell.describe()}"
+                        }
                 }
                 "status" -> {
                     val info = vsm.info(context)

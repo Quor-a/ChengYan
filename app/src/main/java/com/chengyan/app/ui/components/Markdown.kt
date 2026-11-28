@@ -337,11 +337,16 @@ private fun CodeBlock(lang: String, code: String) {
     val isHtml = lang.equals("html", true) || lang.equals("htm", true) || lang.equals("svg", true)
     val isCss = lang.equals("css", true)
     val isMermaid = lang.equals("mermaid", true)
+    // mermaid 默认只显示图；点"源码"才铺代码（用户报：图上还压着一大坨源码）
+    var mermaidAsCode by remember(code) { mutableStateOf(false) }
     var inlinePreview by remember(code) { mutableStateOf(isHtml) } // 内联网页：默认直接可交互预览
     var runState by remember(code) { mutableStateOf<RunResult?>(null) }
     val isJs = lang in setOf("js", "javascript", "node", "nodejs", "ts", "typescript")
     val isSql = lang.equals("sql", true)
     val isLong = code.count { it == '\n' } + 1 > 12
+    // 协议数据块：解析失败时以原文显示，单行超长 JSON 要**自动换行**而不是横向滚动，
+    // 否则用户在屏幕上只看到被裁掉的前半截（截图里 {"createSurface":... 就是这样）
+    val isDataBlob = lang.lowercase() in setOf("a2ui", "ui-card", "ui_card", "card", "cards")
 
     Column(
         Modifier.padding(vertical = 6.dp).background(CodeBg, RoundedCornerShape(12.dp))
@@ -353,6 +358,13 @@ private fun CodeBlock(lang: String, code: String) {
         ) {
             Text(lang.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFF8A8069))
             Spacer(Modifier.weight(1f))
+            if (isMermaid) {
+                Text(
+                    if (mermaidAsCode) "图表" else "源码",
+                    fontSize = 11.sp, color = Ok,
+                    modifier = Modifier.chip().clickable { mermaidAsCode = !mermaidAsCode }
+                )
+            }
             if (isHtml || isCss) {
                 Text(
                     if (inlinePreview) "源码" else "预览",
@@ -389,33 +401,46 @@ private fun CodeBlock(lang: String, code: String) {
                 }
             )
         }
-        if (isMermaid) {
-            MermaidView(code, Modifier.fillMaxWidth().height(280.dp))
-            Spacer(Modifier.height(4.dp))
+        if (isMermaid && !mermaidAsCode) {
+            MermaidView(code, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 420.dp))
+            Spacer(Modifier.height(2.dp))
         }
         if (inlinePreview && (isHtml || isCss)) {
             val html = if (isCss) cssHarness(code) else code
             HtmlPreview(html, Modifier.fillMaxWidth().height(260.dp))
             Spacer(Modifier.height(4.dp))
         }
-        Text(
-            code,
-            fontFamily = monoSafe(code),
-            fontSize = 12.sp,
-            lineHeight = 19.sp,
-            color = CodeFg,
-            modifier = Modifier
-                // heightIn 必须在 verticalScroll 之前：先收住高度，滚动组件才不会拿到无限约束（否则必崩）
-                .heightIn(max = if (expanded || !isLong) 4000.dp else 170.dp)
-                .verticalScroll(rememberScrollState())
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(14.dp)
-        )
-        if (isLong) {
-            Box(Modifier.fillMaxWidth().background(CodeHead, RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).clickable { expanded = !expanded }.padding(vertical = 7.dp),
-                contentAlignment = Alignment.Center) {
-                Text(if (expanded) "收起 ▲" else "展开全部 ▼", fontSize = 11.sp, color = Color(0xFF8A8069))
+        if (!isMermaid || mermaidAsCode) {
+            Text(
+                code,
+                fontFamily = monoSafe(code),
+                fontSize = 12.sp,
+                lineHeight = 19.sp,
+                color = CodeFg,
+                modifier = (
+                    Modifier
+                        // heightIn 必须在 verticalScroll 之前：先收住高度，滚动组件才不会拿到无限约束（否则必崩）
+                        .heightIn(max = if (expanded || !isLong) 4000.dp else 170.dp)
+                        .verticalScroll(rememberScrollState())
+                        .fillMaxWidth()
+                        .then(
+                            if (isDataBlob) Modifier
+                            else Modifier.horizontalScroll(rememberScrollState())
+                        )
+                    ).padding(14.dp)
+            )
+            if (isDataBlob) {
+                Text(
+                    "（上面是未解析成功的界面协议原文：JSON 不完整时按原文显示，不会丢内容）",
+                    fontSize = 10.sp, color = Color(0xFF8A8069),
+                    modifier = Modifier.padding(start = 14.dp, bottom = 10.dp, end = 14.dp),
+                )
+            }
+            if (isLong) {
+                Box(Modifier.fillMaxWidth().background(CodeHead, RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).clickable { expanded = !expanded }.padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(if (expanded) "收起 ▲" else "展开全部 ▼", fontSize = 11.sp, color = Color(0xFF8A8069))
+                }
             }
         }
         // JS/TS/Node/SQL 运行结果面板
@@ -693,16 +718,43 @@ private fun MermaidView(code: String, modifier: Modifier = Modifier) {
 
 private fun mermaidHtml(code: String): String {
     val esc = org.json.JSONObject.quote(code)
+    // 🔴 用户实测「每张图都是炸弹 + Syntax error in text」的根因：
+    //   旧代码 `<div class="mermaid" id="m">` **不带内容**，却又 `mermaid.initialize({startOnLoad:true})`。
+    //   mermaid 的自动扫描会把所有 `.mermaid` 元素当图表去解析 —— 空内容必然报
+    //   "Syntax error in text"，先画一个炸弹出来；等我们 `mermaid.render()` 拿到真 SVG 写进
+    //   innerHTML 之后，那次异步 run 又把它覆盖掉，于是永远只剩炸弹。
+    //   修法：① div 不带 `class="mermaid"`；② `startOnLoad:false`，只走显式 render。
     return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{margin:0;background:transparent;display:flex;justify-content:center;overflow-x:auto}
-.mermaid{max-width:100%;font-family:sans-serif}</style>
+<style>html,body{margin:0;padding:0;background:transparent}
+#m{display:flex;justify-content:center;align-items:flex-start;padding:6px 0;overflow-x:auto}
+#m svg{max-width:100%;height:auto}
+#err{color:#d9534f;font:12px -apple-system,sans-serif;padding:10px;line-height:1.5;white-space:pre-wrap}</style>
 <script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
-</head><body><div class="mermaid" id="m"></div>
+</head><body><div id="m"></div>
 <script>
 var src = $esc;
-function render(){ try { mermaid.initialize({startOnLoad:true,theme:'neutral',securityLevel:'loose'});
-  mermaid.render('g'+Date.now(), src).then(function(r){document.getElementById('m').innerHTML=r.svg;})
-  .catch(function(e){document.title='MERMAID_ERR';document.getElementById('m').textContent=e&&e.message||String(e);}); } catch(e) { document.getElementById('m').textContent=String(e); } }
-if (window.mermaid) { render(); } else { var t=0; var iv=setInterval(function(){ if(window.mermaid){clearInterval(iv);render();} if(++t>40){clearInterval(iv);document.getElementById('m').textContent='mermaid.js 加载失败';} },250); }
+var tries = 0;
+function go(){
+  try {
+    mermaid.initialize({ startOnLoad:false, theme:'neutral', securityLevel:'loose',
+      flowchart:{ htmlLabels:false, useMaxWidth:true }, sequence:{ useMaxWidth:true } });
+    mermaid.render('cy' + Date.now(), src).then(function(r){
+      document.getElementById('m').innerHTML = r.svg;
+    }).catch(function(e){
+      document.getElementById('m').innerHTML = '<div id="err">图表语法错误：' +
+        ((e && e.message) || String(e)).replace(/&/g,'&amp;').replace(/</g,'&lt;') + '</div>';
+    });
+  } catch (e) {
+    document.getElementById('m').innerHTML = '<div id="err">渲染异常：' + ((e && e.message) || String(e)) + '</div>';
+  }
+}
+if (window.mermaid) { go(); }
+else {
+  var iv = setInterval(function(){
+    if (window.mermaid) { clearInterval(iv); go(); }
+    else if (++tries > 40) { clearInterval(iv); document.getElementById('m').innerHTML =
+      '<div id="err">mermaid.js 加载失败（CDN 不可达）</div>'; }
+  }, 250);
+}
 </script></body></html>"""
 }

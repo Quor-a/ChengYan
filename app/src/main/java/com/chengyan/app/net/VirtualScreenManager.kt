@@ -49,9 +49,15 @@ object VirtualScreenManager {
     )
 
     enum class Engine(val label: String) {
-        /** Shizuku AIDL 特权服务 + 本进程 ImageReader（实时帧）。 */
+        /**
+         * ① 应用内建屏（ZorvAI 同款）：本进程 `DisplayManager.createVirtualDisplay`（API 34 公开 API）。
+         * **不需要任何特权通道**，建屏、截图、挂预览全在 App 内完成；
+         * Shizuku / ADB / Root 只在「把第三方 App 拉进这块屏」时才需要。
+         */
+        APP("应用内建屏"),
+        /** ② Shizuku AIDL 特权服务 + 本进程 ImageReader（实时帧）。 */
         AIDL("Shizuku 特权服务"),
-        /** 常驻 app_process 建屏（任意 shell 通道）。 */
+        /** ③ 常驻 app_process 建屏（任意 shell 通道）。 */
         DAEMON("常驻建屏进程"),
         NONE("未就绪"),
     }
@@ -77,14 +83,24 @@ object VirtualScreenManager {
 
     val lastErrorReason: String? get() = lastError
     val isReady: Boolean get() = engine != Engine.NONE
-    val displayId: Int get() = display?.displayId ?: daemonInfo?.id ?: -1
+    val displayId: Int get() = when (engine) {
+        Engine.APP -> AppVDisplay.displayId
+        else -> display?.displayId ?: daemonInfo?.id ?: -1
+    }
     val currentEngine: Engine get() = engine
 
     /** 通道矩阵（给设置页显示"开一个就能用"）。 */
     fun channels(): List<PrivilegedShell.Status> = PrivilegedShell.statuses()
 
-    fun frameWidth(): Int = _frames.value?.width ?: display?.width ?: daemonInfo?.w ?: 0
-    fun frameHeight(): Int = _frames.value?.height ?: display?.height ?: daemonInfo?.h ?: 0
+    fun frameWidth(): Int = when (engine) {
+        Engine.APP -> AppVDisplay.width
+        else -> _frames.value?.width ?: display?.width ?: daemonInfo?.w ?: 0
+    }
+
+    fun frameHeight(): Int = when (engine) {
+        Engine.APP -> AppVDisplay.height
+        else -> _frames.value?.height ?: display?.height ?: daemonInfo?.h ?: 0
+    }
 
     // ═══════════════ 画面文件（引擎 B） ═══════════════
 
@@ -97,14 +113,39 @@ object VirtualScreenManager {
     // ═══════════════ 生命周期 ═══════════════
 
     suspend fun create(ctx: Context, w: Int = 0, h: Int = 0, dpi: Int = 0): Info = withContext(Dispatchers.IO) {
+        val errors = mutableListOf<String>()
+
+        // ── 引擎 ①：应用内建屏（**不需要任何特权通道**，这才是主路径） ──
+        //
+        // 用户原话：「后台虚拟屏根本没有屏怎么创建」。旧实现只有 AIDL / 常驻进程两条路，
+        // 两条都要求先有 Shizuku / ADB / Root —— 什么都没连时只能报「没有任何 shell 级通道」。
+        // 而 AOSP API 34 起 `DisplayManager.createVirtualDisplay` 是公开 API，应用可以自建
+        // 「自有内容」的私有虚拟屏（必须带 OWN_CONTENT_ONLY，否则被当成镜像而索要投屏权限）。
+        runCatching { AppVDisplay.create(ctx) }.getOrElse { AppVDisplay.lastError.ifBlank { it.message ?: "未知" } }
+            .let { err ->
+                if (err == null) {
+                    display = null
+                    daemonInfo = null
+                    engine = Engine.APP
+                    lastError = null
+                    val id = AppVDisplay.displayId
+                    _state.value = UiState(
+                        ready = true, displayId = id, engine = Engine.APP,
+                        frameSource = "应用内建屏（无需特权，直接读帧）",
+                    )
+                    if (id > 0) startAwakeMain(id)
+                    refreshTopActivity()
+                    return@withContext Info(id, AppVDisplay.width, AppVDisplay.height, AppVDisplay.dpi)
+                }
+                errors += "应用内建屏失败：$err"
+            }
+
         val metrics = ctx.resources.displayMetrics
         val ww = if (w > 0) w else metrics.widthPixels.coerceAtLeast(320)
         val hh = if (h > 0) h else metrics.heightPixels.coerceAtLeast(320)
         val dd = if (dpi > 0) dpi else metrics.densityDpi.coerceAtLeast(120)
 
-        val errors = mutableListOf<String>()
-
-        // ── 引擎 A：Shizuku AIDL（能出实时帧，不需要常驻进程） ──
+        // ── 引擎 ②：Shizuku AIDL（能出实时帧，不需要常驻进程） ──
         if (ShizukuUserService.available || ShizukuBridge.granted()) {
             val shell = ShizukuUserService.await(4000)
             if (shell != null) {
@@ -129,11 +170,10 @@ object VirtualScreenManager {
             }
         }
 
-        // ── 引擎 B：常驻 app_process（任意 shell 通道，一条即可） ──
+        // ── 引擎 ③：常驻 app_process（任意 shell 通道，一条即可） ──
         val ready = PrivilegedShell.readyKinds()
         if (ready.isEmpty()) {
-            val msg = "没有任何 shell 级通道。\n" + PrivilegedShell.hint()
-            errors += msg
+            errors += "也没有 Shizuku / 无线调试 / USB / Root，无法把应用拉进虚拟屏。\n" + PrivilegedShell.hint()
             lastError = errors.joinToString("\n")
             _state.value = UiState(error = lastError, engine = Engine.NONE)
             throw IllegalStateException(lastError)
@@ -156,6 +196,31 @@ object VirtualScreenManager {
         throw IllegalStateException(lastError)
     }
 
+    /** 应用内建屏也要定期报用户活动，否则会在系统闲置后自己息屏（画面冻结）。 */
+    private fun startAwakeMain(id: Int) {
+        stopAwake()
+        awakeThread = Thread {
+            while (!Thread.currentThread().isInterrupted) {
+                // PrivilegedShell.exec 是 suspend：这里在普通线程里，必须丢进协程作用域
+                runCatching { kotlinx.coroutines.runBlocking { PrivilegedShell.exec("input -d $id keyevent 0", 6_000) } }
+                runCatching { Thread.sleep(45_000) }
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    /** 界面挂预览面：SurfaceView 一创建就调用它，画面就真的显示出来了。 */
+    fun attachViewer(surface: android.view.Surface?): Boolean {
+        if (engine != Engine.APP) return false
+        return AppVDisplay.attachViewer(surface)
+    }
+
+    /** 交回帧读取（关预览 / 截图前调用）。 */
+    fun detachViewer() {
+        if (engine == Engine.APP) AppVDisplay.detachViewer()
+    }
+
+    val viewerAttached: Boolean get() = engine == Engine.APP && AppVDisplay.viewerAttached
+
     /** 起常驻 VdHelper：`(cmd >log 2>&1 </dev/null &)` 后台化，避免 exec 被常驻进程挂住。 */
     private suspend fun startDaemon(ctx: Context, w: Int, h: Int, dpi: Int): Info {
         // 前一实例先停掉，避免残留
@@ -164,9 +229,15 @@ object VirtualScreenManager {
 
         val dir = frameDir(ctx).absolutePath
         val log = "/data/local/tmp/chengyan_vscreen.log"
-        // 🔴 --nice-name 必须在 <parent-dir> 之前，否则会被当成主类名 → app_process 直接失败
-        val cli = "app_process -Djava.class.path=${ctx.packageCodePath} --nice-name=chengyan-vscreen " +
-            "/system/bin com.chengyan.app.shell.VdHelper create $w $h $dpi $dir"
+        // 🔴 app_process 的参数顺序铁律（对齐 Shizuku starter 的 USER_SERVICE_CMD_FORMAT）：
+        //     app_process [vm 选项] <parent-dir> --nice-name=<名字> <主类> <参数>
+        //   `--nice-name` 必须在 `/system/bin` **之后**、主类**之前**。
+        //   旧代码把它放在 `/system/bin` 之前 → app_process 当成无法识别的 VM 选项 → 进程
+        //   立刻退出、一句日志都没有，于是「虚拟屏根本没有屏」。这是本轮最关键的一处修正。
+        //   classpath 用环境变量 CLASSPATH 传（与 Shizuku 一致），不用 -Djava.class.path。
+        val apk = ctx.packageCodePath
+        val cli = "CLASSPATH='$apk' app_process /system/bin --nice-name='chengyan-vscreen' " +
+            "com.chengyan.app.shell.VdHelper create $w $h $dpi $dir"
         val cmd = "rm -f $log /data/local/tmp/chengyan_vscreen.destroy; " +
             "( $cli > $log 2>&1 < /dev/null & ) ; " +
             // 轮询等 daemon 打印 OK（dex 首次加载可能 3~5s，固定 sleep 2 会误报失败）
@@ -174,7 +245,8 @@ object VirtualScreenManager {
         val out = PrivilegedShell.exec(cmd, 25_000)
         val m = Regex("OK (\\d+) (\\d+)").find(out)
             ?: throw IllegalStateException(
-                "app_process 没能建屏：" + out.lines().take(4).joinToString(" / ").ifBlank { "无输出" }
+                "app_process 没能建屏：" + out.lines().filter { it.isNotBlank() }.take(4).joinToString(" / ")
+                    .ifBlank { "无输出（检查 $log）" }
             )
         val info = Info(m.groupValues[1].toInt(), w, h, dpi)
         daemonInfo = info
@@ -215,8 +287,16 @@ object VirtualScreenManager {
     }
 
     suspend fun info(ctx: Context): Info? = withContext(Dispatchers.IO) {
+        if (engine == Engine.APP && AppVDisplay.alive) {
+            return@withContext Info(AppVDisplay.displayId, AppVDisplay.width, AppVDisplay.height, AppVDisplay.dpi)
+        }
         display?.let { return@withContext Info(it.displayId, it.width, it.height, 0) }
         daemonInfo?.let { return@withContext it }
+        // 冷启动对账：上次进程被杀但虚拟屏还在（displayId 仍在系统里）
+        if (AppVDisplay.alive) {
+            engine = Engine.APP
+            return@withContext Info(AppVDisplay.displayId, AppVDisplay.width, AppVDisplay.height, AppVDisplay.dpi)
+        }
         runCatching {
             val line = PrivilegedShell.exec("cat /data/local/tmp/chengyan_vscreen 2>/dev/null", 8_000).trim()
             if (line.isBlank()) return@withContext null
@@ -232,6 +312,8 @@ object VirtualScreenManager {
     }
 
     suspend fun destroy(ctx: Context): String = withContext(Dispatchers.IO) {
+        val wasApp = engine == Engine.APP
+        runCatching { AppVDisplay.release() }
         runCatching { display?.release() }
         display = null
         stopAwake()
@@ -243,6 +325,7 @@ object VirtualScreenManager {
         engine = Engine.NONE
         _state.value = UiState()
         runCatching { frameFile(ctx).delete() }
+        if (wasApp) return@withContext "虚拟屏已销毁"
         val r = runCatching {
             PrivilegedShell.exec(
                 "touch /data/local/tmp/chengyan_vscreen.destroy ; sleep 1.4 ; rm -f /data/local/tmp/chengyan_vscreen /data/local/tmp/chengyan_vscreen.destroy",
@@ -301,6 +384,10 @@ object VirtualScreenManager {
      * AIDL 引擎取真实帧；DAEMON 引擎取帧文件字节长度 + 修改时间。
      */
     fun frameSignature(): Long {
+        if (engine == Engine.APP) {
+            val s = runCatching { AppVDisplay.frameSignature() }.getOrDefault(0L)
+            if (s != 0L) return s
+        }
         display?.let { d ->
             val bmp = runCatching { d.latestFrameBitmap() }.getOrNull() ?: return 0L
             return try {
@@ -341,7 +428,14 @@ object VirtualScreenManager {
         val comp = if (activity.isNullOrBlank()) {
             "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $pkg"
         } else "-n $pkg/${activity.removePrefix("$pkg/")}"
-        val out = PrivilegedShell.exec("am start -W --display ${info.id} $comp", 25_000).trim()
+        if (PrivilegedShell.readyKinds().isEmpty()) {
+            return "虚拟屏本身已经建好了（引擎=${engine.label}），但把「$pkg」拉进这块屏需要一条特权通道 ——\n" +
+                PrivilegedShell.hint()
+        }
+        val out = runCatching { PrivilegedShell.exec("am start -W --display ${info.id} $comp", 25_000) }
+            .getOrElse {
+                return "启动失败（通道异常）：${it.message ?: it.javaClass.simpleName}\n" + PrivilegedShell.hint()
+            }.trim()
         return when {
             out.contains("Error", true) || out.contains("Exception") -> "启动失败：${out.lines().take(3).joinToString(" / ")}"
             else -> "已在虚拟屏打开 $pkg"
@@ -425,6 +519,11 @@ object VirtualScreenManager {
      * 全程**不碰无障碍服务**。
      */
     suspend fun screenshotBytes(ctx: Context): ByteArray? = withContext(Dispatchers.IO) {
+        // ① 应用内建屏：直接读 ImageReader，**不需要任何特权**（正是用户要的「截图给模型看」）
+        if (engine == Engine.APP) {
+            runCatching { AppVDisplay.screenshotPng() }.getOrNull()?.let { return@withContext it }
+        }
+
         display?.latestFramePng()?.let { return@withContext it }
 
         val f = frameFile(ctx)

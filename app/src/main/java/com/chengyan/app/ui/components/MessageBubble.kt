@@ -713,6 +713,116 @@ private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
                         Text("▸ $a", fontSize = 12.sp, color = accent, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
+                com.chengyan.app.data.UiCardParser.Kind.METRIC -> {
+                    // 单个大数字（截图里"metric 单个大数字"是空卡片：这个 Kind 以前没有渲染分支）
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            card.value.ifBlank { if (card.body.isNotBlank()) card.body else "—" },
+                            fontSize = 28.sp, fontWeight = FontWeight.Bold, color = accent, lineHeight = 32.sp,
+                        )
+                        if (card.unit.isNotBlank()) {
+                            Spacer(Modifier.width(5.dp))
+                            Text(card.unit, fontSize = 13.sp, color = Ink3, modifier = Modifier.padding(bottom = 4.dp))
+                        }
+                    }
+                }
+                com.chengyan.app.data.UiCardParser.Kind.STATUS -> {
+                    if (card.statusItems.isEmpty()) {
+                        Text(card.body.ifBlank { "（缺少状态项）" }, fontSize = 12.sp, color = Ink3)
+                    } else card.statusItems.forEach { st ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(st.label, fontSize = 12.sp, color = Ink2, modifier = Modifier.weight(1f))
+                            val low = st.state.lowercase()
+                            val fg = when {
+                                low.contains("ok") || low.contains("正常") || low.contains("成功") ||
+                                    low.contains("完成") || low.contains("success") || low.contains("已") -> Ok
+                                low.contains("warn") || low.contains("警") || low.contains("进行") ||
+                                    low.contains("待") || low.contains("pending") -> Color(0xFFB07B22)
+                                low.contains("err") || low.contains("失败") || low.contains("异常") ||
+                                    low.contains("fail") -> Err
+                                else -> Ink2
+                            }
+                            Surface(shape = RoundedCornerShape(20.dp), color = fg.copy(alpha = 0.13f)) {
+                                Text(
+                                    st.state, fontSize = 10.sp, color = fg, fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                com.chengyan.app.data.UiCardParser.Kind.BUTTON_GROUP -> {
+                    // 按钮组：截图里也只剩一个空卡。这里渲染成真按钮（点击回显到输入框由上层处理，
+                    // 卡片本身不可点，避免"看着能点、点了没反应"）。
+                    if (card.buttons.isEmpty()) {
+                        Text(card.body.ifBlank { "（缺少按钮）" }, fontSize = 12.sp, color = Ink3)
+                    } else Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        card.buttons.forEach { b ->
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = accent.copy(alpha = 0.13f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                            ) {
+                                Text(
+                                    b.label, fontSize = 12.sp, color = accent, fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                com.chengyan.app.data.UiCardParser.Kind.CHART -> {
+                    if (card.series.isEmpty()) {
+                        Text(card.body.ifBlank { "（图表没有数据：series 为空）" }, fontSize = 12.sp, color = Ink3)
+                    } else {
+                        val maxV = card.series.maxOf { it.value }.takeIf { it > 0.0 } ?: 1.0
+                        card.series.forEach { it ->
+                            Column(Modifier.padding(vertical = 3.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(it.label, fontSize = 11.sp, color = Ink2, modifier = Modifier.weight(1f), maxLines = 1)
+                                    Text(
+                                        if (it.value == it.value.toLong().toDouble()) it.value.toLong().toString()
+                                        else String.format("%.1f", it.value),
+                                        fontSize = 11.sp, color = Ink3, fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Box(
+                                    Modifier.fillMaxWidth().height(8.dp)
+                                        .background(Ink.copy(alpha = 0.07f), RoundedCornerShape(4.dp)),
+                                ) {
+                                    Box(
+                                        Modifier.fillMaxWidth((it.value / maxV).toFloat().coerceIn(0.02f, 1f))
+                                            .height(8.dp).background(accent, RoundedCornerShape(4.dp)),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                com.chengyan.app.data.UiCardParser.Kind.SKELETON -> {
+                    // 骨架屏：以前是纯空卡，看着像渲染失败；现在画真正的占位条
+                    repeat(card.rows.coerceIn(1, 12)) { i ->
+                        val frac = listOf(1f, 0.72f, 0.88f, 0.6f)[i % 4]
+                        Box(
+                            Modifier.fillMaxWidth(frac).height(11.dp).padding(vertical = 2.dp)
+                                .background(Ink.copy(alpha = 0.09f), RoundedCornerShape(6.dp)),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+                com.chengyan.app.data.UiCardParser.Kind.UNKNOWN -> {
+                    // 兜底：绝不画成空白卡 —— 至少把模型给的原文露出来
+                    val fallback = card.body.ifBlank { card.raw }
+                    Text(
+                        fallback.ifBlank { "（这张卡片的内容为空）" },
+                        fontSize = 12.sp, color = Ink2, lineHeight = 17.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
                 else -> if (card.body.isNotBlank()) Text(card.body, fontSize = 13.sp, color = Ink)
             }
         }

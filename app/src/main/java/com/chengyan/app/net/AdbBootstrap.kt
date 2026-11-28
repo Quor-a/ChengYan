@@ -93,11 +93,18 @@ object AdbBootstrap {
         return runCatching {
             val apk = ctx.applicationInfo.sourceDir
             val tk = token(ctx)
-            // CLASSPATH 必须指向 APK 本身：app_process 从 APK 里加载 dex
+            // 启动命令对齐 Shizuku starter 的 USER_SERVICE_CMD_FORMAT：
+            //   CLASSPATH='<apk>' app_process <parent-dir> --nice-name='<名字>' <主类> <参数>
+            // `--nice-name` 必须在 `/system/bin` **之后**——放在之前会被 app_process 当成
+            // 无法识别的 VM 选项直接退出（旧 VdHelper 命令就是这个错，一句日志都没有）。
+            // 同时把 stderr 写进 /data/local/tmp 的日志，失败时能看真实原因，不再 2>/dev/null 吞掉。
+            val log = "/data/local/tmp/chengyan_starter.log"
             val launch = listOf(
-                "(export CLASSPATH='$apk'; app_process /system/bin --nice-name=chengyan_sh " +
-                    "com.chengyan.app.shell.ShellServer $PORT $tk </dev/null >/dev/null 2>&1 &)",
+                "rm -f $log",
+                "( CLASSPATH='$apk' app_process /system/bin --nice-name='chengyan_sh' " +
+                    "com.chengyan.app.shell.ShellServer $PORT $tk > $log 2>&1 < /dev/null & )",
                 "sleep 1",
+                "grep -c . $log >/dev/null 2>&1 && cat $log",
                 "echo __CY_STARTED__",
             ).joinToString("; ")
 
@@ -150,6 +157,8 @@ object AdbBootstrap {
     /**
      * 在常驻服务上执行命令（阻塞，需后台线程）。
      * 返回值与 adb shell 一致：命令输出 + 末尾 `[__CY_EXIT__]n`。
+     *
+     * ⚠️ 会抛异常 —— 只能在确定调用方有 try/catch 的地方用。UI 一律用 [execSafe]。
      */
     fun exec(cmd: String, @Suppress("UNUSED_PARAMETER") timeoutMs: Long = 30_000): String {
         val ctx = ChengYanApp.instance
@@ -181,6 +190,18 @@ object AdbBootstrap {
         }
         throw IllegalStateException("常驻特权服务不可用：${last?.message ?: "未知"}", last)
     }
+
+    /**
+     * UI 安全执行：任何异常都转成人话返回，**绝不抛出**。
+     *
+     * 用户实测的崩溃点就在这：点「测试命令」时 starter 没起来（ECONNREFUSED），
+     * [exec] 抛 IllegalStateException，而 Compose 的 launch 协程里没人接住 →
+     * FATAL EXCEPTION，整个 App 直接闪退。提示「常驻特权服务不可用」是信息，崩溃不是。
+     */
+    fun execSafe(cmd: String, timeoutMs: Long = 30_000): String =
+        runCatching { exec(cmd, timeoutMs) }.getOrElse {
+            "命令失败：${it.message ?: it.javaClass.simpleName}"
+        }
 
     /** 从 starter 的返回值里取退出码（没有标记时按 0 处理）。 */
     fun exitCodeOf(out: String): Int =
