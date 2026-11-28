@@ -21,6 +21,8 @@ import kotlinx.coroutines.withContext
 object PrivilegedShell {
 
     enum class Kind(val label: String, val short: String) {
+        /** 借一次 adb/root 拉起、之后独立于 adb 的常驻进程（uid 2000）——关网/断线都不掉 */
+        STARTER("常驻特权服务（推荐）", "常驻"),
         SHIZUKU("Shizuku", "Shizuku"),
         ROOT("Root（su）", "Root"),
         WIRELESS_ADB("无线调试 ADB", "无线ADB"),
@@ -33,8 +35,19 @@ object PrivilegedShell {
     /**
      * 逐通道独立探测。**每个 `ready` 只看自己**，不看别的通道——
      * 这是"必须同时开"这类设计错误的根因防线。
+     *
+     * ⚠️ 阻塞（含回环 connect 与 su 探测），只能在工作线程调用。
      */
     fun statuses(): List<Status> = listOf(
+        runCatching {
+            val ok = AdbBootstrap.alive()
+            Status(
+                Kind.STARTER,
+                ok,
+                if (ok) AdbBootstrap.describe(ChengYanApp.instance)
+                else "未启动：在「ADB 调试」里连上后会**自动固化**，之后关 Wi-Fi 也不掉",
+            )
+        }.getOrDefault(Status(Kind.STARTER, false, "探测失败")),
         runCatching {
             val avail = ShizukuBridge.available()
             val grant = avail && ShizukuBridge.granted()
@@ -88,10 +101,11 @@ object PrivilegedShell {
     /** 无通道时的用户指引（强调"任选其一"）。 */
     fun hint(): String =
         "当前没有任何 shell 级通道。以下任选**一个**即可（不需要同时开）：\n" +
-            "· 打开 Shizuku 并授权澄言（设置 › 系统能力 › Shizuku）\n" +
-            "· 或 设置 › ADB 调试 › 无线调试：配对 + 连接\n" +
+            "· 设置 › ADB 调试 › 无线调试：配对（自动扫端口）→ 连上后会自动固化常驻权限，" +
+            "之后关 Wi-Fi / 关无线调试也一直有效，直到手机重启\n" +
+            "· 或 打开 Shizuku 并授权澄言（设置 › 系统能力 › Shizuku）\n" +
             "· 或 数据线接 USB 调试设备后连接\n" +
-            "· 或 设备已 root（自动生效）"
+            "· 或 设备已 root（打开 App 会自动固化，连配对都不用）"
 
     private fun canUseShizukuExec(): Boolean = ShizukuBridge.available() && ShizukuBridge.granted()
 
@@ -105,6 +119,16 @@ object PrivilegedShell {
     fun execBlocking(cmd: String, timeoutMs: Long = 30_000): String {
         val errors = mutableListOf<String>()
         val ctx: Context = ChengYanApp.instance
+
+        // ⓪ 常驻特权服务（Starter）：唯一「与 adb 无关」的通道，
+        //    关 Wi-Fi / 关无线调试 / 拔线之后仍然可用，优先级最高。
+        if (runCatching { AdbBootstrap.alive() }.getOrDefault(false)) {
+            runCatching { AdbBootstrap.exec(cmd, timeoutMs) }.getOrNull()?.let { out ->
+                val rc = AdbBootstrap.exitCodeOf(out)
+                if (rc == 0 || !out.startsWith("ERR ")) return AdbBootstrap.stripExit(out)
+                errors += "常驻服务(rc=$rc): " + AdbBootstrap.stripExit(out).take(120)
+            } ?: errors.add("常驻服务调用失败（可能已被系统回收）")
+        }
 
         // ① Shizuku：AIDL 特权服务优先（能跑长命令），退 newProcess
         if (canUseShizukuExec()) {

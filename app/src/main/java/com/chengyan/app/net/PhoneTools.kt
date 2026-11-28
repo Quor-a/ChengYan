@@ -122,6 +122,25 @@ object PhoneTools {
         "phone_files" to emptyList(),  // 特殊：按系统版本判断
     )
 
+    /**
+     * 本模块声明的全部工具名。
+     *
+     * 🔴 存在的意义（v1.9.39 关键修复）：调用方旧逻辑用 `name.startsWith("phone_")`
+     * 判断「是不是手机工具」，于是 `virtual_screen` / `adb_shell` / `root_shell` /
+     * `plugin` / `workspace` 这五个**不以 phone_ 开头**的工具全部落到内置工具分发，
+     * 返回「未知工具：virtual_screen」—— 模型明明收到了工具定义，一调就被拒。
+     * 现在调用方必须用 [owns] 判断，本集合与 [definitionsJson] 保持一致。
+     */
+    val OWNED_TOOLS: Set<String> = setOf(
+        "phone_info", "phone_contacts", "phone_sms", "phone_calls", "phone_calendar",
+        "phone_media", "phone_location", "phone_alarm", "phone_apps", "phone_device",
+        "phone_files", "phone_screen", "phone_sys",
+        "workspace", "adb_shell", "root_shell", "plugin", "virtual_screen",
+    )
+
+    /** 该工具名是否由本模块负责执行（分发前必须调这个）。 */
+    fun owns(name: String): Boolean = name in OWNED_TOOLS
+
     fun missingPermissions(context: Context, tool: String): List<String> {
         if (tool == "phone_media" || tool == "phone_files") {
             val perms = if (Build.VERSION.SDK_INT >= 33)
@@ -208,11 +227,30 @@ object PhoneTools {
             put("path", buildJsonObject { put("type", "string"); put("description", "相对路径，如 reports/周报.md；read 默认 index.md 可省略") })
             put("content", buildJsonObject { put("type", "string"); put("description", "write 时必需") })
         })
-        domain("adb_shell", "无线调试/USB：shell 在被连接设备（手机/平板/电视/模拟器，经无线 ADB 或 USB ADB）上执行 shell 命令；devices 列出已配对与已插 USB 设备；usb_connect 连接 USB 设备（需 id）；usb_shell 在 USB 连接上执行（需 cmd）。需先在设置完成配对连接", listOf("shell", "devices", "usb_connect", "usb_shell"), buildJsonObject {
-            put("cmd", buildJsonObject { put("type", "string") })
-            put("id", buildJsonObject { put("type", "number"); put("description", "usb_connect 设备 id（devices 返回）") })
-        })
-        domain("root_shell", "Root：若设备已 root，经 su 以 root uid 执行 shell 命令（可改系统配置、操作 /data 等任意路径）", listOf("shell", "check"), buildJsonObject {
+        domain(
+            "adb_shell",
+            "ADB 特权与设备控制。" +
+                "self_connect 自动扫描并连本机无线调试（免手抄端口，连上自动固化权限）；" +
+                "bootstrap 把当前 adb/root 权限固化成常驻进程（之后关 Wi-Fi、关无线调试都还有权限，直到重启）；" +
+                "status 看所有通道；shell 在**本机**以 shell uid 执行命令（需任一通道）；" +
+                "devices 列出 USB 设备与已知远程设备；usb_connect 连 USB 设备（需 id）；usb_shell 在 USB 连接的**那台设备**上执行（需 cmd）——这是「控制被连接设备」；" +
+                "remote_pair 与局域网另一台设备的无线调试配对（需 host/pair_port/code）；remote_connect 连它的连接端口（需 host/port）；remote_shell 在它上面执行（需 cmd，target 可选）；remote_list 已连远程设备；remote_close 断开。",
+            listOf(
+                "status", "self_connect", "bootstrap", "shell", "devices",
+                "usb_connect", "usb_shell",
+                "remote_pair", "remote_connect", "remote_shell", "remote_list", "remote_close",
+            ),
+            buildJsonObject {
+                put("cmd", buildJsonObject { put("type", "string"); put("description", "要执行的 shell 命令") })
+                put("id", buildJsonObject { put("type", "number"); put("description", "usb_connect 的设备 id（devices 返回）") })
+                put("host", buildJsonObject { put("type", "string"); put("description", "远程设备 IP，如 192.168.1.8") })
+                put("port", buildJsonObject { put("type", "number"); put("description", "远程设备的无线调试连接端口") })
+                put("pair_port", buildJsonObject { put("type", "number"); put("description", "配对端口（配对页显示）") })
+                put("code", buildJsonObject { put("type", "string"); put("description", "6 位配对码") })
+                put("target", buildJsonObject { put("type", "string"); put("description", "remote_shell 目标 host:port，省略=最近一条") })
+            },
+        )
+        domain("root_shell", "Root：check 检测是否已 root；shell 以 root uid 执行任意命令（可改系统配置、读写 /data）；bootstrap 用 root 固化常驻特权（开机后自动可用）", listOf("shell", "check", "bootstrap"), buildJsonObject {
             put("cmd", buildJsonObject { put("type", "string") })
         })
         domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
@@ -901,17 +939,55 @@ private fun workspace(action: String, args: JsonObject): ToolOutcome {
 private fun adbShell(action: String, args: JsonObject): ToolOutcome {
     val ctx = com.chengyan.app.ChengYanApp.instance
     fun arg(key: String): String? = args[key]?.jsonPrimitive?.contentOrNull
+    fun num(key: String): Int = arg(key)?.toIntOrNull() ?: 0
     return runCatching {
         kotlinx.coroutines.runBlocking {
             when (action) {
-                "devices" -> {
+                "status" -> {
                     val st = com.chengyan.app.net.AdbManager.state(ctx)
-                    val usb = com.chengyan.app.net.UsbAdbManager.devices(ctx)
-                    "无线 ADB：${if (st.paired) "已配对 ${st.host}:${st.port}" else "未连接"}；USB adb 设备：${if (usb.isEmpty()) "无" else usb.joinToString()}"
+                    val ch = com.chengyan.app.net.PrivilegedShell.statuses()
+                        .joinToString("\n") { (if (it.ready) "● 可用  " else "○ 不可用 ") + it.kind.label + " — " + it.detail }
+                    "本机无线调试：" + when {
+                        st.bootstrapped -> "已固化常驻权限（uid 2000）"
+                        st.paired && st.port > 0 -> "已配对 ${st.host}:${st.port}（未固化）"
+                        st.paired -> "已配对未连接"
+                        else -> "未配对"
+                    } + "\n" + com.chengyan.app.net.AdbRemote.describe() + "\n\n通道矩阵：\n" + ch
                 }
-                "usb_connect" -> com.chengyan.app.net.UsbAdbManager.connect(ctx, arg("id")?.toIntOrNull() ?: -1)
+                "self_connect" -> {
+                    val r = com.chengyan.app.net.AdbManager.autoConnect(ctx)
+                    r
+                }
+                "bootstrap" -> {
+                    val err = com.chengyan.app.net.AdbBootstrap.ensureStarted(ctx)
+                    if (err.isBlank()) "已固化：常驻特权进程运行中（uid 2000）。现在关 Wi-Fi、关无线调试、断 adb 都不影响，直到手机重启。"
+                    else err
+                }
+                "devices" -> {
+                    val usb = com.chengyan.app.net.UsbAdbManager.devices(ctx)
+                    val known = com.chengyan.app.net.AdbRemote.knownTargets(ctx)
+                    "USB 设备：" + (if (usb.isEmpty()) "未发现（对方需打开 USB 调试，且数据线支持传输）" else "\n" + usb.joinToString("\n")) +
+                        "\n已连远程设备：" + com.chengyan.app.net.AdbRemote.connectedTargets().joinToString(", ").ifBlank { "无" } +
+                        "\n连过的远程设备：" + known.joinToString(", ") { "${it.label}(${it.host}:${it.port})" }.ifBlank { "无" }
+                }
+                "usb_connect" -> com.chengyan.app.net.UsbAdbManager.connect(ctx, num("id"))
                 "usb_shell" -> com.chengyan.app.net.UsbAdbManager.shell(arg("cmd") ?: "")
+                "remote_pair" -> {
+                    val host = arg("host") ?: return@runBlocking "remote_pair 需要 host"
+                    val pp = num("pair_port")
+                    val code = arg("code") ?: return@runBlocking "remote_pair 需要 code（6 位）"
+                    com.chengyan.app.net.AdbRemote.pair(ctx, host, pp, code)
+                }
+                "remote_connect" -> {
+                    val host = arg("host") ?: return@runBlocking "remote_connect 需要 host"
+                    com.chengyan.app.net.AdbRemote.connect(ctx, host, num("port"))
+                }
+                "remote_shell" -> com.chengyan.app.net.AdbRemote.shell(arg("cmd") ?: "", arg("target"))
+                "remote_list" -> com.chengyan.app.net.AdbRemote.describe() + "\n" +
+                    com.chengyan.app.net.AdbRemote.knownTargets(ctx).joinToString("\n") { "· ${it.label} ${it.host}:${it.port}" }
+                "remote_close" -> { com.chengyan.app.net.AdbRemote.disconnect(arg("target")); "已断开远程设备" }
                 else -> {
+                    // 默认 = 在本机执行（走常驻特权/Shizuku/无线/USB 任一通道）
                     val cmd = arg("cmd") ?: "shell 需要 cmd"
                     com.chengyan.app.net.AdbManager.shell(ctx, cmd)
                 }
@@ -922,12 +998,26 @@ private fun adbShell(action: String, args: JsonObject): ToolOutcome {
 
 private fun rootShell(action: String, args: JsonObject): ToolOutcome {
     fun arg(key: String): String? = args[key]?.jsonPrimitive?.contentOrNull
-    return if (action == "check") {
-        ToolOutcome(if (com.chengyan.app.net.RootBridge.available()) "设备已 root，可用 root_shell.shell 执行任意命令" else "设备未 root（或 su 未授予本应用）")
-    } else {
-        val cmd = arg("cmd") ?: return ToolOutcome("shell 需要 cmd")
-        val out = com.chengyan.app.net.RootBridge.exec(cmd)
-        ToolOutcome(out ?: "Root 执行失败（设备未 root 或未授予 su）")
+    return when (action) {
+        "check" -> {
+            val ok = com.chengyan.app.net.RootBridge.available()
+            val probe = if (ok) runCatching { com.chengyan.app.net.RootBridge.exec("id -u") }.getOrNull()?.trim() else null
+            ToolOutcome(
+                if (ok) "设备已 root（su 返回 uid=${probe ?: "?"}）。可用 root_shell.shell 执行任意命令；" +
+                    "也可以 root_shell.bootstrap 把 root 权限固化成常驻特权（之后 App 内所有特权操作免授权弹窗）。"
+                else "设备未 root，或 su 没授予本应用：检查 Magisk/KernelSU 的超级用户列表里是否允许了「澄言」。",
+            )
+        }
+        "bootstrap" -> {
+            if (!com.chengyan.app.net.RootBridge.available()) return ToolOutcome("设备未 root，无法用 root 固化")
+            val err = com.chengyan.app.net.AdbBootstrap.ensureStarted(com.chengyan.app.ChengYanApp.instance, force = true)
+            ToolOutcome(if (err.isBlank()) "已用 root 固化常驻特权（uid 2000），之后无需 adb，重启后可用 root_shell.bootstrap 再固化一次。" else err)
+        }
+        else -> {
+            val cmd = arg("cmd") ?: return ToolOutcome("shell 需要 cmd")
+            val out = com.chengyan.app.net.RootBridge.exec(cmd)
+            ToolOutcome(out ?: "Root 执行失败（设备未 root 或未授予 su）")
+        }
     }
 }
 

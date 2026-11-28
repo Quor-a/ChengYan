@@ -20,7 +20,9 @@ import org.json.JSONObject
  */
 object UiCardParser {
 
-    private val BLOCK = Regex("```(?:ui-card|card|cards)\\s*\\n([\\s\\S]*?)```")
+    // 围栏后既允许换行也允许直接跟 JSON（模型常写 ```ui-card{"type"...}），
+    // 旧正则强制要求 \n，同行写法会让整块 JSON 裸在正文里。
+    private val BLOCK = Regex("```(?:ui-card|card|cards)[^\\S\\n]*\\n?([\\s\\S]*?)```")
 
     /** 卡片类型。 */
     enum class Kind { NOTE, LIST, KV, ACTION, CODE, STAT, QUOTE, TIMELINE, METRIC, STATUS, BUTTON_GROUP, SKELETON, CHART, UNKNOWN }
@@ -51,14 +53,33 @@ object UiCardParser {
         val raw: String = "",
     )
 
-    /** 一段文本 → (纯文本, 卡片列表)：卡片围栏从文本里摘除，避免重复显示 JSON。 */
+    /**
+     * 一段文本 → (纯文本, 卡片列表)：卡片围栏从文本里摘除，避免重复显示 JSON。
+     *
+     * 🔴 空白洞修复（v1.9.39）：旧实现无论围栏里的 JSON 解析成功与否都 `replace(text, "")`
+     * 整块删掉。模型一旦给出畸形 JSON（截断 / 尾逗号 / 单引号 / 流式未写完），
+     * 结果就是「卡片没渲染 + 原文也没了」—— 用户看到的就是气泡里一片空白。
+     * 现在逐块判断：解析出卡片才摘除；解析不出来就把围栏原样留在正文里
+     * （随后 Markdown 会把它当普通代码块渲染，用户与模型都能看到真实内容）。
+     */
     fun parse(text: String): Pair<String, List<Card>> {
         val cards = mutableListOf<Card>()
+        val kept = StringBuilder()
+        var last = 0
         BLOCK.findAll(text).forEach { m ->
-            parsePayload(m.groupValues[1].trim()).forEach { cards.add(it) }
+            val payload = m.groupValues[1].trim()
+            val parsed = parsePayload(payload)
+            kept.append(text, last, m.range.first)
+            if (parsed.isEmpty()) {
+                // 解析失败：原样保留（含围栏），交给 Markdown 当代码块显示
+                kept.append(m.value)
+            } else {
+                cards.addAll(parsed)
+            }
+            last = m.range.last + 1
         }
-        val cleaned = BLOCK.replace(text, "")
-        return cleaned to cards
+        kept.append(text, last, text.length)
+        return kept.toString() to cards
     }
 
     /** 载体解析：数组 → 多卡；对象 → 单卡；坏 JSON 返回空（正文仍显示围栏内文本? 不，丢弃防裸 JSON）。 */

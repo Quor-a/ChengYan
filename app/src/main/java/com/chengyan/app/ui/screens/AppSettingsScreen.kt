@@ -664,8 +664,9 @@ private fun AdbContent(context: android.content.Context) {
             }
         }
         Text(
-            if (mode == 0) "无线：开发者选项 → 无线调试 → 「使用配对码配对设备」→ 填地址与 6 位码配对；配对后填「无线调试」主界面的地址端口连接。同一 WiFi 下即可控制本机。"
-            else "USB：用数据线把本机连到另一台开了 USB 调试的设备（手机/平板/电视/模拟器）。授权后 shell 级控制对方、操控其应用。",
+            if (mode == 0) "无线：开发者选项 → 无线调试 → 点「使用配对码配对设备」，本页点「自动扫描」把地址与端口填好，只需敲 6 位码。" +
+                "配对成功后自动连接并**固化常驻权限** —— 之后关 Wi-Fi、关无线调试、拔线都还有权限，直到手机重启。"
+            else "USB：用数据线把本机连到另一台开了 USB 调试的设备（手机/平板/电视/盒子/模拟器）。授权后可以在**那台设备**上执行 shell、启应用、查电量与型号。",
             fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
         )
         Spacer(Modifier.height(10.dp))
@@ -683,54 +684,200 @@ private fun WirelessAdbSection(context: android.content.Context) {
     var tick by remember { mutableStateOf(0) }
     val st = remember(tick) { com.chengyan.app.net.AdbManager.state(context) }
     val scope = rememberCoroutineScope()
-    var pairAddr by remember { mutableStateOf(st.host ?: "") }
+    var pairHost by remember { mutableStateOf(st.host ?: "") }
     var pairPort by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var connHost by remember { mutableStateOf(st.host ?: "") }
     var connPort by remember { mutableStateOf(st.port.takeIf { it > 0 }?.toString() ?: "") }
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    // 常驻特权（starter）状态：真正的「关网也有权限」就是它
+    var bootAlive by remember { mutableStateOf(false) }
+    var bootDesc by remember { mutableStateOf("检测中…") }
+    // 远程设备（控制别人）
+    var remoteHost by remember { mutableStateOf("") }
+    var remotePort by remember { mutableStateOf("") }
+    var remoteCmd by remember { mutableStateOf("getprop ro.product.model") }
+    var remoteMsg by remember { mutableStateOf("") }
+
+    suspend fun refreshBoot() {
+        bootAlive = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.chengyan.app.net.AdbBootstrap.alive() }.getOrDefault(false)
+        }
+        bootDesc = com.chengyan.app.net.AdbBootstrap.describe(context)
+    }
+    androidx.compose.runtime.LaunchedEffect(tick) { refreshBoot() }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("步骤一：配对（一次性）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        OutlinedField("配对地址（如 192.168.1.5）", pairAddr) { pairAddr = it }
-        OutlinedField("配对端口（配对页显示的端口）", pairPort) { pairPort = it }
+        // ── ① 常驻特权状态（本页最重要的一块：它决定「关网后还有没有权限」）──
+        Surface(
+            Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = if (bootAlive) AccentSoft else Paper2,
+            border = androidx.compose.foundation.BorderStroke(1.dp, if (bootAlive) Accent.copy(alpha = 0.4f) else Line2),
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (bootAlive) "●" else "○", fontSize = 12.sp, color = if (bootAlive) Ok else Ink4)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (bootAlive) "常驻特权已生效" else "常驻特权未启动",
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(bootDesc, fontSize = 11.sp, color = Ink3, lineHeight = 16.sp)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.chengyan.app.net.AdbBootstrap.ensureStarted(context, force = true)
+                                }.ifBlank { "已固化：之后关 Wi-Fi / 关无线调试 / 拔线都还有权限，直到手机重启。" }
+                                busy = false; tick++
+                            }
+                        },
+                    ) { Text("固化权限", color = AccentInk) }
+                    TextButton(enabled = !busy, onClick = {
+                        busy = true
+                        scope.launch {
+                            msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.chengyan.app.net.AdbBootstrap.exec("id -u; getprop ro.build.version.release")
+                            }.let { com.chengyan.app.net.AdbBootstrap.stripExit(it).let { o -> "root? 实际 uid=" + o.lines().joinToString(" / ") } }
+                            busy = false; tick++
+                        }
+                    }) { Text("测试命令", color = AccentInk) }
+                    TextButton(enabled = !busy && bootAlive, onClick = {
+                        com.chengyan.app.net.AdbBootstrap.clear(context); tick++
+                    }) { Text("断开常驻", color = Ink4) }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "「常驻特权」是本 App 的 starter：借一次 adb shell，拉起一个 uid 2000 的常驻进程，" +
+                "之后所有特权命令走回环 socket —— 断开 Wi-Fi、关掉无线调试、拔掉数据线都**不影响**，只有手机重启才需要重新固化一次。" +
+                "（这也是 Shizuku 的做法。）",
+            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
+        )
+
+        Spacer(Modifier.height(14.dp))
+        // ── ② 一键：扫描 + 连接（免手抄端口）──
+        Text("步骤一：配对（一次性，需要 6 位码）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Text(
+            "手机开发者选项 → 无线调试 → 点「使用配对码配对设备」，那个页面会显示 IP、端口和 6 位码。" +
+                "先点「自动扫描」把地址端口填好，你只需要敲 6 位码。",
+            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    val (pairing, connect) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.chengyan.app.net.AdbDiscovery.scan(context)
+                    }
+                    val p = pairing.firstOrNull()
+                    if (p != null) { pairHost = p.host; pairPort = p.port.toString() }
+                    val c = connect.firstOrNull()
+                    if (c != null) { connHost = c.host; connPort = c.port.toString() }
+                    msg = if (p != null || c != null)
+                        "已发现：" + (p?.let { "配对 ${it}" } ?: "无配对端口（配对页要开着）") +
+                            "；" + (c?.let { "连接 ${it}" } ?: "无连接端口")
+                    else "没扫到端口：确认「无线调试」页打开着、且手机 Wi-Fi 已连接（mDNS 需要）"
+                    busy = false
+                }
+            }) { Text("自动扫描端口", color = AccentInk) }
+        }
+        OutlinedField("配对地址（如 192.168.1.5）", pairHost) { pairHost = it }
+        OutlinedField("配对端口", pairPort) { pairPort = it }
         OutlinedField("6 位配对码", code) { code = it }
         TextButton(
-            enabled = !busy && pairAddr.isNotBlank() && pairPort.isNotBlank() && code.length == 6,
+            enabled = !busy && pairHost.isNotBlank() && pairPort.isNotBlank() && code.length == 6,
             onClick = {
                 busy = true
                 scope.launch {
-                    msg = com.chengyan.app.net.AdbManager.pair(context, pairAddr.trim(), pairPort.trim().toIntOrNull() ?: 0, code.trim())
+                    msg = com.chengyan.app.net.AdbManager.pair(context, pairHost.trim(), pairPort.trim().toIntOrNull() ?: 0, code.trim())
                     busy = false; tick++
                 }
             },
-        ) { Text(if (busy) "配对中…" else "配对", color = AccentInk) }
+        ) { Text(if (busy) "处理中…" else "配对（成功后自动连接 + 自动固化）", color = AccentInk) }
 
         Spacer(Modifier.height(10.dp))
         HorizontalDivider(color = Line2)
         Spacer(Modifier.height(10.dp))
-        Text("步骤二：连接（端口每次开关无线调试会变）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        OutlinedField("连接地址", connHost) { connHost = it }
-        OutlinedField("连接端口（无线调试页显示的端口）", connPort) { connPort = it }
+        Text("步骤二：连接（端口每次开关无线调试都会变，点下面一键）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    msg = com.chengyan.app.net.AdbManager.autoConnect(context, connHost.ifBlank { null })
+                    busy = false; tick++
+                }
+            }) { Text("扫描并连接", color = AccentInk) }
             TextButton(enabled = !busy && connHost.isNotBlank() && connPort.isNotBlank(), onClick = {
                 busy = true
                 scope.launch {
                     msg = com.chengyan.app.net.AdbManager.connect(context, connHost.trim(), connPort.trim().toIntOrNull() ?: 0)
                     busy = false; tick++
                 }
-            }) { Text("连接", color = AccentInk) }
-            TextButton(enabled = !busy, onClick = {
+            }) { Text("用手填地址连接", color = AccentInk) }
+        }
+        OutlinedField("连接地址（可留空，自动填）", connHost) { connHost = it }
+        OutlinedField("连接端口（可留空，自动扫描）", connPort) { connPort = it }
+        TextButton(enabled = !busy, onClick = {
+            busy = true
+            scope.launch {
+                msg = com.chengyan.app.net.PrivilegedShell.exec("echo ok uid=$(id -u) rel=$(getprop ro.build.version.release)")
+                busy = false
+            }
+        }) { Text("测试特权命令", color = AccentInk) }
+
+        if (st.paired) Text(
+            "已配对 · 公钥指纹 ${com.chengyan.app.net.adb.AdbKeys.fingerprint(context)}",
+            fontSize = 11.sp, color = Ok, modifier = Modifier.padding(top = 8.dp),
+        )
+        if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp, modifier = Modifier.padding(top = 8.dp))
+
+        // ── ③ 控制局域网里的另一台设备（无线）──
+        Spacer(Modifier.height(16.dp))
+        HorizontalDivider(color = Line2)
+        Spacer(Modifier.height(12.dp))
+        Text("控制另一台设备（同一局域网）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Text(
+            "对方设备也要开「无线调试」。先在那台设备上点「使用配对码配对设备」，把它的 IP / 配对端口 / 6 位码填这里配对；" +
+                "之后填它的连接端口点连接，就能在它上面执行 shell、启应用、查电量和型号。",
+            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
+        )
+        OutlinedField("对方 IP", remoteHost) { remoteHost = it }
+        OutlinedField("对方连接端口", remotePort) { remotePort = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = !busy && remoteHost.isNotBlank() && remotePort.isNotBlank(), onClick = {
                 busy = true
                 scope.launch {
-                    msg = com.chengyan.app.net.AdbManager.shell(context, "echo adb-ok \$(whoami) \$(id -u)")
+                    remoteMsg = com.chengyan.app.net.AdbRemote.connect(context, remoteHost.trim(), remotePort.trim().toIntOrNull() ?: 0)
                     busy = false
                 }
-            }) { Text("测试 shell", color = AccentInk) }
+            }) { Text("连接对方", color = AccentInk) }
+            TextButton(enabled = !busy && remoteHost.isNotBlank(), onClick = {
+                busy = true
+                scope.launch {
+                    remoteMsg = com.chengyan.app.net.AdbRemote.shell(remoteCmd)
+                    busy = false
+                }
+            }) { Text("在对方执行", color = AccentInk) }
+            TextButton(enabled = !busy, onClick = {
+                com.chengyan.app.net.AdbRemote.disconnect()
+                remoteMsg = "已断开全部远程设备"
+            }) { Text("断开", color = Ink4) }
         }
-        if (st.paired) Text("已配对 · 公钥指纹 ${com.chengyan.app.net.adb.AdbKeys.fingerprint(context)}", fontSize = 11.sp, color = Ok, modifier = Modifier.padding(top = 8.dp))
-        if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2, modifier = Modifier.padding(top = 8.dp))
+        OutlinedField("要在对方执行的命令", remoteCmd) { remoteCmd = it }
+        val remotes = remember(remoteMsg, tick) { com.chengyan.app.net.AdbRemote.connectedTargets() }
+        if (remotes.isNotEmpty()) Text("已连远程：" + remotes.joinToString(), fontSize = 11.sp, color = Ok)
+        if (remoteMsg.isNotBlank()) Text(remoteMsg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
+
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -836,10 +983,11 @@ private fun VScreenContent(context: android.content.Context, onNavigate: (String
                     .padding(vertical = 3.dp)
                     .clickable {
                         when (st.kind) {
-                            com.chengyan.app.net.PrivilegedShell.Kind.SHIZUKU,
-                            com.chengyan.app.net.PrivilegedShell.Kind.ROOT -> onNavigate("syscap")
+                            com.chengyan.app.net.PrivilegedShell.Kind.STARTER,
                             com.chengyan.app.net.PrivilegedShell.Kind.WIRELESS_ADB,
                             com.chengyan.app.net.PrivilegedShell.Kind.USB_ADB -> onNavigate("adb")
+                            com.chengyan.app.net.PrivilegedShell.Kind.SHIZUKU,
+                            com.chengyan.app.net.PrivilegedShell.Kind.ROOT -> onNavigate("syscap")
                         }
                     },
                 shape = RoundedCornerShape(10.dp),
@@ -925,39 +1073,118 @@ private fun UsbAdbSection(context: android.content.Context) {
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
     var devs by remember { mutableStateOf(listOf<String>()) }
-    LaunchedEffect(Unit) { devs = com.chengyan.app.net.UsbAdbManager.devices(context) }
+    var cmd by remember { mutableStateOf("getprop ro.product.model; dumpsys battery | head -3") }
+    var out by remember { mutableStateOf("") }
+    var tick by remember { mutableStateOf(0) }
+
+    suspend fun scan() {
+        devs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.chengyan.app.net.UsbAdbManager.devices(context)
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(tick) { scan() }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        TextButton(enabled = !busy, onClick = {
-            busy = true
-            devs = com.chengyan.app.net.UsbAdbManager.devices(context)
-            busy = false
-        }) { Text("扫描 USB 设备", color = AccentInk) }
-        if (devs.isEmpty()) Text("未发现 adb 设备（对方需打开开发者选项 › USB 调试）", fontSize = 12.sp, color = Ink4)
-        devs.forEach { d ->
-            val id = d.substringBefore(" ").toIntOrNull() ?: -1
-            SettingsRow("USB 设备 $d", "点击连接（对方将弹出 USB 调试授权框）") {
+        Text(
+            "用数据线（OTG）把本机连到**另一台**开了「USB 调试」的设备：手机、平板、电视盒子、车机、模拟器都行。" +
+                "同一套 ADB 协议，能力与电脑上的 adb 一样 —— 可以在这台设备上执行 shell、启应用、查电量 / 型号 / 存储。",
+            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = !busy, onClick = { busy = true; scope.launch { scan(); busy = false } }) {
+                Text("重新扫描", color = AccentInk)
+            }
+            TextButton(enabled = !busy, onClick = {
                 busy = true
                 scope.launch {
-                    msg = com.chengyan.app.net.UsbAdbManager.connect(context, id)
+                    devs.forEach { d -> Regex("id=(\\d+)").find(d)?.groupValues?.get(1)?.toIntOrNull()?.let {
+                        com.chengyan.app.net.UsbAdbManager.requestPermission(context, it)
+                    } }
+                    busy = false
+                    msg = "已为所有 adb 设备发起 USB 授权请求：在系统弹窗点「允许」后，再点设备连接。"
+                }
+            }) { Text("申请 USB 权限", color = AccentInk) }
+        }
+
+        if (devs.isEmpty()) {
+            Text(
+                "未发现 adb 设备。检查：① 对方设备已打开「开发者选项 › USB 调试」；" +
+                    "② 数据线支持数据传输（很多充电线只有电源线）；③ 本机 OTG 已开启；④ 电脑上的 adb server 正占着该设备时会互斥。",
+                fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
+            )
+        }
+        devs.forEach { d ->
+            val id = Regex("id=(\\d+)").find(d)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+            SettingsRow(d, "点这里连接这台设备（对方会弹「允许 USB 调试」，点允许）") {
+                if (id < 0) { msg = "设备 id 解析失败：$d"; return@SettingsRow }
+                busy = true
+                scope.launch {
+                    msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val r = com.chengyan.app.net.UsbAdbManager.connect(context, id)
+                        // 首次没权限时，connect 会发起系统授权，这里顺手再连一次给用户省一步
+                        if (r.contains("已弹出系统授权框")) {
+                            kotlinx.coroutines.delay(1200)
+                            com.chengyan.app.net.UsbAdbManager.connect(context, id)
+                        } else r
+                    }
                     busy = false
                 }
             }
         }
+
         if (com.chengyan.app.net.UsbAdbManager.connected) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = AccentSoft,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Accent.copy(alpha = 0.35f)),
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("● 正在控制：" + com.chengyan.app.net.UsbAdbManager.targetLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Text("下面所有命令都在这台被连接的设备上执行，不是本机", fontSize = 11.sp, color = Ink3)
+                }
+            }
             Spacer(Modifier.height(8.dp))
-            Text("● USB ADB 已连接", fontSize = 13.sp, color = AccentInk, fontWeight = FontWeight.SemiBold)
-            TextButton(enabled = !busy, onClick = {
-                busy = true
-                scope.launch { msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.chengyan.app.net.UsbAdbManager.shell("echo ok && getprop ro.build.version.release") }; busy = false }
-            }) { Text("测试 shell", color = AccentInk) }
-            TextButton(onClick = { com.chengyan.app.net.UsbAdbManager.close(); msg = "已断开" }) { Text("断开", color = AccentInk) }
+            OutlinedField("要在这台设备上执行的命令", cmd) { cmd = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.chengyan.app.net.UsbAdbManager.shell(cmd)
+                        }
+                        busy = false
+                    }
+                }) { Text("执行", color = AccentInk) }
+                TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.chengyan.app.net.UsbAdbManager.shell("dumpsys battery | grep -E 'level|status'; getprop ro.product.model; getprop ro.build.version.release")
+                        }
+                        busy = false
+                    }
+                }) { Text("查电量/型号/系统", color = AccentInk) }
+                TextButton(onClick = { com.chengyan.app.net.UsbAdbManager.close(); out = ""; msg = "已断开" }) {
+                    Text("断开", color = Ink4)
+                }
+            }
+            if (out.isNotBlank()) {
+                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Paper3) {
+                    Text(out, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 11.sp,
+                        color = Ink2, lineHeight = 16.sp,
+                        modifier = Modifier.padding(10.dp).heightIn(max = 240.dp).verticalScroll(rememberScrollState()))
+                }
+            }
         }
-        if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2)
-        Spacer(Modifier.height(10.dp))
+
+        if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp, modifier = Modifier.padding(top = 8.dp))
+        Spacer(Modifier.height(12.dp))
         HorizontalDivider(color = Line2)
         Text(
-            "连接后可对 AI 说：「USB 连接的设备里打开计算器」「用 usb_shell 查那台设备的电量」——工具为 adb_shell（usb_connect / usb_shell）。",
-            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
+            "也可以直接对 AI 说：「用数据线连的那台设备打开计算器」「查一下被连接设备的电量」——" +
+                "对应工具 adb_shell 的 devices / usb_connect / usb_shell。",
+            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
         )
         Spacer(Modifier.height(24.dp))
     }

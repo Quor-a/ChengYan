@@ -1,6 +1,7 @@
 package com.chengyan.app.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,9 +39,34 @@ class UiCardParserTest {
         assertEquals("普通回复，没有卡片", clean)
     }
 
+    /**
+     * 坏 JSON 不得渲染成卡片，但**也不能从正文里消失**。
+     *
+     * v1.9.39 行为变更：旧实现无论解析成败都把围栏整块 replace 掉，模型给出畸形 JSON 时
+     * 卡片没渲染 + 原文也没了 → 用户看到一片空白。现在失败块原样保留，
+     * 由 Markdown 当普通代码块显示（用户和模型都能看到真实内容）。
+     */
     @Test fun malformedJsonIgnored() {
         val (clean, cards) = UiCardParser.parse("```ui-card\nnot json\n```")
         assertEquals(0, cards.size)
-        assertTrue(!clean.contains("ui-card"))
+        assertTrue("解析失败的围栏必须原样保留，否则正文会出现空白洞", clean.contains("not json"))
+    }
+
+    /** 合法卡片仍要摘除围栏（不重复显示 JSON）。 */
+    @Test fun validCardRemoved() {
+        val (clean, cards) = UiCardParser.parse("前文\n```ui-card\n{\"type\":\"note\",\"body\":\"hi\"}\n```\n后文")
+        assertEquals(1, cards.size)
+        assertFalse(clean.contains("ui-card"))
+        assertTrue(clean.contains("前文") && clean.contains("后文"))
+    }
+
+    /** 同一段里一块合法一块畸形：只摘合法的，畸形块留住。 */
+    @Test fun mixedBlocksKeepBrokenOne() {
+        val (clean, cards) = UiCardParser.parse(
+            "```ui-card\n{\"type\":\"note\",\"body\":\"ok\"}\n```\n```ui-card\n{bad}\n```"
+        )
+        assertEquals(1, cards.size)
+        assertFalse(clean.contains("\"body\":\"ok\""))
+        assertTrue(clean.contains("{bad}"))
     }
 }

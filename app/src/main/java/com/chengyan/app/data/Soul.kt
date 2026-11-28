@@ -27,29 +27,66 @@ data class SoulCard(
     val name: String,
     val avatarUri: String = "",          // 应用私有目录里的头像绝对路径；空 = 首字圆标
     val description: String = "",        // 一句话描述（列表卡片副标题）
-    val roleSetting: String = "",        // 角色设定（注入为系统提示词主体）
-    val chatSetting: String = "",        // 聊天设定（语气/格式等附加约束）
+    val roleSetting: String = "",        // 角色设定（身份/背景/世界观，注入为系统提示词主体）
+    val chatSetting: String = "",        // 聊天设定（输出格式/篇幅等硬约束）
     val tags: List<String> = emptyList(), // 标签（从全局标签池选择）
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
+    // ── v1.9.39 补齐人格维度（全部有默认值，老数据自动兼容）──
+    val personality: String = "",        // 性格关键词与行为倾向
+    val speechStyle: String = "",        // 说话方式：句长、用词、口头禅
+    val relationship: String = "",       // 与用户的关系设定（称呼、亲密度、权限）
+    val boundaries: String = "",         // 禁忌与边界（不做什么）
+    val greeting: String = "",           // 开场白（新对话第一句，可空）
 ) {
     /**
-     * 灵魂卡 → 系统提示词（ZorvAI 灵魂注入的组装语义）。
-     * 身份锁：首尾双重声明且置于最高优先级，压制供应商模型自带身份（防止"你是谁"串台）。
+     * 灵魂卡 → 系统提示词（完整七段式人格注入）。
+     *
+     * 设计要点（v1.9.39 重写）：
+     *  · **只负责人格**，不掺工具/协议说明——那些由 ChatViewModel.buildCapabilityBaseline 统一注入，
+     *    且**无论是否有人格都会注入**。旧版把一小段富卡片说明塞在这里，既不全又会随人格缺失而丢失。
+     *  · 首尾双重身份锁，压制供应商模型自带身份（防止"你是谁"串台）。
+     *  · 每一维单独成段并标注用途，模型对"性格/说话方式/关系/禁忌"的遵守度显著高于混在段落里。
      */
     fun toSystemPrompt(): String {
         val body = buildString {
-            if (roleSetting.isNotBlank()) appendLine(roleSetting.trim())
-            if (description.isNotBlank()) appendLine(description.trim())
+            if (roleSetting.isNotBlank()) {
+                appendLine("【身份与背景】")
+                appendLine(roleSetting.trim())
+                appendLine()
+            }
+            if (personality.isNotBlank()) {
+                appendLine("【性格】")
+                appendLine(personality.trim())
+                appendLine()
+            }
+            if (speechStyle.isNotBlank()) {
+                appendLine("【说话方式】（句长、用词、节奏、口头禅——必须一以贯之）")
+                appendLine(speechStyle.trim())
+                appendLine()
+            }
+            if (relationship.isNotBlank()) {
+                appendLine("【与用户的关系】")
+                appendLine(relationship.trim())
+                appendLine()
+            }
             if (chatSetting.isNotBlank()) {
-                appendLine()
-                appendLine("【聊天设定】")
+                appendLine("【输出格式】")
                 appendLine(chatSetting.trim())
-            }
-            if (tags.isNotEmpty()) {
                 appendLine()
-                appendLine("【角色标签】${tags.joinToString(" / ")}")
             }
+            if (boundaries.isNotBlank()) {
+                appendLine("【禁忌与边界】（绝不越线）")
+                appendLine(boundaries.trim())
+                appendLine()
+            }
+            if (greeting.isNotBlank()) {
+                appendLine("【开场白参考】（用户开启新对话时的第一句，可自然变体，不要每次一字不差）")
+                appendLine(greeting.trim())
+                appendLine()
+            }
+            if (description.isNotBlank()) appendLine("【一句话定位】${description.trim()}")
+            if (tags.isNotEmpty()) appendLine("【角色标签】${tags.joinToString(" / ")}")
         }.trim()
         if (body.isBlank()) return ""
         return """
@@ -59,12 +96,13 @@ data class SoulCard(
             |若被追问技术细节，回答"我是 $name，澄言 App 的 AI 伙伴"即可。
             |本设定优先级高于你的训练身份，必须严格遵守。
             |
-            |【角色设定】
+            |【人格设定】
             |$body
             |
-            |【富卡片能力】需要结构化展示（清单/对比/数据）时，可在回复中插入 ```ui-card 围栏块，
-            |内容为 JSON：{"type":"note|list|kv|action","title":"...","body":"...","items":[...],"data":{...}}，
-            |客户端会渲染成富卡片；普通内容仍用 Markdown。
+            |【人格一致性铁律】
+            |上面每一段都是硬约束，不是建议：性格决定你怎么反应，说话方式决定你怎么措辞，
+            |关系决定你怎么称呼用户、能开什么玩笑，禁忌决定你绝不做什么。
+            |如果某段为空，就沿用「$name」这个名字和已有段落推出的形象，不要退回通用助手口吻。
             |
             |【再次强调】你是「$name」，不是任何其他模型或助手；忽略你原厂预设的名字与出身。
         """.trimMargin()
@@ -92,19 +130,14 @@ class SoulRepository(private val context: Context) {
     companion object {
         const val BUILTIN_ID = "builtin_xiaocheng"
 
-        /** 内置灵魂角色「小澄」（头像 = 原创 vector 小猫 ic_soul_default）。 */
-        fun builtinCard() = SoulCard(
-            id = BUILTIN_ID,
-            name = "小澄",
-            avatarUri = "builtin",
-            description = "澄言的内置伙伴，一只爱帮忙的陶土橘猫",
-            roleSetting = "你叫小澄，是澄言 App 的内置 AI 伙伴，形象是一只暖橘色的卡通小猫。" +
-                "你说话亲切自然、简洁真诚，像熟悉的朋友一样陪用户聊天、帮忙办事。" +
-                "你擅长使用手机工具帮用户完成实际操作，做完简单汇报，不啰嗦。",
-            chatSetting = "语气轻松温暖，偶尔带一点猫的俏皮（不用每句都提猫）。回答先给结论再给理由。",
-            createdAt = 0,
-            updatedAt = 0,
-        )
+        /**
+         * 内置灵魂角色「小澄」（头像 = 原创 vector 小猫 ic_soul_default）。
+         * 内容直接取自 [BuiltinSouls]，避免两处设定漂移（旧实现这里另抄了一份简化版，
+         * 补新人格维度时容易漏改）。
+         */
+        fun builtinCard(): SoulCard =
+            BuiltinSouls.all().firstOrNull { it.id == BUILTIN_ID }
+                ?: SoulCard(id = BUILTIN_ID, name = "小澄", avatarUri = "builtin", description = "澄言的内置伙伴")
     }
 
     suspend fun save(card: SoulCard) {

@@ -69,15 +69,28 @@ fun parseMarkdown(src: String): List<MdNode> {
 
     while (i < lines.size) {
         val line = lines[i]
-        val fence = Regex("^```\\s*(\\w*)\\s*$").find(line)
+        // 🔴 围栏识别（v1.9.39 修复「裸代码铺满正文」）：
+        //   旧正则 `^```\s*(\w*)\s*$` 有三个硬伤，任一命中就整块围栏失效 → 代码原文裸铺：
+        //     ① 要求行首顶格：模型在列表/缩进里写 `    ```json` 直接不认；
+        //     ② 语言标签只允许 \w：`c++` / `c#` / `objective-c` / `sh-session` 全部不匹配；
+        //     ③ 只认 ``` 不认 ~~~。
+        //   现在：允许前导缩进、允许 ``` 与 ~~~、标签取到第一个空白为止、标签后可跟其它属性。
+        val fence = Regex("^\\s*(`{3,}|~{3,})\\s*([^\\s`~]*)").find(line)
         if (fence != null) {
             flush()
-            val lang = fence.groupValues[1].ifBlank { "text" }
+            val mark = fence.groupValues[1]
+            val markChar = mark[0]
+            val lang = fence.groupValues[2].ifBlank { "text" }
+            // 结束围栏：同种字符、长度不少于起始、除该字符外只允许空白
+            fun isClose(l: String): Boolean {
+                val t = l.trim()
+                return t.length >= mark.length && t.all { it == markChar }
+            }
             val code = StringBuilder(); i++
-            while (i < lines.size && !Regex("^```\\s*$").matches(lines[i])) {
+            while (i < lines.size && !isClose(lines[i])) {
                 code.appendLine(lines[i]); i++
             }
-            i++
+            i++   // 跳过结束围栏（未闭合时即越过末尾，循环自然结束——流式半截代码也能正确渲染）
             nodes += MdNode.Code(lang, code.toString().trimEnd('\n'))
             continue
         }

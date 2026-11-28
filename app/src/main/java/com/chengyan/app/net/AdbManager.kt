@@ -9,72 +9,164 @@ import kotlinx.coroutines.withContext
 import java.security.PrivateKey
 
 /**
- * 无线调试 ADB（Android 11+ 官方协议）：
- * 配对 = TLS1.3 + SPAKE2（6 位配对码）→ 设备把本机公钥写入 adb_keys 白名单；
- * 连接 = adb 协议（CNXN + RSA 签名认证）→ shell / push。Shizuku 与 ADB 双通道互为备份。
+ * 无线调试 ADB（Android 11+ 官方协议）—— 完整流程实现。
+ *
+ * <h3>官方流程（`adb pair` → `adb connect`）</h3>
+ * 1. 手机开发者选项开「无线调试」；
+ * 2. 点「使用配对码配对设备」→ 出现 6 位码 + 端口。配对走 **mDNS 广播的 pairing 端口**，
+ *    协议是 TLS1.3 + SPAKE2（把 6 位码当共享口令），成功后设备把本机证书公钥写进 adb_keys；
+ * 3. 再用 **connect 端口**建 TLS 连接（客户端证书认证），之后就是普通 adb 帧协议（OPEN/WRTE/OKAY）。
+ *
+ * <h3>v1.9.39 修掉的三处硬伤（旧版本无线调试从来没真正跑通过）</h3>
+ * <ul>
+ *   <li>**没设客户端证书**：`AdbClient` 的 `tls` 分支要靠 `setClientCert` 提供证书，
+ *       旧 `connect()` 只传了私钥 → TLS 握手必然失败（表现为"连接失败"）。</li>
+ *   <li>**没开 tls 标志**：无线调试的连接端口是 TLS 端口，明文 CNXN 会被设备要求 STLS，
+ *       旧代码 `tls` 默认 false，绕不过去。</li>
+ *   <li>**只认用户手填的局域网 IP**：Wi-Fi 一关就连不上。现在先试给定地址，
+ *       再自动回退 `127.0.0.1`（本机自连，不经过 Wi-Fi 网络层）。</li>
+ * </ul>
+ *
+ * <h3>「关掉网络权限还在」</h3>
+ * 真正让权限活下来的是 [AdbBootstrap]：连上后立刻借 shell 身份拉起常驻进程，
+ * 之后所有命令走回环 socket，adb 断开 / Wi-Fi 关闭都不影响，直到手机重启。
+ * 所以 [connect] 成功后会**自动固化**。
  */
 object AdbManager {
 
     private const val PREF = "adb_wireless"
 
-    data class State(val paired: Boolean, val host: String?, val port: Int, val lastError: String?)
+    data class State(
+        val paired: Boolean,
+        val host: String?,
+        val port: Int,
+        val lastError: String?,
+        val bootstrapped: Boolean = false,
+    )
 
     @Volatile private var client: AdbClient? = null
 
     fun state(ctx: Context): State {
         val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-        return State(p.getBoolean("paired", false), p.getString("host", null), p.getInt("port", 0), p.getString("err", null))
+        return State(
+            paired = p.getBoolean("paired", false),
+            host = p.getString("host", null),
+            port = p.getInt("port", 0),
+            lastError = p.getString("err", null),
+            // 🔴 这里绝不做 TCP 握手：state() 可能在主线程/组合期被调用，
+            //    800ms 的回环 connect 足以造成卡顿。只读缓存时间戳，真正的存活判定由
+            //    PrivilegedShell.statuses() 在 IO 线程里做。
+            bootstrapped = AdbBootstrap.startedAt(ctx) > 0,
+        )
     }
 
-    /** 无线调试配对（开发者选项 → 无线调试 → 使用配对码配对设备）。阻塞，后台线程调用。 */
+    private fun saveErr(ctx: Context, msg: String?) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString("err", msg).apply()
+    }
+
+    /**
+     * 无线调试配对（开发者选项 → 无线调试 → 使用配对码配对设备）。
+     * 阻塞，后台线程调用。配对成功后**自动扫描 connect 端口并连接**，用户不用再手抄第二个端口。
+     */
     suspend fun pair(ctx: Context, host: String, pairPort: Int, code: String): String = withContext(Dispatchers.IO) {
         val r = AdbPairClient.pair(host, pairPort, code)
         val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-        if (r.ok) {
-            // 配对端口与连接端口不同：配对成功后连接端口需用户从「无线调试」页读取并 connect，
-            // 这里只记 host + 配对标记；port 暂清，避免残留旧端口导致自动重连到已失效地址。
-            p.putBoolean("paired", true); p.putString("host", host); p.putInt("port", 0); p.putString("err", null)
-        } else {
-            p.putString("err", r.message)
+        if (!r.ok) {
+            p.putString("err", r.message).apply()
+            return@withContext "配对失败：${r.message}"
         }
-        p.apply()
-        if (r.ok) "配对成功：本机公钥已写入设备白名单（指纹 ${AdbKeys.fingerprint(ctx)}）" else "配对失败：${r.message}"
+        p.putBoolean("paired", true).putString("host", host).putInt("port", 0).putString("err", null).apply()
+        // 配对成功后立刻自动找 connect 端口（mDNS），并尝试回环/局域网两条路
+        val auto = autoConnect(ctx, host)
+        "配对成功（公钥已入白名单，指纹 ${AdbKeys.fingerprint(ctx)}）\n$auto"
     }
 
-    /** 连接 adb 端口并复用连接。 */
+    /** 扫描 mDNS 拿 connect 端口 → 依次尝试本机回环与局域网地址。 */
+    suspend fun autoConnect(ctx: Context, preferHost: String? = null): String = withContext(Dispatchers.IO) {
+        val hosts = runCatching { AdbDiscovery.discover(ctx, AdbDiscovery.CONNECT, 4000) }
+            .getOrDefault(emptyList())
+        val ports = hosts.map { it.port }.distinct()
+        if (ports.isEmpty()) {
+            saveErr(ctx, "没扫到无线调试连接端口")
+            return@withContext "但没扫到「连接」端口：确认「无线调试」页仍开着（mDNS 广播需要 Wi-Fi 打开），" +
+                "或手动填端口点「连接」。"
+        }
+        val tried = mutableListOf<String>()
+        for (port in ports) {
+            // 先回环（本机自连，最稳、不经 Wi-Fi 数据面），再用户给的/发现的主机地址
+            val candidates = buildList {
+                add("127.0.0.1" to port)
+                (preferHost ?: hosts.firstOrNull { it.port == port }?.host)?.let { if (it != "127.0.0.1") add(it to port) }
+            }
+            for ((h, pt) in candidates) {
+                val msg = connect(ctx, h, pt)
+                tried += "$h:$pt → $msg"
+                if (!msg.startsWith("连接失败")) {
+                    val boot = AdbBootstrap.ensureStarted(ctx)
+                    return@withContext msg + if (boot.isBlank())
+                        "\n已在后台固化权限（uid 2000 常驻）——现在关 Wi-Fi / 关无线调试，权限依然在，直到手机重启。"
+                    else "\n（权限固化未成功：$boot）"
+                }
+            }
+        }
+        "自动连接失败：\n" + tried.joinToString("\n")
+    }
+
+    /** 连接 adb 端口（TLS + 客户端证书），成功后自动固化权限。 */
     suspend fun connect(ctx: Context, host: String, port: Int): String = withContext(Dispatchers.IO) {
         runCatching {
             client?.close(); client = null
             val key: PrivateKey = AdbKeys.privateKey(ctx)
             val c = AdbClient()
+            // 🔴 关键：无线调试连接端口必须 TLS + 客户端证书，缺一不可
+            c.tls = true
+            c.setClientCert(key, AdbKeys.certPem(ctx))
             c.connect(host, port, key)
             client = c
             ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-                .putBoolean("paired", true).putString("host", host).putInt("port", port).apply()
+                .putBoolean("paired", true).putString("host", host).putInt("port", port).putString("err", null).apply()
             "已连接 $host:$port"
-        }.getOrElse { "连接失败：${it.message}" }
-    }
-
-    /** 执行 shell 命令（连接已建则复用，否则按保存的地址自动重连）。返回输出或错误。 */
-    suspend fun shell(ctx: Context, cmd: String): String = withContext(Dispatchers.IO) {
-        val st = state(ctx)
-        if (!st.paired) return@withContext "ERR: 未配对/连接（设置 › 系统能力 › 无线调试 ADB）"
-        runCatching {
-            val c = client ?: throw IllegalStateException("未连接")
-            c.shell(cmd)
         }.getOrElse {
-            // 断线重连一次（配对后若还没 connect 拿连接端口，明确提示，避免 NPE）
-            val host = st.host
-            if (host.isNullOrBlank() || st.port <= 0)
-                return@withContext "ERR: 已配对但尚未连接——请到 设置 › 无线调试 ADB 填入「无线调试」页显示的连接端口并连接"
-            runCatching {
-                client?.close(); client = null
-                val c = AdbClient(); c.connect(host, st.port, AdbKeys.privateKey(ctx))
-                client = c
-                c.shell(cmd)
-            }.getOrElse { "ERR: ADB 连接失败（设备无线调试端口可能已变，请到设置重连）：" + it.message }
+            saveErr(ctx, it.message)
+            "连接失败：${it.message}（端口可能已变——重开无线调试后重新扫描）"
         }
     }
 
-    fun connected(): Boolean = runCatching { client != null && state(com.chengyan.app.ChengYanApp.instance).paired }.getOrDefault(false)
+    /**
+     * 执行 shell 命令。
+     * 路径优先级：常驻 starter（关网仍可用）→ 现有 adb 连接 → 按保存地址自动重连。
+     */
+    suspend fun shell(ctx: Context, cmd: String): String = withContext(Dispatchers.IO) {
+        // ① 常驻特权服务（最优先：不依赖当前 adb 连接是否还活着）
+        if (AdbBootstrap.alive()) {
+            runCatching { return@withContext AdbBootstrap.stripExit(AdbBootstrap.exec(cmd)) }
+        }
+        val st = state(ctx)
+        if (!st.paired) return@withContext "ERR: 未配对/连接（设置 › ADB 调试 › 无线调试）"
+        runCatching { client?.shell(cmd) }.getOrNull()?.let { return@withContext it }
+        // 断线重连一次
+        val host = st.host
+        if (host.isNullOrBlank() || st.port <= 0)
+            return@withContext "ERR: 已配对但未连接——在「ADB 调试」里点「扫描并连接」"
+        runCatching {
+            client?.close(); client = null
+            val key = AdbKeys.privateKey(ctx)
+            val c = AdbClient()
+            c.tls = true
+            c.setClientCert(key, AdbKeys.certPem(ctx))
+            c.connect(host, st.port, key)
+            client = c
+            c.shell(cmd)
+        }.getOrElse { "ERR: ADB 连接失败（端口可能已变，请重新扫描连接）：" + it.message }
+    }
+
+    fun connected(): Boolean = runCatching {
+        client != null || AdbBootstrap.alive()
+    }.getOrDefault(false)
+
+    fun disconnect(ctx: Context) {
+        runCatching { client?.close() }
+        client = null
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putInt("port", 0).apply()
+    }
 }

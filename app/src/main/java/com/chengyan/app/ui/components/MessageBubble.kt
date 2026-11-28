@@ -238,7 +238,16 @@ fun MessageBubble(
                         val parsed = remember(a2.first, message.content) {
                             com.chengyan.app.data.UiCardParser.parse(a2.first)
                         }
-                        MarkdownText(parsed.first)
+                        // 围栏被摘除后正文可能只剩空白。此时不要再渲染一个空 Text（会留出空行），
+                        // 并且若「无正文 + 无卡片 + 无工具 + 非流式」，给一行提示，
+                        // 避免用户看到一条完全空白的气泡（旧版正是这种现象）。
+                        val bodyText = parsed.first
+                        val hasVisual = a2.second.isNotEmpty() || parsed.second.isNotEmpty()
+                        if (bodyText.isNotBlank()) {
+                            MarkdownText(bodyText)
+                        } else if (!hasVisual && !message.streaming && message.toolCalls.isEmpty() && message.thinking.isBlank()) {
+                            Text("（这条消息没有正文内容）", fontSize = 12.sp, color = Ink4)
+                        }
                         if (a2.second.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
                             a2.second.forEach { surface ->

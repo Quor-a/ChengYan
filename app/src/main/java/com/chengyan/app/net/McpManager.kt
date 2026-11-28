@@ -69,34 +69,63 @@ object McpManager {
 
     // ---------- JSON-RPC over Streamable HTTP ----------
 
+    /**
+     * 单次 JSON-RPC POST。
+     *
+     * 🔴 崩溃修复（v1.9.39）：旧实现把 `URL.openConnection()` / `outputStream` / `responseCode`
+     * 全部裸着调，任何一个抛 IOException 都会沿着 `refresh()` → 设置页协程一路抛到顶，
+     * 变成 `AndroidRuntime: FATAL EXCEPTION: main  java.net.ConnectException:
+     * Failed to connect to /127.0.0.1:42421` —— 用户只是点开「MCP 服务」页就闪退。
+     * 网络不可达是**正常工况**（服务没启动/端口变了/断网），必须转成错误字符串而不是异常。
+     * 因此这里整体 try/catch，失败返回 (code = -1, 人话原因)，由上层统一渲染成 lastError。
+     */
     private fun post(ctx: Context, c0: Connector, body: JSONObject, sessionId: String?): Pair<Int, String> {
-        // 🔴 OAuth 连接器：鉴权头里的 token 可能已过期，调用前按 alias 动态取有效 Bearer
-        //    （McpOAuth.bearerFor 内部过期时自动 refresh 并落盘）。仅在本次请求替换，
-        //    避免每个 RPC 都读写 SharedPreferences。
-        val c = if (c0.headerName.equals("Authorization", true) && c0.headerValue.startsWith("Bearer ")) {
-            val live = runCatching {
-                com.chengyan.app.net.connector.McpOAuth.bearerFor(ctx, c0.id, c0.headerValue.removePrefix("Bearer "))
-            }.getOrNull()
-            if (!live.isNullOrBlank()) c0.copy(headerValue = "Bearer $live") else c0
-        } else c0
-        val conn = (java.net.URL(c.url).openConnection() as java.net.HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 30_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Accept", "application/json, text/event-stream")
-            setRequestProperty("MCP-Protocol-Version", PROTOCOL)
-            if (sessionId != null) setRequestProperty("Mcp-Session-Id", sessionId)
-            if (c.headerName.isNotBlank() && c.headerValue.isNotBlank()) setRequestProperty(c.headerName, c.headerValue)
+        var conn: java.net.HttpURLConnection? = null
+        return try {
+            // OAuth 连接器：鉴权头里的 token 可能已过期，调用前按 alias 动态取有效 Bearer
+            // （McpOAuth.bearerFor 内部过期时自动 refresh 并落盘）。仅在本次请求替换，
+            // 避免每个 RPC 都读写 SharedPreferences。
+            val c = if (c0.headerName.equals("Authorization", true) && c0.headerValue.startsWith("Bearer ")) {
+                val live = runCatching {
+                    com.chengyan.app.net.connector.McpOAuth.bearerFor(ctx, c0.id, c0.headerValue.removePrefix("Bearer "))
+                }.getOrNull()
+                if (!live.isNullOrBlank()) c0.copy(headerValue = "Bearer $live") else c0
+            } else c0
+            conn = (java.net.URL(c.url).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 30_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json, text/event-stream")
+                setRequestProperty("MCP-Protocol-Version", PROTOCOL)
+                if (sessionId != null) setRequestProperty("Mcp-Session-Id", sessionId)
+                if (c.headerName.isNotBlank() && c.headerValue.isNotBlank()) setRequestProperty(c.headerName, c.headerValue)
+            }
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            code to text
+        } catch (t: Throwable) {
+            -1 to humanizeNetError(c0.url, t)
+        } finally {
+            runCatching { conn?.disconnect() }
         }
-        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val sid = conn.getHeaderField("Mcp-Session-Id")
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-        conn.disconnect()
-        return code to text
+    }
+
+    /** 把网络异常翻译成用户能照做的中文（不暴露堆栈）。 */
+    private fun humanizeNetError(url: String, t: Throwable): String {
+        val hostPort = runCatching { java.net.URI(url).let { "${it.host}:${it.port}" } }.getOrDefault(url)
+        return when (t) {
+            is java.net.ConnectException ->
+                "连不上 $hostPort（服务未启动 / 端口已变 / 不是本机地址）。本机服务请确认已在电脑上跑起来并监听该端口。"
+            is java.net.UnknownHostException -> "域名解析失败：$hostPort（检查网络或改成本机 IP）"
+            is java.net.SocketTimeoutException -> "连接超时：$hostPort（10s 内无响应，服务可能卡住）"
+            is javax.net.ssl.SSLException -> "TLS 握手失败：$hostPort（服务端证书或 http/https 协议不匹配）"
+            is java.io.IOException -> "网络 IO 错误：${t.message ?: t.javaClass.simpleName}"
+            else -> "${t.javaClass.simpleName}: ${t.message ?: ""}"
+        }.take(200)
     }
 
     /** SSE（data: {...} 行）或纯 JSON → JSONRPC 响应对象。 */
@@ -117,17 +146,20 @@ object McpManager {
             put("jsonrpc", "2.0"); put("id", id); put("method", method)
             if (params != null) put("params", params)
         }
-        val (code, raw) = post(ctx, c, body, sessionId)
-        if (code !in 200..299) return null to "HTTP $code: ${raw.take(120)}"
-        val resp = parseResponse(raw) ?: return null to "响应解析失败（非 JSON-RPC）"
-        if (resp.has("error")) return null to "RPC error: ${resp.optJSONObject("error")?.optString("message")?.take(120)}"
-        return resp.optJSONObject("result") to ""
+        // post 已把网络异常转成 (code=-1, 原因)，这里不会抛；仍整体兜一层做最后防线
+        return runCatching {
+            val (code, raw) = post(ctx, c, body, sessionId)
+            if (code !in 200..299) return@runCatching null to (if (code == -1) raw else "HTTP $code: ${raw.take(120)}")
+            val resp = parseResponse(raw) ?: return@runCatching null to "响应解析失败（既不是 JSON-RPC 也不是 SSE 事件流）"
+            if (resp.has("error")) return@runCatching null to "RPC error: ${resp.optJSONObject("error")?.optString("message")?.take(120)}"
+            resp.optJSONObject("result") to ""
+        }.getOrElse { null to "RPC 异常：${it.javaClass.simpleName}: ${it.message ?: ""}" }
     }
 
-    /** 连接并刷新工具列表；返回错误信息（空串=成功）。 */
-    fun refresh(ctx: Context, c0: Connector): String {
+    /** 连接并刷新工具列表；返回错误信息（空串=成功）。**任何情况下都不抛异常。** */
+    fun refresh(ctx: Context, c0: Connector): String = runCatching {
         var sid: String? = null
-        val (_, initRaw) = post(ctx, c0, JSONObject().apply {
+        val (initCode, initRaw) = post(ctx, c0, JSONObject().apply {
             put("jsonrpc", "2.0"); put("id", 1); put("method", "initialize")
             put("params", JSONObject().apply {
                 put("protocolVersion", PROTOCOL)
@@ -135,6 +167,10 @@ object McpManager {
                 put("clientInfo", JSONObject().put("name", "chengyan").put("version", "1.9"))
             })
         }, null)
+        if (initCode == -1) {
+            upsert(ctx, c0.copy(lastError = initRaw))
+            return initRaw
+        }
         runCatching {
             val o = parseResponse(initRaw)
             sid = o?.optString("mcp.sessionId", "")?.takeIf { it.isNotBlank() }
@@ -151,7 +187,7 @@ object McpManager {
         val arr = JSONArray()
         val tarr = tools.optJSONArray("tools") ?: JSONArray()
         for (i in 0 until tarr.length()) {
-            val t = tarr.getJSONObject(i)
+            val t = tarr.optJSONObject(i) ?: continue
             arr.put(JSONObject().apply {
                 put("name", t.optString("name"))
                 put("description", t.optString("description"))
@@ -159,7 +195,11 @@ object McpManager {
             })
         }
         upsert(ctx, c0.copy(toolsJson = arr.toString(), lastError = ""))
-        return ""
+        ""
+    }.getOrElse {
+        val msg = "刷新失败：${it.javaClass.simpleName}: ${it.message ?: ""}".take(200)
+        runCatching { upsert(ctx, c0.copy(lastError = msg)) }
+        msg
     }
 
     private fun parseTools(c: Connector): List<Triple<String, String, String>> = runCatching {

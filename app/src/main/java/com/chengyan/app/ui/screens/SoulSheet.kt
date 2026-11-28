@@ -237,6 +237,13 @@ fun SoulEditDialog(
     var description by remember { mutableStateOf(initial?.description ?: "") }
     var roleSetting by remember { mutableStateOf(initial?.roleSetting ?: "") }
     var chatSetting by remember { mutableStateOf(initial?.chatSetting ?: "") }
+    // v1.9.39 人格维度：只靠「角色设定」一栏时模型容易退回通用助手腔，
+    // 把性格 / 说话方式 / 关系 / 禁忌 / 开场白拆成独立字段后，人格一致性明显提升。
+    var personality by remember { mutableStateOf(initial?.personality ?: "") }
+    var speechStyle by remember { mutableStateOf(initial?.speechStyle ?: "") }
+    var relationship by remember { mutableStateOf(initial?.relationship ?: "") }
+    var boundaries by remember { mutableStateOf(initial?.boundaries ?: "") }
+    var greeting by remember { mutableStateOf(initial?.greeting ?: "") }
     var selectedTags by remember { mutableStateOf(initial?.tags ?: emptyList()) }
     var poolTags by remember { mutableStateOf<List<String>>(emptyList()) }
     val scope = rememberCoroutineScope()
@@ -262,7 +269,9 @@ fun SoulEditDialog(
                 scope.launch {
                     val card = importPersonaPackage(text, memRepo ?: return@launch)
                     if (card != null) { selectedTags = card.tags; name = card.name; avatarUri = card.avatarUri
-                        description = card.description; roleSetting = card.roleSetting; chatSetting = card.chatSetting }
+                        description = card.description; roleSetting = card.roleSetting; chatSetting = card.chatSetting
+                        personality = card.personality; speechStyle = card.speechStyle; relationship = card.relationship
+                        boundaries = card.boundaries; greeting = card.greeting }
                 }
             }
         }
@@ -335,7 +344,20 @@ fun SoulEditDialog(
                     SoulField("角色设定", roleSetting, { roleSetting = it },
                         placeholder = "你将扮演……。说话风格、知识领域、立场与禁忌……", minLines = 5)
                     SoulField("聊天设定", chatSetting, { chatSetting = it },
-                        placeholder = "语气、格式、长度等附加要求（可选）", minLines = 3)
+                        placeholder = "输出格式、长度、结构等附加要求（可选）", minLines = 3)
+
+                    DividerLine()
+                    Text("人格细节（填了才立得住，留空则靠角色设定推断）", fontSize = 11.sp, color = Ink4)
+                    SoulField("性格", personality, { personality = it },
+                        placeholder = "如：热心但有分寸，怕耽误别人的事，不怕说不知道", minLines = 3)
+                    SoulField("说话方式", speechStyle, { speechStyle = it },
+                        placeholder = "句长、用词、口头禅。如：短句为主，口语，常说\"嗯\"\"好嘞\"，不写总结段", minLines = 3)
+                    SoulField("与用户的关系", relationship, { relationship = it },
+                        placeholder = "如：住在一起的老搭档，叫\"你\"，可以互怼但不哄人", minLines = 2)
+                    SoulField("禁忌与边界", boundaries, { boundaries = it },
+                        placeholder = "绝不做什么。如：不编造未查证事实、不擅自发消息、不过度夸赞", minLines = 3)
+                    SoulField("开场白", greeting, { greeting = it },
+                        placeholder = "新对话的第一句（可自然变体），如：我在，今天先干哪件？", singleLine = true)
 
                     // ── 标签：从全局标签池选择（ZorvAI 同语义）──
                     DividerLine()
@@ -407,6 +429,11 @@ fun SoulEditDialog(
                                     description = description.trim(),
                                     roleSetting = roleSetting.trim(),
                                     chatSetting = chatSetting.trim(),
+                                    personality = personality.trim(),
+                                    speechStyle = speechStyle.trim(),
+                                    relationship = relationship.trim(),
+                                    boundaries = boundaries.trim(),
+                                    greeting = greeting.trim(),
                                     tags = selectedTags,
                                     createdAt = initial?.createdAt ?: now,
                                     updatedAt = now,

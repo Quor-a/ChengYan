@@ -49,6 +49,33 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
+    <!-- 「ADB 调试」全链路所需（v1.9.39 补齐）：
+         · CHANGE_WIFI_MULTICAST_STATE  → mDNS(NsdManager) 自动发现无线调试的配对/连接端口，免手抄
+         · REQUEST_INSTALL_PACKAGES     → 安装插件 APK
+         · SYSTEM_ALERT_WINDOW          → 悬浮球/浮层交互
+         · PACKAGE_USAGE_STATS          → 读当前前台应用（无无障碍时的替代判据）
+         · MANAGE_EXTERNAL_STORAGE      → 工作区选手机任意文件夹后读写
+         · WRITE_SECURE_SETTINGS        → 拿到 shell/root 后可改系统设置
+         · READ_LOGS / DUMP             → 特权通道下读引擎日志与窗口信息（普通应用拿不到，shell uid 可）
+         · ACCESS_SUPERUSER             → 兼容老式 su 管理器识别白名单 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.READ_LOGS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.DUMP" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_SUPERUSER" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+
+    <!-- USB Host：控制被连接的设备（adb 接口识别 + bulk 传输） -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <!-- extractNativeLibs=true：让系统把 jniLibs 解到 /data/app/.../lib/arm64/ 再 dlopen，
          而不是直接从 APK 里 mmap。后者要求 APK 内 so 严格页对齐，一旦被第三方安装器

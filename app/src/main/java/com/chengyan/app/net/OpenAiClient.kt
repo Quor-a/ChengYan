@@ -22,6 +22,22 @@ import java.util.concurrent.TimeUnit
 /** OpenAI 兼容接口的流式客户端（SSE），支持思考模型与工具调用循环。 */
 class OpenAiClient {
 
+    /**
+     * 工具名 → 是否属于用户勾选的**来源**。
+     *
+     * enabledTools 里存的是来源 id（"builtin" / "phone" / "mcp_xxx" / "conn_github"），
+     * 不是工具名。按来源归类判断才能既过滤又不过度删除。
+     */
+    private fun sourceAllows(name: String, allowed: Collection<String>): Boolean = allowed.any { a ->
+        when {
+            a == "phone" -> PhoneTools.owns(name)
+            a == "builtin" -> !name.startsWith("mcp_") && !name.startsWith("conn_") && !PhoneTools.owns(name)
+            a.startsWith("mcp_") -> name.startsWith("mcp_")
+            a.startsWith("conn_") -> name.startsWith("conn_")
+            else -> false
+        }
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -89,14 +105,22 @@ class OpenAiClient {
                     ConnectorManager.definitionsJson(context ?: return@buildJsonArray).forEach { add(it) }
                 }
                 // 定向选择：用户在对话框勾选了工具 → 只暴露这些（对标 LibreChat agent / LobeChat 工具选择器）
+                //
+                // 🔴 修复（v1.9.39）：enabledTools 里存的是**来源 id**（"builtin" / "phone" /
+                //    "mcp_xxx" / "conn_github"），旧代码却拿**工具名**去 `n in allowed` 直接比对。
+                //    于是用户只要在工具选择器里勾了任何一项，"phone_sms" ∉ ["phone"] 成立，
+                //    **整张工具表被清空** —— 模型一个工具都看不到，表现就是「工具没注册」。
+                //    现在按来源归类判断：phone → PhoneTools 认领的工具；builtin → 其余内置；
+                //    mcp_*/conn_* → 对应前缀。
                 val allowed = enabledTools
-                all.forEach { d ->
-                    if (allowed == null) add(d)
-                    else {
+                if (allowed.isNullOrEmpty()) {
+                    all.forEach { add(it) }
+                } else {
+                    all.forEach { d ->
                         val n = (d as? kotlinx.serialization.json.JsonObject)
                             ?.get("function")?.let { f -> (f as? kotlinx.serialization.json.JsonObject)?.get("name") }
                             ?.let { n -> (n as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                        if (n != null && n in allowed) add(d)
+                        if (n != null && sourceAllows(n, allowed)) add(d)
                     }
                 }
             })

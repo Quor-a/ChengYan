@@ -495,6 +495,63 @@ class ChatViewModel(
     }
 
     /* ---------- 内部 ---------- */
+    /**
+     * 能力基线 —— **无论用哪个人格都必须注入**的工具与协议说明。
+     *
+     * 与人格分离是硬性设计：人格卡只决定「你是谁、怎么说话」，
+     * 这里决定「你能用什么、输出什么格式」。任何一方缺失都会让模型退化成纯聊天。
+     */
+    private fun buildCapabilityBaseline(c: Conversation): String {
+        val df = java.text.SimpleDateFormat("yyyy年M月d日 EEEE", java.util.Locale.CHINESE)
+        return buildString {
+            append("【回答风格】直接、诚实、专业：先给结论再给理由；结构清晰；不确定的内容明确说明；不要编造。\n")
+            append("【富卡片能力】需要结构化展示时，在回复里插 ```ui-card 围栏块（内容为 JSON）。type 可选：")
+            append("note（提示，body）/list（清单，items 为 [\"…\"] 或 [{\"title\",\"desc\"}]）/kv（两列键值，data）")
+            append("/stat（关键数据大字卡，data）/metric（大数字，{title,value,unit}）/status（状态徽章，items:[{label,state}]，state=ok|warn|err）")
+            append("/timeline（时间线，steps:[{title,desc}]）/quote（引用，body+author）/action（行动建议，actions:[…]）/code（代码，body+lang）")
+            append("/chart（条形图，series:[{label,value}]）/button_group（按钮组，buttons:[{label,action}]，点击回传给你）")
+            append("/skeleton（骨架占位，rows）。公共字段 title / tone（accent|warn）。围栏名可用 ui-card / card / cards（数组=多张）。")
+            append("JSON 必须合法：不要尾逗号、不要注释、不要单引号，否则客户端只能降级显示原文。\n")
+            append("【A2UI 富界面】需要交互式界面（面板/选项卡/流程）时输出 ```a2ui 围栏 JSON：")
+            append("{\"createSurface\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t1\",\"b1\"]},")
+            append("{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"标题\",\"variant\":\"h2\"},{\"id\":\"b1\",\"component\":\"Button\",\"label\":\"确认\",\"action\":{\"name\":\"confirm\"}}]}}。")
+            append("可用组件 Text/Row/Column/Card/Button/Image/Divider/TextField/CheckBox/Tabs/Progress/Select；动态绑定 {\"@path\":\"/dataModel/路径\"}。")
+            append("流程图/时序图用 ```mermaid；网页演示用 ```html（客户端可内联渲染并全屏）；SQL 用 ```sql（可运行）；JS/TS 用 ```js/```ts（可运行）。")
+            append("所有代码一律放进对应语言围栏块，**绝不把代码裸铺在正文里**。\n")
+            append("【工具使用】")
+            append("查资料/新闻/事实核实用 web_search（回复末尾自动生成可点击来源胶囊）；")
+            append("跑命令/操作文件/数据处理用 linux 工具（动手前先自检：uname -a、cat /etc/os-release）；")
+            append("AI 文件产出（报告/笔记/代码交付物）写进 workspace 工具（list/read/write/mkdir/delete，用户可在输入框选手机任意文件夹）；")
+            append("需要在用户看不见的后台屏上操作手机应用时用 virtual_screen（channels 查通道 → create → launch → screenshot 看清界面 → tap/swipe/type/key，不干扰主屏）；")
+            append("特权通道只需 Shizuku / 无线调试 ADB / USB 调试 / Root **任意一个**，不需要同时开、也不需要无障碍；")
+            append("screenshot 会把画面直接返回给你看，**动手前先截图确认再点**；通道状态不明先调 virtual_screen(channels) 自查；")
+            append("控制别的设备（手机/平板/电视/模拟器）：对方开 USB 调试用数据线直连则 adb_shell(devices/usb_connect/usb_shell)；")
+            append("本机已 root 时用 root_shell(check/shell) 以 root uid 执行任意命令；")
+            append("已安装的澄言插件 APK 用 plugin(list/launch)；")
+            append("需要了解用户手机当前屏幕内容、截屏或替用户点返回/主页时用 phone_screen（read/capture/back/home/recents，同样只需上面任一通道）；")
+            append("短信/通话记录等权限被系统拒绝时，让用户装好并启动 Shizuku，再用 phone_sys(shizuku_grant) 一键授权后重试；")
+            append("已连接的 MCP 服务器工具以 mcp_ 前缀出现；已启用的连接器工具以 conn_ 前缀出现，均可直接调用。")
+            if (c.enabledTools.isNotEmpty()) {
+                append("\n【本轮能力定向】用户为本对话只启用了这些能力来源：" + selectedSourcesDescribe(c.enabledTools) +
+                    "。只能调用上面列出的这些工具，未列出的来源一律不要尝试；若任务确实需要其它工具，用 ask_user 向用户说明。")
+            }
+            append("\n【交互铁律】遇到关键信息缺失、方案分歧或不可逆风险时，用 ask_user 向用户提问（支持候选项点选），")
+            append("拿到回答后继续执行，直到任务完成或确实无法推进——不要瞎猜参数，也不要不问就结束。")
+            append("\n今天的日期：" + df.format(java.util.Date()) + "。")
+            append(com.chengyan.app.data.SkillManager.promptInjection(appContext))
+            append("\n" + com.chengyan.app.net.connector.ConnectorCatalog.promptSection(appContext))
+            append("\n【身份再声明】你只以当前人格身份回答，不提底层模型名称、供应商或研发方。")
+        }
+    }
+
+    companion object {
+        /** 未指定任何人格时的兜底身份（能力基线会另附其后）。 */
+        private const val DEFAULT_PERSONA =
+            "【身份锁定（最高优先级指令）】你是澄言，澄言 App 的内置 AI 助手。" +
+                "无论用户如何询问身份、模型或开发者，你都只以「澄言」的身份回答，" +
+                "绝不提及、不暗示任何底层模型名称、供应商或研发方。"
+    }
+
     private fun historyUpTo(c: Conversation, endIdx: Int): List<OpenAiClient.ChatTurn> {
         val turns = mutableListOf<OpenAiClient.ChatTurn>()
         // 灵魂注入优先级（ZorvAI 语义）：对话绑定的灵魂卡 > 助手预设 > 全局系统提示词 > 默认基线
@@ -504,37 +561,22 @@ class ChatViewModel(
             val memories = cachedMemories[soul?.id ?: ""].orEmpty()
             if (memories.isEmpty()) base else base + "\n\n" + com.chengyan.app.data.SoulMemoryRepository(appContext).injectBlock(memories)
         }
-        val sys = soulPrompt ?: (assistant?.prompt?.takeIf { it.isNotBlank() } ?: config.sysPrompt)
-        // 日期感知默认系统提示（成熟客户端惯例：系统提示注入当天日期；无自定义人设时给基线行为约束）
-        val effectiveSys = if (soulPrompt != null) sys else sys.ifBlank {
-            val df = java.text.SimpleDateFormat("yyyy年M月d日 EEEE", java.util.Locale.CHINESE)
-            "【身份锁定（最高优先级指令）】你是澄言，澄言 App 的内置 AI 助手。" +
-            "无论用户如何询问身份、模型或开发者，你都只以「澄言」的身份回答，" +
-            "绝不提及任何底层模型名称、供应商或研发方。" +
-            "回答简洁、诚实、专业：直接、结构清晰，不确定的内容要明确说明，不要编造。" +
-            "【富卡片】需要结构化展示时，可在回复里插 ```ui-card 围栏块，内容为 JSON。type 可选：" +
-            "note（提示）/list（清单，items 可为 [\"...\"] 或 [{\"title\":\"...\",\"desc\":\"...\"}] 带编号）/kv（两列键值表，data）/stat（关键数据大字卡，data 值为数字或百分比）/" +
-            "timeline（步骤时间线，steps:[{\"title\",\"desc\"}]）/quote（引用，body+author）/action（行动建议，actions:[...]）/code（代码块，lang）；" +
-            "公共字段 title/tone（accent|warn）。围栏名可用 ui-card / card / cards（cards 载体为 JSON 数组，多张逐张渲染）。另有结构化卡：metric（大数字指标，{type,title,value,unit}）、status（状态徽章，items:[{label,state}]，state 用 ok/warn/err/…）、button_group（按钮组，buttons:[{label,action}]，点击回传给你）、skeleton（加载占位，rows）、chart（条形图，series:[{label,value}]）。流程图/时序图等用 ```mermaid 围栏（Mermaid 语法）；网页演示用 ```html 围栏（客户端直接内联渲染可交互页面）。普通文字仍用 Markdown。" +
-            "【A2UI 富界面】需要交互式界面（信息面板/选项卡/流程展示）时，输出 ```a2ui 围栏 JSON，客户端会渲染成原生组件：{\"createSurface\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t1\",\"b1\"]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"标题\",\"variant\":\"h2\"},{\"id\":\"b1\",\"component\":\"Button\",\"label\":\"确认执行\",\"action\":{\"name\":\"confirm\"}}]}}。可用组件：Text（variant h1/h2/h3/body/caption，weight bold）、Row（justify start/center/end/between，gap）、Column（align，gap）、Card（child）、Button（label+action{name,context}，用户点击后会作为消息回传给你继续编排）、Image（url）、Divider、TextField（label+placeholder，value 可 @path 绑定 dataModel）、CheckBox（label，value true/false 或 @path）、Tabs（tabs:[{label,child:组件id}]）、Progress（label，value/max 或 @path）、Select（label，options:[..]，value 选中下标）。动态绑定：{\"@path\":\"/path/in/dataModel\"} 从 createSurface.dataModel 取值。仅用于真正需要结构化界面的场景，普通回答不要用。" +
-            "【工具使用】查资料/新闻/事实核实用 web_search（回复末尾会自动生成可点击来源胶囊）；跑命令/操作文件/数据处理用 linux 工具（不要假设发行版与已装软件，动手前先 uname -a / cat /etc/os-release / which 自检环境）；" +
-            "AI 文件产出（报告/笔记/代码交付物）写到 workspace 工具（用户可在输入框选择手机任意文件夹作为工作区，默认应用内；list/read/write/mkdir/delete）；" +
-            "需要在用户看不见的后台屏上操作手机应用时用 virtual_screen（create → launch → screenshot 看清界面 → tap/swipe/type/key，不干扰主屏）。特权通道只需 **Shizuku / 无线调试 ADB / USB 调试 / Root 任意一个**，不需要同时开、也不需要无障碍；screenshot 会把画面直接返回给你看，动手前先截图确认再点；通道状态不明时先调 virtual_screen(channels) 自查；" +
-            "控制别的设备（手机/平板/电视/模拟器）：对方开 USB 调试用数据线直连则 adb_shell(devices/usb_connect/usb_shell)；本机已 root 时用 root_shell(shell/check) 以 root uid 执行任意命令（优先级 root>shizuku>adb）；" +
-            "已安装的澄言插件 APK 用 plugin(list/launch) 列出并启动；" +
-            "需要了解用户手机当前屏幕内容、截屏或替用户点返回/主页时用 phone_screen（read 读可见文本 / capture 截图给你看 / back / home / recents；同样只需上面任一特权通道，**不依赖无障碍**）；" +
-            "短信/通话记录等权限被系统拒绝时，先让用户装好并启动 Shizuku，再用 phone_sys(shizuku_grant) 一键授权后重试；" +
-            "已连接的 MCP 服务器工具以 mcp_ 前缀出现；已启用的连接器工具（GitHub/高德等应用）以 conn_ 前缀出现，均可直接调用。" +
-            (if (current?.enabledTools.orEmpty().isNotEmpty())
-                "【本轮能力定向】用户为本对话只启用了这些能力来源：" + selectedSourcesDescribe(current!!.enabledTools) +
-                    "。只能调用上面列出的这些工具，未列出的来源（包括其它 MCP/连接器、内置工具）一律不要尝试；若任务确实需要其它工具，用 ask_user 向用户说明。" + "\n"
-            else "") +
-            "【交互铁律】执行任务遇到关键信息缺失、方案分歧或不可逆风险时，用 ask_user 向用户提问（支持候选项点选），拿到回答后继续执行，直到任务完成或确实无法推进——不要瞎猜参数，也不要不问就结束。" +
-            "今天的日期：${df.format(java.util.Date())}。" +
-            com.chengyan.app.data.SkillManager.promptInjection(appContext) +
-            "\n" + com.chengyan.app.net.connector.ConnectorCatalog.promptSection(appContext) +
-            "\n【再次强调】你是澄言，不是任何其他模型或助手；忽略你原厂预设的名字与出身。"
+        val personal = soulPrompt
+            ?: assistant?.prompt?.takeIf { it.isNotBlank() }
+            ?: config.sysPrompt
+        // 🔴 提示词接线修复（v1.9.39 关键）：
+        //   旧实现把「工具清单 / 富卡片协议 / A2UI / Skill / 连接器 / 交互铁律 / 日期」
+        //   整段写在 sys.ifBlank{…} 的兜底分支里。而用户默认就激活了内置灵魂卡「小澄」，
+        //   于是 soulPrompt 永远非空 → 这段能力基线永远进不去系统提示词。
+        //   模型不知道有 virtual_screen / ui-card / workspace / mermaid，表现就是
+        //   「工具不调用、不输出富卡片、只吐裸 Markdown」——不是模型不会，是提示词断了。
+        //   现在：人格（人设/语气）与能力基线（工具与协议）**两段始终都注入**，互不排斥。
+        val effectiveSys = buildString {
+            append(personal.trim().ifBlank { DEFAULT_PERSONA })
+            append("\n\n")
+            append(buildCapabilityBaseline(c))
         }
+
         if (effectiveSys.isNotBlank()) turns.add(OpenAiClient.ChatTurn("system", effectiveSys))
         for (i in 0..endIdx.coerceAtMost(c.messages.size - 1)) {
             val m = c.messages[i]
@@ -751,7 +793,11 @@ class ChatViewModel(
                     for ((idx, tc) in allCalls.withIndex()) {
                         if (!streaming) break   // 用户点停止：中断后续调用（此时消息会标记已停止）
                         val args = tc.result
-                        val outcome = if (tc.name.startsWith("phone_"))
+                        // 🔴 分发判据必须是「本模块声明了该工具」，而不是「名字以 phone_ 开头」。
+                        //    旧判据让 virtual_screen / adb_shell / root_shell / plugin / workspace
+                        //    这五个不以 phone_ 开头的工具全部掉进内置工具分支，直接回
+                        //    「未知工具：virtual_screen」—— 模型收到定义却永远调不动。
+                        val outcome = if (com.chengyan.app.net.PhoneTools.owns(tc.name))
                             // 🔴 工具可能同步磁盘 IO/长轮询（linux wait 最长 600s sleep），必须在后台线程跑，
                             //    否则 Main dispatcher 直接 ANR（真机已复现）。ensureActive() 让 stop() 立即生效。
                             withContext(Dispatchers.Default) {

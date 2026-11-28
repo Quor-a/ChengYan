@@ -913,15 +913,20 @@ private fun ComposerBar(vm: ChatViewModel) {
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = {
-                            pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
-                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        }) { Icon(Icons.Rounded.AddPhotoAlternate, "添加图片", tint = Ink3) }
-                        IconButton(onClick = { pickVideo.launch("video/*") }) {
-                            Text("▶", fontSize = 20.sp, color = Ink3)
+                        // 🔴 底部这一行元素多（图片/视频/文件/工作区/工具/发送），IconButton 默认 48dp
+                        //    触达尺寸会把工作区胶囊和发送键挤出屏幕 → 统一收到 38dp（仍 ≥ 舒适点击下限）。
+                        IconButton(
+                            onClick = {
+                                pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
+                                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            modifier = Modifier.size(38.dp),
+                        ) { Icon(Icons.Rounded.AddPhotoAlternate, "添加图片", tint = Ink3, modifier = Modifier.size(21.dp)) }
+                        IconButton(onClick = { pickVideo.launch("video/*") }, modifier = Modifier.size(38.dp)) {
+                            Text("▶", fontSize = 18.sp, color = Ink3)
                         }
-                        IconButton(onClick = { pickFile.launch("*/*") }) {
-                            Icon(Icons.Rounded.AttachFile, "添加文档/文件", tint = Ink3)
+                        IconButton(onClick = { pickFile.launch("*/*") }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Rounded.AttachFile, "添加文档/文件", tint = Ink3, modifier = Modifier.size(21.dp))
                         }
                         // 工作区：直接放在输入框（默认应用内，可选手机任意文件夹）
                         Surface(
@@ -939,20 +944,22 @@ private fun ComposerBar(vm: ChatViewModel) {
                                     remember(wsTick) { com.chengyan.app.data.WorkspaceManager.displayName(context) },
                                     fontSize = 11.sp, color = Ink2, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 88.dp),
+                                    modifier = Modifier.widthIn(max = 68.dp),
                                 )
                             }
                         }
                         // 工具选择器：勾选本对话暴露给 AI 的工具（内置/手机/MCP/连接器）
                         val toolsOn = vm.current?.enabledTools.orEmpty().isNotEmpty()
-                        IconButton(onClick = { showToolPicker = true }) {
+                        IconButton(onClick = { showToolPicker = true }, modifier = Modifier.size(38.dp)) {
                             Icon(
                                 Icons.Rounded.Handyman, "选择工具", tint = if (toolsOn) Accent else Ink3,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                        Text("Enter 发送", style = MaterialTheme.typography.labelSmall, color = Ink4)
                         Spacer(Modifier.weight(1f))
+                        // 🔴 这里原来的 `Text("Enter 发送")` 在窄屏上被挤成竖排（"Enter 发送" 四个字竖着排，
+                        //    右侧留一大块空白），是输入框 UI 最刺眼的一处。手机上发送本来就有软键盘的
+                        //    Send 键 + 右侧发送按钮，这行提示纯属占位，直接去掉。
                         if (vm.streaming) {
                             Text("生成中…", style = MaterialTheme.typography.labelSmall, color = Ink3)
                             Spacer(Modifier.width(8.dp))
