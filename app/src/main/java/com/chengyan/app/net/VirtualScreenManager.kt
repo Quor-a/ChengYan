@@ -133,7 +133,13 @@ object VirtualScreenManager {
                         ready = true, displayId = id, engine = Engine.APP,
                         frameSource = "应用内建屏（无需特权，直接读帧）",
                     )
-                    if (id > 0) startAwakeMain(id)
+                    if (id > 0) {
+                        startAwakeMain(id)
+                        // 🔴 建了屏但屏里是空的 —— 用户看到一块黑，结论就是「根本没有屏」。
+                        //    把自己的探针页用 ActivityOptions.setLaunchDisplayId 拉进去（零特权，
+                        //    公开 API 26+），屏立刻有画面、截图有内容、悬浮窗有内容。
+                        runCatching { launchProbe(ctx, id) }
+                    }
                     refreshTopActivity()
                     return@withContext Info(id, AppVDisplay.width, AppVDisplay.height, AppVDisplay.dpi)
                 }
@@ -405,6 +411,31 @@ object VirtualScreenManager {
         val f = frameFile(ChengYanApp.instance)
         if (!f.isFile) return 0L
         return f.length() * 31 + f.lastModified()
+    }
+
+    /**
+     * 往虚拟屏里启动本 App 的探针页（**不需要任何特权通道**）。
+     *
+     * 为什么这条路可行而「拉微信进屏」不行：私有虚拟屏只允许 owner 自己的窗口，
+     * 第三方 App 要 `am start --display N`（uid=2000/0）。但**拉起自己的 Activity**
+     * 用 `ActivityOptions.setLaunchDisplayId`（API 26 公开 API）就够，App 自己就能做。
+     *
+     * 用途：建屏后立刻让屏里**有画面**。否则一块纯黑的 VirtualDisplay 在用户眼里
+     * 就等于「根本没有屏」。
+     */
+    fun launchProbe(ctx: Context, target: Int = -1): String {
+        val id = if (target > 0) target else displayId
+        if (id <= 0) return "启动探针失败：还没有虚拟屏（先 create）"
+        return runCatching {
+            val intent = android.content.Intent(ctx, com.chengyan.app.VScreenProbeActivity::class.java)
+                .addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                )
+            val opts = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle()
+            ctx.startActivity(intent, opts)
+            "已在虚拟屏 displayId=$id 上启动探针页（屏里现在有画面了）"
+        }.getOrElse { "启动探针失败：${it.message ?: it.javaClass.simpleName}" }
     }
 
     suspend fun launchApp(ctx: Context, pkg: String, activity: String? = null): String {

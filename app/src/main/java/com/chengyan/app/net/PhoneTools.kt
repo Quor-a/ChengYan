@@ -256,7 +256,7 @@ object PhoneTools {
         domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string") })
         })
-        domain("virtual_screen", "后台虚拟屏：在用户看不见的独立屏上操作应用，不干扰主屏。create 创建（可带 w/h/dpi，省略则按真机比例）/ status 查询 / channels 查可用特权通道 / top 查顶层 Activity / launch 启动应用（pkg 必需）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏（画面直接返回给你看）/ destroy 销毁。**create 与 screenshot 不需要任何特权**（App 自建屏，Android 14+）；只有 launch / tap / swipe / type / key 需要 Shizuku、无线调试 ADB、USB 调试、Root 四者之一，不需要无障碍，也不需要同时开启。", listOf("create", "status", "channels", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
+        domain("virtual_screen", "后台虚拟屏：在用户看不见的独立屏上操作应用，不干扰主屏。create 创建（可带 w/h/dpi，省略则按真机比例）/ status 查询 / channels 查可用特权通道 / top 查顶层 Activity / probe 把本 App 探针页拉进这块屏（让屏里有画面，零特权）/ launch 启动第三方应用（pkg 必需，需通道）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏（画面直接返回给你看）/ destroy 销毁。**create 与 screenshot 不需要任何特权**（App 自建屏，Android 14+）；只有 launch / tap / swipe / type / key 需要 Shizuku、无线调试 ADB、USB 调试、Root 四者之一，不需要无障碍，也不需要同时开启。", listOf("create", "status", "channels", "top", "probe", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.tencent.mm") })
             put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名") })
             put("x", buildJsonObject { put("type", "number") })
@@ -1100,6 +1100,7 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                     vsm.topActivityNow(context)?.let { "后台屏顶层 Activity：$it" }
                         ?: "后台屏当前没有顶层 Activity（可能还没 launch 应用）"
                 }
+                "probe" -> vsm.launchProbe(context)
                 "launch" -> {
                     val pkg = arg("pkg") ?: return@runBlocking "launch 需要 pkg"
                     vsm.launchApp(context, pkg, arg("activity"))

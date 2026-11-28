@@ -66,37 +66,60 @@ object AdbManager {
 
     /**
      * 无线调试配对（开发者选项 → 无线调试 → 使用配对码配对设备）。
-     * 阻塞，后台线程调用。配对成功后**自动扫描 connect 端口并连接**，用户不用再手抄第二个端口。
+     *
+     * 🔴 先连 `127.0.0.1`，再退用户填的局域网 IP：
+     *   配对端口和连接端口一样，都是**本机 adbd** 在监听。官方 `adb pair 192.168.x.x:port`
+     *   是从电脑连才需要局域网 IP；手机自连走回环最短、且关 Wi-Fi 也成立。
+     *   这样用户真正需要手输的**只有 6 位配对码**，地址端口交给 mDNS。
+     *
+     * 阻塞，后台线程调用。配对成功后自动扫描 connect 端口并连接、自动固化权限。
      */
     suspend fun pair(ctx: Context, host: String, pairPort: Int, code: String): String = withContext(Dispatchers.IO) {
-        val r = AdbPairClient.pair(host, pairPort, code)
-        val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-        if (!r.ok) {
-            p.putString("err", r.message).apply()
-            return@withContext "配对失败：${r.message}"
+        if (pairPort <= 0) return@withContext "配对失败：端口无效（点「自动扫描端口」，配对页要开着）"
+        if (code.trim().length != 6) return@withContext "配对失败：配对码是 6 位数字"
+        val candidates = buildList {
+            add("127.0.0.1")
+            host.trim().takeIf { it.isNotBlank() && it != "127.0.0.1" }?.let { add(it) }
         }
-        p.putBoolean("paired", true).putString("host", host).putInt("port", 0).putString("err", null).apply()
-        // 配对成功后立刻自动找 connect 端口（mDNS），并尝试回环/局域网两条路
-        val auto = autoConnect(ctx, host)
-        "配对成功（公钥已入白名单，指纹 ${AdbKeys.fingerprint(ctx)}）\n$auto"
+        var lastErr = ""
+        for (h in candidates) {
+            val r = runCatching { AdbPairClient.pair(h, pairPort, code.trim()) }
+                .getOrElse { AdbPairClient.Result(false, it.message ?: it.javaClass.simpleName) }
+            if (!r.ok) { lastErr = "$h:$pairPort → ${r.message}"; continue }
+            ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+                .putBoolean("paired", true).putString("host", "127.0.0.1").putInt("port", 0)
+                .putString("err", null).apply()
+            val auto = autoConnect(ctx, null)
+            return@withContext "配对成功（公钥已入白名单，指纹 ${AdbKeys.fingerprint(ctx)}）\n$auto"
+        }
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString("err", lastErr).apply()
+        "配对失败：$lastErr\n" +
+            "常见原因：配对码已过期（重开配对弹窗换一个）、配对弹窗已关掉、端口抄错。"
     }
 
-    /** 扫描 mDNS 拿 connect 端口 → 依次尝试本机回环与局域网地址。 */
+    /**
+     * 扫描 mDNS / 读系统属性拿 connect 端口 → 一律连本机回环（对齐 Shizuku）。
+     *
+     * 🔴 为什么不再把 `preferHost`（用户在界面填的局域网 IP）当主选：
+     *   无线调试的 adbd 就在**本机**，走 `127.0.0.1` 是最短路径，而且**关掉 Wi-Fi 也仍然连得通**
+     *   （回环不经无线数据面）。用户填 IP 只在「控制另一台被连接的设备」时才需要，
+     *   那条路由 [AdbRemote] 单独负责，不能混在这条自连链路里。
+     */
     suspend fun autoConnect(ctx: Context, preferHost: String? = null): String = withContext(Dispatchers.IO) {
-        val hosts = runCatching { AdbDiscovery.discover(ctx, AdbDiscovery.CONNECT, 4000) }
-            .getOrDefault(emptyList())
-        val ports = hosts.map { it.port }.distinct()
+        val ports = runCatching { AdbDiscovery.connectCandidates(ctx) }.getOrDefault(emptyList())
         if (ports.isEmpty()) {
             saveErr(ctx, "没扫到无线调试连接端口")
-            return@withContext "但没扫到「连接」端口：确认「无线调试」页仍开着（mDNS 广播需要 Wi-Fi 打开），" +
-                "或手动填端口点「连接」。"
+            return@withContext "但没扫到「连接」端口。确认三件事：\n" +
+                "① 开发者选项里的「无线调试」总开关是**开着**的（不是只点开了配对弹窗）；\n" +
+                "② 手机连着 Wi-Fi（mDNS 广播需要网络栈，回环连接本身不需要）；\n" +
+                "③ 或在下面手填端口点「连接」（端口在无线调试页里能看到）。"
         }
         val tried = mutableListOf<String>()
         for (port in ports) {
-            // 先回环（本机自连，最稳、不经 Wi-Fi 数据面），再用户给的/发现的主机地址
+            // 先回环（本机自连，最稳、关 Wi-Fi 也在），失败再退用户给的局域网地址
             val candidates = buildList {
                 add("127.0.0.1" to port)
-                (preferHost ?: hosts.firstOrNull { it.port == port }?.host)?.let { if (it != "127.0.0.1") add(it to port) }
+                preferHost?.takeIf { it.isNotBlank() && it != "127.0.0.1" }?.let { add(it to port) }
             }
             for ((h, pt) in candidates) {
                 val msg = connect(ctx, h, pt)
@@ -109,7 +132,7 @@ object AdbManager {
                 }
             }
         }
-        "自动连接失败：\n" + tried.joinToString("\n")
+        "自动连接失败（候选端口 ${ports.joinToString(",")}）：\n" + tried.joinToString("\n")
     }
 
     /** 连接 adb 端口（TLS + 客户端证书），成功后自动固化权限。 */

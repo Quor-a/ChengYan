@@ -110,7 +110,7 @@ fun AppSettingsSheet(
                         SettingsRow("MCP 服务", "接入 MCP 服务器，勾选暴露给 AI 的工具") { stack.add("mcp") }
                         SettingsRow("Skills", "能力导入 / 开源社区与镜像市场 / SKILL.md 完整文档渲染") { stack.add("skills") }
                         SettingsRow("ADB 调试", "无线配对码 + USB 直连，两种方式同一套 adb 能力") { stack.add("adb") }
-                        SettingsRow("后台虚拟屏", "AI 在看不见的独立屏上操作应用，Shizuku/ADB 双通道") { stack.add("vscreen") }
+                        SettingsRow("后台虚拟屏", "AI 在独立屏上操作应用，退到后台浮在桌面（悬浮窗）") { stack.add("vscreen") }
                         SettingsRow("插件", "安装澄言插件 APK，扩展 AI 能力") { stack.add("plugins") }
                         Spacer(Modifier.height(6.dp))
                         HorizontalDivider(color = Line2)
@@ -815,17 +815,18 @@ private fun WirelessAdbSection(context: android.content.Context) {
                     if (c != null) { connHost = c.host; connPort = c.port.toString() }
                     msg = if (p != null || c != null)
                         "已发现：" + (p?.let { "配对 ${it}" } ?: "无配对端口（配对页要开着）") +
-                            "；" + (c?.let { "连接 ${it}" } ?: "无连接端口")
+                            "；" + (c?.let { "连接 ${it}" } ?: "无连接端口") +
+                            "\n地址已自动填好（走本机回环），你只需输入 6 位配对码。"
                     else "没扫到端口：确认「无线调试」页打开着、且手机 Wi-Fi 已连接（mDNS 需要）"
                     busy = false
                 }
             }) { Text("自动扫描端口", color = AccentInk) }
         }
-        OutlinedField("配对地址（如 192.168.1.5）", pairHost) { pairHost = it }
+        OutlinedField("配对地址（留空 = 本机 127.0.0.1，推荐留空）", pairHost) { pairHost = it }
         OutlinedField("配对端口", pairPort) { pairPort = it }
         OutlinedField("6 位配对码", code) { code = it }
         TextButton(
-            enabled = !busy && pairHost.isNotBlank() && pairPort.isNotBlank() && code.length == 6,
+            enabled = !busy && pairPort.isNotBlank() && code.length == 6,
             onClick = {
                 busy = true
                 scope.launch {
@@ -931,8 +932,10 @@ private fun VScreenContent(context: android.content.Context, onNavigate: (String
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text(
-            "AI 在一个看不见的独立屏上打开并操作应用，不弹到你面前、不干扰你用手机。\n" +
-                "通道只需任选其一：Shizuku / 无线调试 ADB / USB 调试 / Root —— 不需要同时开启，也不需要无障碍服务。",
+            "AI 在一个独立的虚拟屏上打开并操作应用，不弹到你面前、不干扰你用手机。\n" +
+                "创建后按 Home 键回桌面 —— 这块屏会**浮在桌面上**（悬浮窗），你随时能看见 AI 在干什么。\n" +
+                "建屏与截图不需要任何特权；只有「把第三方应用拉进这块屏」才需要 Shizuku / 无线调试 / USB / Root 任选其一，" +
+                "不需要同时开启，也不需要无障碍服务。",
             fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
         )
         Spacer(Modifier.height(14.dp))
@@ -985,6 +988,81 @@ private fun VScreenContent(context: android.content.Context, onNavigate: (String
                 },
                 modifier = Modifier.weight(1f),
             ) { Text("销毁", color = Err) }
+        }
+
+        // ── 桌面悬浮窗（对齐 ZorvAI `VdisplayFloat`） ──────────────────────────
+        //
+        // 用户原话：「你这个是虚拟屏隐藏在他的设置界面里面，乱七八糟」。
+        // ZorvAI 的「后台虚拟屏」是**系统级悬浮窗**：App 退到后台时，虚拟屏画面浮在桌面上，
+        // 能拖动、右下角缩放、点按出 ✕ 收起成贴边把手。这一页里的 SurfaceView 只是
+        // 「在前台时的查看器」，两者是同一块屏的两个 viewer —— 别再把浮窗做成这一页的控件。
+        var floatOn by remember { mutableStateOf(com.chengyan.app.net.VScreenFloat.enabled(context)) }
+        var overlayOk by remember { mutableStateOf(com.chengyan.app.net.VScreenFloat.canDrawOverlays(context)) }
+        Spacer(Modifier.height(14.dp))
+        Surface(
+            Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = Paper2,
+            border = androidx.compose.foundation.BorderStroke(1.dp, if (floatOn && overlayOk) Accent.copy(alpha = 0.35f) else Line2),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("桌面悬浮窗", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                        Text(
+                            "退到后台时把这块屏浮在桌面上：可拖动、右下角缩放、点一下出 ✕ 收起成贴边把手。\n" +
+                                "收起不会销毁虚拟屏 —— AI 还在里面操作，点把手就恢复。",
+                            fontSize = 11.sp, color = Ink3, lineHeight = 15.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    androidx.compose.material3.Switch(
+                        checked = floatOn && overlayOk,
+                        enabled = overlayOk || !floatOn,
+                        onCheckedChange = { on ->
+                            if (on && !overlayOk) {
+                                com.chengyan.app.net.VScreenFloat.requestOverlayPermission(context)
+                            } else {
+                                com.chengyan.app.net.VScreenFloat.setEnabled(context, on)
+                                floatOn = on
+                                if (!on) msg = "已关闭悬浮窗"
+                            }
+                        },
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                if (!overlayOk) {
+                    Text(
+                        "缺少「显示在其他应用上层」权限，悬浮窗无法显示。",
+                        fontSize = 11.sp, color = Err, lineHeight = 15.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { com.chengyan.app.net.VScreenFloat.requestOverlayPermission(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("去授予悬浮窗权限", fontSize = 12.sp, color = AccentInk) }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        androidx.compose.material3.Button(
+                            enabled = info != null,
+                            onClick = {
+                                overlayOk = com.chengyan.app.net.VScreenFloat.canDrawOverlays(context)
+                                val ok = com.chengyan.app.net.VScreenFloat.show(context, force = true)
+                                msg = if (ok) "悬浮窗已显示（按 Home 键回桌面能看到；它是系统级窗口，会压在桌面上）"
+                                else "显示失败：没有虚拟屏或权限被拒 —— 先创建虚拟屏"
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("立即显示悬浮窗", fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                com.chengyan.app.net.VScreenFloat.hide(ignorePinned = true)
+                                msg = "已隐藏悬浮窗"
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("隐藏", fontSize = 12.sp, color = Ink3) }
+                    }
+                }
+            }
         }
 
         // ── 特权通道矩阵：四个通道各自独立判定，任意一个可用就能跑 ──

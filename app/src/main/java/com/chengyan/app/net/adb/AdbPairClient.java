@@ -52,7 +52,9 @@ public class AdbPairClient {
     public static class Result {
         public final boolean ok;
         public final String message;
-        Result(boolean ok, String message) { this.ok = ok; this.message = message; }
+        // public：AdbManager 在 com.chengyan.app.net 包（本类在 ...net.adb 子包），
+        // 包私有构造器跨包不可见 —— 旧代码用 runCatching 包着没暴露，这里直接开放。
+        public Result(boolean ok, String message) { this.ok = ok; this.message = message; }
     }
 
     /** 执行配对（阻塞，需后台线程调用）。自动尝试 IPv4/IPv6 回环地址，适配不同 ROM 的监听方式。 */
