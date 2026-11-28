@@ -1,7 +1,6 @@
 package com.chengyan.app.net
 
 import android.content.Context
-import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -12,6 +11,20 @@ import org.json.JSONObject
  *   initialize → notifications/initialized → tools/list →（调用期）tools/call
  * 响应可为 application/json 或 text/event-stream（data: 行），两者都解析。
  * 严格超时：连接 10s / 读取 30s，绝不挂 AI 工具链。
+ *
+ * ## v1.9.40 修复的三处「MCP 注册不成工具」
+ *
+ * 1. **Session 取错位置**：旧代码 `o.optString("mcp.sessionId")` 去**响应体**里找一个
+ *    带点的键——这个键根本不存在。Streamable HTTP 的会话 id 在**响应头
+ *    `Mcp-Session-Id`**。拿不到 session，Notion/Linear/Stripe 这类有状态服务在
+ *    `tools/list` 时直接 400/404，工具自然一个都注册不上。
+ * 2. **工具名前缀用了 display name**：`mcp_{sanitize(name)}_{tool}` 会撞名、会超长
+ *    （OpenAI 规范 function.name ≤ 64 且只允许 [A-Za-z0-9_-]）。超长/非法名会让端点
+ *    **整张 tools 表 400**，表现就是"连了 MCP 之后 AI 什么工具都没有"。现在改用稳定
+ *    的 **server id** 做前缀，并对全名做 64 字符截断 + hash 后缀去重。
+ * 3. **执行期靠正则反解析**：`^mcp_([A-Za-z0-9]+)_([A-Za-z0-9_]+)$` 一旦 id 含下划线
+ *    （`my_server`）就把 id 切错，报「连接器不存在」。现在改为**按当前注册表反查**
+ *    （名字 → serverId + 原始工具名），不存在解析歧义。
  */
 object McpManager {
 
@@ -57,6 +70,7 @@ object McpManager {
             })
         }
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
+        ToolCatalog.invalidate()
     }
 
     fun upsert(ctx: Context, c: Connector) {
@@ -69,6 +83,11 @@ object McpManager {
 
     // ---------- JSON-RPC over Streamable HTTP ----------
 
+    /** HTTP 结果：状态码 / 响应体 / 响应头（session 在头里）。 */
+    private data class HttpResult(val code: Int, val body: String, val headers: Map<String, String>) {
+        val sessionId: String get() = headers["mcp-session-id"] ?: headers["Mcp-Session-Id"] ?: ""
+    }
+
     /**
      * 单次 JSON-RPC POST。
      *
@@ -77,9 +96,8 @@ object McpManager {
      * 变成 `AndroidRuntime: FATAL EXCEPTION: main  java.net.ConnectException:
      * Failed to connect to /127.0.0.1:42421` —— 用户只是点开「MCP 服务」页就闪退。
      * 网络不可达是**正常工况**（服务没启动/端口变了/断网），必须转成错误字符串而不是异常。
-     * 因此这里整体 try/catch，失败返回 (code = -1, 人话原因)，由上层统一渲染成 lastError。
      */
-    private fun post(ctx: Context, c0: Connector, body: JSONObject, sessionId: String?): Pair<Int, String> {
+    private fun post(ctx: Context, c0: Connector, body: JSONObject, sessionId: String?): HttpResult {
         var conn: java.net.HttpURLConnection? = null
         return try {
             // OAuth 连接器：鉴权头里的 token 可能已过期，调用前按 alias 动态取有效 Bearer
@@ -99,16 +117,41 @@ object McpManager {
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json, text/event-stream")
                 setRequestProperty("MCP-Protocol-Version", PROTOCOL)
-                if (sessionId != null) setRequestProperty("Mcp-Session-Id", sessionId)
+                if (sessionId != null && sessionId.isNotBlank()) setRequestProperty("Mcp-Session-Id", sessionId)
                 if (c.headerName.isNotBlank() && c.headerValue.isNotBlank()) setRequestProperty(c.headerName, c.headerValue)
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
+            val headers = runCatching {
+                buildMap {
+                    conn.headerFields.forEach { (k, v) ->
+                        if (k != null && v.isNotEmpty()) put(k, v.first())
+                    }
+                }
+            }.getOrDefault(emptyMap())
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            code to text
+            // 🔴 读取策略（v1.9.40）：Streamable HTTP 的 SSE 响应可能是**长连接**——
+            //    服务器发完 `data: {…result…}` 后并不关流，readText() 会一直等到 readTimeout(30s)
+            //    才返回，每个工具调用白等 30 秒，用户以为"卡死"。所以逐行读，一旦拿到
+            //    带 result/error 的 data 行就收工；纯 JSON 或 202 空体则读到流结束。
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { br ->
+                val sb = StringBuilder()
+                while (true) {
+                    val line = br.readLine() ?: break
+                    sb.append(line).append('\n')
+                    if (sb.length > 2_000_000) break          // 防御：异常巨型响应
+                    if (line.startsWith("data:")) {
+                        val payload = line.removePrefix("data:").trim()
+                        if (payload.startsWith("{") &&
+                            (payload.contains("\"result\"") || payload.contains("\"error\""))
+                        ) break
+                    }
+                }
+                sb.toString()
+            } ?: ""
+            HttpResult(code, text, headers)
         } catch (t: Throwable) {
-            -1 to humanizeNetError(c0.url, t)
+            HttpResult(-1, humanizeNetError(c0.url, t), emptyMap())
         } finally {
             runCatching { conn?.disconnect() }
         }
@@ -141,65 +184,91 @@ object McpManager {
         null
     }.getOrNull()
 
-    private fun rpc(ctx: Context, c: Connector, method: String, params: JSONObject?, sessionId: String?, id: Int): Pair<JSONObject?, String> {
+    private data class RpcResult(val result: JSONObject?, val error: String, val sessionId: String = "")
+
+    private fun rpc(ctx: Context, c: Connector, method: String, params: JSONObject?, sessionId: String?, id: Int): RpcResult {
         val body = JSONObject().apply {
             put("jsonrpc", "2.0"); put("id", id); put("method", method)
             if (params != null) put("params", params)
         }
-        // post 已把网络异常转成 (code=-1, 原因)，这里不会抛；仍整体兜一层做最后防线
         return runCatching {
-            val (code, raw) = post(ctx, c, body, sessionId)
-            if (code !in 200..299) return@runCatching null to (if (code == -1) raw else "HTTP $code: ${raw.take(120)}")
-            val resp = parseResponse(raw) ?: return@runCatching null to "响应解析失败（既不是 JSON-RPC 也不是 SSE 事件流）"
-            if (resp.has("error")) return@runCatching null to "RPC error: ${resp.optJSONObject("error")?.optString("message")?.take(120)}"
-            resp.optJSONObject("result") to ""
-        }.getOrElse { null to "RPC 异常：${it.javaClass.simpleName}: ${it.message ?: ""}" }
+            val r = post(ctx, c, body, sessionId)
+            val sid = r.sessionId
+            if (r.code !in 200..299) {
+                val hint = when (r.code) {
+                    401, 403 -> "需要授权（HTTP ${r.code}）：请重新连接该服务"
+                    404 -> "端点不存在（HTTP 404）：MCP URL 可能已变更"
+                    406 -> "端点不接受当前 Accept（HTTP 406）"
+                    else -> "HTTP ${r.code}: ${r.body.take(120)}"
+                }
+                return@runCatching RpcResult(null, if (r.code == -1) r.body else hint, sid)
+            }
+            val resp = parseResponse(r.body)
+                ?: return@runCatching RpcResult(null, "响应解析失败（既不是 JSON-RPC 也不是 SSE 事件流）", sid)
+            if (resp.has("error")) {
+                return@runCatching RpcResult(null, "RPC error: ${resp.optJSONObject("error")?.optString("message")?.take(120)}", sid)
+            }
+            RpcResult(resp.optJSONObject("result"), "", sid)
+        }.getOrElse { RpcResult(null, "RPC 异常：${it.javaClass.simpleName}: ${it.message ?: ""}") }
     }
 
     /** 连接并刷新工具列表；返回错误信息（空串=成功）。**任何情况下都不抛异常。** */
-    fun refresh(ctx: Context, c0: Connector): String = runCatching {
-        var sid: String? = null
-        val (initCode, initRaw) = post(ctx, c0, JSONObject().apply {
-            put("jsonrpc", "2.0"); put("id", 1); put("method", "initialize")
-            put("params", JSONObject().apply {
-                put("protocolVersion", PROTOCOL)
-                put("capabilities", JSONObject())
-                put("clientInfo", JSONObject().put("name", "chengyan").put("version", "1.9"))
-            })
-        }, null)
-        if (initCode == -1) {
-            upsert(ctx, c0.copy(lastError = initRaw))
-            return initRaw
+    fun refresh(ctx: Context, c0: Connector): String {
+        val err = runCatching { doRefresh(ctx, c0) }.getOrElse {
+            "刷新失败：${it.javaClass.simpleName}: ${it.message ?: ""}".take(200)
         }
-        runCatching {
-            val o = parseResponse(initRaw)
-            sid = o?.optString("mcp.sessionId", "")?.takeIf { it.isNotBlank() }
-        }
-        // notifications/initialized（无响应体）
+        if (err.isNotEmpty()) runCatching { upsert(ctx, c0.copy(lastError = err)) }
+        ToolCatalog.invalidate()
+        return err
+    }
+
+    private fun doRefresh(ctx: Context, c0: Connector): String {
+        // (session, error)：error 非空即失败。用 Pair 显式区分，避免拿错误字符串当 session。
+        val (sid, initErr) = runCatching {
+            val r = post(ctx, c0, JSONObject().apply {
+                put("jsonrpc", "2.0"); put("id", 1); put("method", "initialize")
+                put("params", JSONObject().apply {
+                    put("protocolVersion", PROTOCOL)
+                    put("capabilities", JSONObject())
+                    put("clientInfo", JSONObject().put("name", "chengyan").put("version", "1.9"))
+                })
+            }, null)
+            when {
+                r.code == -1 -> null to r.body
+                r.code !in 200..299 -> null to when (r.code) {
+                    401, 403 -> "需要授权（HTTP ${r.code}）：该服务要求先登录授权"
+                    404 -> "端点不存在（HTTP 404）：MCP URL 可能已变更"
+                    else -> "初始化失败 HTTP ${r.code}: ${r.body.take(120)}"
+                }
+                else -> r.sessionId.takeIf { it.isNotBlank() } to ""
+            }
+        }.getOrElse { null to "初始化异常：${it.message ?: ""}" }
+        if (initErr.isNotEmpty()) return initErr
+
+        // notifications/initialized（无响应体，失败不致命）
         runCatching {
             post(ctx, c0, JSONObject().apply { put("jsonrpc", "2.0"); put("method", "notifications/initialized") }, sid)
         }
-        val (tools, err) = rpc(ctx, c0, "tools/list", JSONObject(), sid, 2)
-        if (tools == null) {
-            upsert(ctx, c0.copy(lastError = err))
-            return err
-        }
+        val r = rpc(ctx, c0, "tools/list", JSONObject(), sid, 2)
+        if (r.result == null) return r.error
         val arr = JSONArray()
-        val tarr = tools.optJSONArray("tools") ?: JSONArray()
+        val tarr = r.result.optJSONArray("tools") ?: JSONArray()
         for (i in 0 until tarr.length()) {
             val t = tarr.optJSONObject(i) ?: continue
+            val nm = t.optString("name")
+            if (nm.isBlank()) continue
             arr.put(JSONObject().apply {
-                put("name", t.optString("name"))
+                put("name", nm)
                 put("description", t.optString("description"))
                 put("schemaJson", t.optJSONObject("inputSchema")?.toString() ?: "{}")
             })
         }
+        if (arr.length() == 0) {
+            upsert(ctx, c0.copy(toolsJson = "[]", lastError = "连接成功但该服务未暴露任何工具"))
+            return "该服务未暴露任何工具（tools/list 为空）"
+        }
         upsert(ctx, c0.copy(toolsJson = arr.toString(), lastError = ""))
-        ""
-    }.getOrElse {
-        val msg = "刷新失败：${it.javaClass.simpleName}: ${it.message ?: ""}".take(200)
-        runCatching { upsert(ctx, c0.copy(lastError = msg)) }
-        msg
+        return ""
     }
 
     private fun parseTools(c: Connector): List<Triple<String, String, String>> = runCatching {
@@ -215,17 +284,24 @@ object McpManager {
     /** UI 也需要同一套清洗规则。 */
     fun sanitizePublic(s: String) = sanitize(s)
 
+    /**
+     * 暴露给模型的工具全名：`mcp_{serverId}_{tool}`。
+     *
+     * OpenAI function.name 限制：`^[A-Za-z0-9_-]{1,64}$`。超长会**整张 tools 表 400**，
+     * 所以超过 64 就截断并追加 6 位 hash 保唯一（hash 取自完整名，稳定可复现）。
+     */
+    fun toolName(serverId: String, toolName: String): String {
+        val full = "mcp_" + sanitize(serverId) + "_" + sanitize(toolName)
+        if (full.length <= 64) return full
+        val h = Integer.toHexString(full.hashCode())
+        return full.take(64 - h.length - 1) + "_" + h
+    }
+
     /** 指定服务器的工具全名列表（含逐工具开关过滤；未启用返回空）。 */
     fun toolNamesFor(ctx: Context, id: String): List<String> {
         val c = loadAll(ctx).find { it.id == id } ?: return emptyList()
         if (!c.enabled) return emptyList()
-        val arr = runCatching { JSONArray(c.toolsJson) }.getOrElse { return emptyList() }
-        val out = mutableListOf<String>()
-        for (i in 0 until arr.length()) {
-            val full = "mcp_" + sanitizePublic(c.name) + "_" + sanitizePublic(arr.getJSONObject(i).optString("name"))
-            if (full !in c.disabledTools) out.add(full)
-        }
-        return out
+        return parseTools(c).map { toolName(c.id, it.first) }.filter { it !in c.disabledTools }
     }
 
     /** 切换单个工具是否暴露给 AI。 */
@@ -236,12 +312,12 @@ object McpManager {
         upsert(ctx, c.copy(disabledTools = set.toList()))
     }
 
-    /** 并入 AI 工具表：工具名 mcp_{连接器名}_{工具名}，描述前缀标明连接器来源。 */
+    /** 并入 AI 工具表：工具名 mcp_{serverId}_{tool}，描述前缀标明连接器来源。 */
     fun definitionsJson(ctx: Context): List<kotlinx.serialization.json.JsonObject> {
         val defs = mutableListOf<kotlinx.serialization.json.JsonObject>()
         loadAll(ctx).filter { it.enabled && it.toolsJson != "[]" }.forEach { c ->
             parseTools(c).forEach { (name, desc, schemaJson) ->
-                val full = "mcp_" + sanitize(c.name) + "_" + sanitize(name)
+                val full = toolName(c.id, name)
                 if (full in c.disabledTools) return@forEach
                 defs += kotlinx.serialization.json.buildJsonObject {
                     put("type", kotlinx.serialization.json.JsonPrimitive("function"))
@@ -258,31 +334,36 @@ object McpManager {
         return defs
     }
 
+    /** 工具全名 → (服务器, 原始工具名)。不解正则，直接按当前注册表反查，杜绝歧义。 */
+    private fun resolveTool(ctx: Context, fullName: String): Triple<Connector, String, String>? {
+        loadAll(ctx).filter { it.enabled }.forEach { c ->
+            parseTools(c).forEach { (orig, desc, _) ->
+                if (toolName(c.id, orig) == fullName) return Triple(c, orig, desc)
+            }
+        }
+        return null
+    }
+
     /** 执行连接器工具调用；返回给模型的文本结果。 */
     fun execute(ctx: Context, toolName: String, argumentsJson: String): String {
-        val m = Regex("^mcp_([A-Za-z0-9]+)_([A-Za-z0-9_]+)$").find(toolName)
-            ?: return "错误：非法连接器工具名 $toolName"
-        val cname = m.groupValues[1]
-        val tname = m.groupValues[2]
-        val c = loadAll(ctx).firstOrNull { sanitize(it.name) == cname && it.enabled }
-            ?: return "错误：连接器不存在或未启用"
-        var sid: String? = null
-        runCatching {
-            val (_, initRaw) = post(ctx, c, JSONObject().apply {
+        val hit = resolveTool(ctx, toolName)
+            ?: return "错误：未找到 MCP 工具 $toolName（可能在设置里被停用或工具表已变更，请刷新）"
+        val (c, origName, _) = hit
+        val sid0 = runCatching {
+            val r = post(ctx, c, JSONObject().apply {
                 put("jsonrpc", "2.0"); put("id", 1); put("method", "initialize")
                 put("params", JSONObject().apply {
                     put("protocolVersion", PROTOCOL); put("capabilities", JSONObject())
                     put("clientInfo", JSONObject().put("name", "chengyan").put("version", "1.9"))
                 })
             }, null)
-            sid = JSONObject(initRaw.takeIf { it.trimStart().startsWith("{") } ?: "{}")
-                .optString("mcp.sessionId", "").takeIf { it.isNotBlank() }
-        }
+            r.sessionId.takeIf { it.isNotBlank() }
+        }.getOrNull()
         val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }.getOrElse { JSONObject() }
-        val (result, err) = rpc(ctx, c, "tools/call", JSONObject().apply {
-            put("name", tname); put("arguments", args)
-        }, sid, 3)
-        if (result == null) return "连接器调用失败：$err"
+        val r = rpc(ctx, c, "tools/call", JSONObject().apply {
+            put("name", origName); put("arguments", args)
+        }, sid0, 3)
+        val result = r.result ?: return "连接器调用失败：${r.error}"
         val content = result.optJSONArray("content")
         if (content != null && content.length() > 0) {
             val sb = StringBuilder()
@@ -290,6 +371,8 @@ object McpManager {
                 val item = content.getJSONObject(i)
                 when (item.optString("type")) {
                     "text" -> sb.append(item.optString("text"))
+                    "image" -> sb.append("[图片内容]")
+                    "resource" -> sb.append(item.optJSONObject("resource")?.optString("text").orEmpty())
                     else -> sb.append("[${item.optString("type")} 内容]")
                 }
                 if (i < content.length() - 1) sb.append("\n")

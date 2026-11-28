@@ -25,16 +25,23 @@ class OpenAiClient {
     /**
      * 工具名 → 是否属于用户勾选的**来源**。
      *
-     * enabledTools 里存的是来源 id（"builtin" / "phone" / "mcp_xxx" / "conn_github"），
-     * 不是工具名。按来源归类判断才能既过滤又不过度删除。
+     * @Deprecated（v1.9.40）这里是「功能选择器架构混乱」的第二半：调用方
+     * [com.chengyan.app.ui.ChatViewModel] 传进来的其实是**展开后的工具全名**，
+     * 而本函数按**来源 id** 比对，两边语义不一致 → 只选内置工具时
+     * `"web_search" != "builtin"` 成立，整张工具表被清空。
+     *
+     * 现在来源 id → 工具白名单的唯一翻译点是
+     * [ToolCatalog.allowedNames]，OpenAiClient 只做 `allowed.contains(name)`。
+     * 保留此函数仅为兼容旧调用点，勿在新代码里使用。
      */
+    @Deprecated("使用 ToolCatalog.allowedNames + name in allowed")
     private fun sourceAllows(name: String, allowed: Collection<String>): Boolean = allowed.any { a ->
         when {
             a == "phone" -> PhoneTools.owns(name)
             a == "builtin" -> !name.startsWith("mcp_") && !name.startsWith("conn_") && !PhoneTools.owns(name)
             a.startsWith("mcp_") -> name.startsWith("mcp_")
             a.startsWith("conn_") -> name.startsWith("conn_")
-            else -> false
+            else -> a == name
         }
     }
 
@@ -82,8 +89,16 @@ class OpenAiClient {
         config: ModelConfig,
         history: List<ChatTurn>,
         context: android.content.Context? = null,
-        enabledTools: Set<String>? = null, // 对话内定向选择（非空时 tools 只下发这些）
+        /**
+         * 工具白名单（**工具全名**，不是来源 id）。
+         *
+         * null / 空 = 全量下发；非空 = 只下发其中列出的工具。
+         * 来源 id（"builtin"/"phone"/"mcp_xxx"/"conn_xxx"）→ 工具全名的翻译由
+         * [com.chengyan.app.net.ToolCatalog.allowedNames] 唯一负责，本类不再做归类猜测。
+         */
+        enabledTools: Set<String>? = null,
     ): Flow<StreamEvent> = callbackFlow {
+        val selected = enabledTools?.takeIf { it.isNotEmpty() }
         // 🔴 丢字修复见下方 onEvent：trySend 改 trySendBlocking（默认 channel 容量 64，
         //    消费慢时 trySend 静默失败 → 长回复掉 token）
         val body = buildJsonObject {
@@ -98,31 +113,18 @@ class OpenAiClient {
             }
             // 内置工具定义（可在设置中关闭 —— 对齐 ZorvAI QuroModelConfig.enableTools）
             if (config.enableTools) put("tools", kotlinx.serialization.json.buildJsonArray {
-                val all = buildList {
-                    Tools.definitionsJson().forEach { add(it) }
-                    PhoneTools.definitionsJson().forEach { add(it) }
-                    McpManager.definitionsJson(context ?: return@buildJsonArray).forEach { add(it) }
-                    ConnectorManager.definitionsJson(context ?: return@buildJsonArray).forEach { add(it) }
-                }
-                // 定向选择：用户在对话框勾选了工具 → 只暴露这些（对标 LibreChat agent / LobeChat 工具选择器）
+                // 🔴 工具注册收口（v1.9.40）：唯一权威是 ToolCatalog。
+                //    它把 内置 / 手机 / 每个 MCP 服务器 / 每个已连接连接器 的真实工具
+                //    聚合成带来源标记的定义表；白名单（enabledTools，元素=工具全名）
+                //    由 ChatViewModel 经 ToolCatalog.allowedNames 翻译后传进来。
                 //
-                // 🔴 修复（v1.9.39）：enabledTools 里存的是**来源 id**（"builtin" / "phone" /
-                //    "mcp_xxx" / "conn_github"），旧代码却拿**工具名**去 `n in allowed` 直接比对。
-                //    于是用户只要在工具选择器里勾了任何一项，"phone_sms" ∉ ["phone"] 成立，
-                //    **整张工具表被清空** —— 模型一个工具都看不到，表现就是「工具没注册」。
-                //    现在按来源归类判断：phone → PhoneTools 认领的工具；builtin → 其余内置；
-                //    mcp_*/conn_* → 对应前缀。
-                val allowed = enabledTools
-                if (allowed.isNullOrEmpty()) {
-                    all.forEach { add(it) }
-                } else {
-                    all.forEach { d ->
-                        val n = (d as? kotlinx.serialization.json.JsonObject)
-                            ?.get("function")?.let { f -> (f as? kotlinx.serialization.json.JsonObject)?.get("name") }
-                            ?.let { n -> (n as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                        if (n != null && sourceAllows(n, allowed)) add(d)
-                    }
-                }
+                //    历史坑（勿重犯）：
+                //      · 旧代码这里拿 `n in allowed` 直接比对**来源 id** → 勾任何一项都清空全表；
+                //      · 随后改成 sourceAllows(n, allowed) 又和调用方"已展开成工具名"打架。
+                //    现在只做一件事：allowed == null → 全量；否则 `n in allowed`。
+                ToolCatalog.defs(context)
+                    .filter { selected == null || it.name in selected }
+                    .forEach { add(it.json) }
             })
             // 输出 token 上限（>0 时下发，本地/部分兼容端点可设为 0 关闭）
             if (config.maxTokens > 0) put("max_tokens", config.maxTokens)

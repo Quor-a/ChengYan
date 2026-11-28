@@ -154,6 +154,8 @@ object ConnectorManager {
             })
         }
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString("items", arr.toString()).apply()
+        // 工具表变了 → 注册中心缓存必须失效，否则选择器/下发用的是旧表（"连上了 AI 还是不知道"）
+        ToolCatalog.invalidate()
     }
 
     fun upsert(ctx: Context, c: Connector) = saveAll(ctx, loadAll(ctx) + (c.id to c))
@@ -168,12 +170,28 @@ object ConnectorManager {
     fun isReady(p: Provider, c: Connector?): Boolean =
         c != null && c.enabled && p.credentials.filter { it.required }.all { c.creds[it.key]?.isNotBlank() == true }
 
+    /**
+     * 工具全名：`conn_{providerId}_{tool}`。
+     *
+     * 统一在这里生成（definitionsJson / toolNamesFor / execute 三处共用），
+     * 不再让每个调用点各拼一次 —— 旧代码三处各写一遍模板，一旦某一处改成用 name
+     * 而不是 id，就出现「表里有、执行时找不到」。同时做 64 字符截断，
+     * 避免 OpenAI function.name 超限导致整张工具表 400。
+     */
+    fun toolName(providerId: String, toolName: String): String {
+        val full = "conn_" + providerId.replace(Regex("[^A-Za-z0-9_]"), "_") +
+            "_" + toolName.replace(Regex("[^A-Za-z0-9_]"), "_")
+        if (full.length <= 64) return full
+        val h = Integer.toHexString(full.hashCode())
+        return full.take(64 - h.length - 1) + "_" + h
+    }
+
     /** 指定连接器的工具全名列表（含逐工具开关过滤；未连接返回空）。 */
     fun toolNamesFor(ctx: Context, id: String): List<String> {
         val p = catalog(ctx).find { it.id == id } ?: return emptyList()
         val c = loadAll(ctx)[id] ?: return emptyList()
         if (!isReady(p, c)) return emptyList()
-        return p.tools.map { "conn_${p.id}_${it.name}" }.filter { it !in c.disabledTools }
+        return p.tools.map { toolName(p.id, it.name) }.filter { it !in c.disabledTools }
     }
 
     // ---------- OAuth 设备授权流程（RFC 8628，无 secret，授权登录即用） ----------
@@ -244,7 +262,7 @@ object ConnectorManager {
             if (!isReady(p, saved[p.id])) return@forEach
             val c = saved[p.id]!!
             p.tools.forEach { t ->
-                val full = "conn_${p.id}_${t.name}"
+                val full = toolName(p.id, t.name)
                 if (full in c.disabledTools) return@forEach
                 defs += toolDef(full, t.desc, t.params)
             }
@@ -277,14 +295,21 @@ object ConnectorManager {
     // ---------- 通用执行引擎 ----------
 
     fun execute(ctx: Context, toolName: String, argumentsJson: String): String {
-        val m = Regex("^conn_([a-z0-9]+)_([a-z0-9_]+)$").find(toolName)
-            ?: return "错误：非法连接器工具名"
-        val pid = m.groupValues[1]; val toolNameShort = m.groupValues[2]
-        val saved = loadAll(ctx)[pid]
-        val p = catalog(ctx).find { it.id == pid } ?: return "未知连接器：$pid"
-        if (!isReady(p, saved)) return "错误：连接器「${p.name}」未连接（缺必填凭据或未启用）"
-        val c = saved!!
-        val tool = p.tools.find { it.name == toolNameShort } ?: return "未知工具：$toolNameShort"
+        // 精确反查（不再用正则切 id/tool：id 含 - 或工具名含大写就会切错，
+        // 报「非法连接器工具名」——用户看到的就是"连接了但用不了"）。
+        val saved = loadAll(ctx)
+        val providers = catalog(ctx)
+        var hitP: Provider? = null
+        var hitT: ToolSpec? = null
+        for (p in providers) {
+            if (!isReady(p, saved[p.id])) continue
+            val t = p.tools.firstOrNull { toolName(p.id, it.name) == toolName } ?: continue
+            hitP = p; hitT = t
+            break
+        }
+        val p = hitP ?: return "错误：未找到连接器工具 $toolName（未连接/已停用/工具名已变化）"
+        val tool = hitT ?: return "错误：未找到连接器工具 $toolName"
+        val c = saved[p.id] ?: return "错误：连接器「${p.name}」未连接"
         val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }.getOrElse { JSONObject() }
         return runCatching { call(p, c, tool, args) }.getOrElse { "连接器调用失败：${it.message}" }
     }

@@ -531,9 +531,28 @@ class ChatViewModel(
             append("需要了解用户手机当前屏幕内容、截屏或替用户点返回/主页时用 phone_screen（read/capture/back/home/recents，同样只需上面任一通道）；")
             append("短信/通话记录等权限被系统拒绝时，让用户装好并启动 Shizuku，再用 phone_sys(shizuku_grant) 一键授权后重试；")
             append("已连接的 MCP 服务器工具以 mcp_ 前缀出现；已启用的连接器工具以 conn_ 前缀出现，均可直接调用。")
+            // 🔴 v1.9.40：把**真实存在的**外部工具名写进提示词。
+            //    旧提示词只说"以 mcp_ 前缀出现"——模型根本不知道到底有哪些工具，
+            //    于是要么不调、要么瞎报「我没有该工具」。现在直接给清单。
+            runCatching {
+                val ext = com.chengyan.app.net.ToolCatalog.defs(appContext)
+                    .filter { it.source.startsWith("mcp_") || it.source.startsWith("conn_") }
+                if (ext.isNotEmpty()) {
+                    append("\n【当前已注册的外部工具（真实可用，直接按名调用）】")
+                    append(ext.take(60).joinToString("；") { "${it.name}" })
+                    if (ext.size > 60) append(" … 共 ${ext.size} 个")
+                }
+            }
+            // 🔴 v1.9.40：这里原来调 selectedSourcesDescribe()，而那个函数和 expandSources()
+            //    各算一套来源→工具映射，跟 OpenAiClient 的过滤又是第三套 —— 三处口径不同，
+            //    最后谁都没对上。现在提示词与 tools 数组共用 ToolCatalog 同一份真相。
             if (c.enabledTools.isNotEmpty()) {
-                append("\n【本轮能力定向】用户为本对话只启用了这些能力来源：" + selectedSourcesDescribe(c.enabledTools) +
-                    "。只能调用上面列出的这些工具，未列出的来源一律不要尝试；若任务确实需要其它工具，用 ask_user 向用户说明。")
+                val real = com.chengyan.app.net.ToolCatalog.describeSelected(appContext, c.enabledTools)
+                append("\n【本轮能力定向】用户为本对话只启用了这些能力来源，它们已注册为本轮可调用工具：")
+                append(real.ifBlank { "（所选来源当前没有可用工具）" })
+                append("。\n- 上面列出的工具本轮**真实存在且可直接调用**，不要因为没试过就说自己「没有该工具」；")
+                append("\n- 未列出的来源一律不要尝试；若任务确实需要其它工具，用 ask_user 向用户说明并建议去设置里连接；")
+                append("\n- 若上面写着「无可用工具」，说明该来源连接未生效，请如实告诉用户去 设置 › 连接器/MCP 服务 检查，不要假装调用。")
             }
             append("\n【交互铁律】遇到关键信息缺失、方案分歧或不可逆风险时，用 ask_user 向用户提问（支持候选项点选），")
             append("拿到回答后继续执行，直到任务完成或确实无法推进——不要瞎猜参数，也不要不问就结束。")
@@ -737,8 +756,14 @@ class ChatViewModel(
                     val thinkingStart = System.currentTimeMillis()
                     val pendingCalls = LinkedHashMap<Int, OpenAiClient.ToolCallData>()
                     // 对话内定向选择：用户选了能力来源（MCP/连接器/内置/手机）→ 展开为工具名集合
-                    val allowedSet = current?.enabledTools.orEmpty().takeIf { it.isNotEmpty() }?.let { expandSources(it) }
-                    client.stream(config, turns, appContext, enabledTools = allowedSet?.ifEmpty { null }).collect { ev ->
+                    // 🔴 v1.9.40：来源 id → 工具白名单的**唯一**翻译点是 ToolCatalog.allowedNames。
+                    //    旧代码在这里用本地 expandSources() 展开成工具名，而 OpenAiClient 又按
+                    //    来源 id 二次归类 → 两层都错，勾任何一项都会把整张工具表打空。
+                    //    另外这里**不再 ifEmpty { null } 兜底**：选了个没连上的来源就该得到空集，
+                    //    由提示词如实告知"无可用工具"，而不是静默变成"全量下发"的另一种行为。
+                    val allowedSet = current?.enabledTools.orEmpty()
+                        .let { com.chengyan.app.net.ToolCatalog.allowedNames(appContext, it) }
+                    client.stream(config, turns, appContext, enabledTools = allowedSet).collect { ev ->
                         when (ev) {
                             is OpenAiClient.StreamEvent.Delta -> {
                                 contentBuf.append(ev.text)
@@ -880,91 +905,38 @@ class ChatViewModel(
         }
     }
 
-    /** 对话内能力来源选择：可选项（内置/手机/MCP 服务器/连接器），单位=来源而非单个工具。 */
-    fun availableSources(): List<Triple<String, String, Int>> { // (来源id, 名称, 工具数)
-        val out = mutableListOf<Triple<String, String, Int>>()
-        runCatching {
-            fun nameOf(d: kotlinx.serialization.json.JsonElement?): String? =
-                (d as? kotlinx.serialization.json.JsonObject)?.get("function")?.let { f -> (f as? kotlinx.serialization.json.JsonObject)?.get("name") }?.let { n -> (n as? kotlinx.serialization.json.JsonPrimitive)?.content }
-            out.add(Triple("builtin", "内置工具", com.chengyan.app.net.Tools.definitionsJson().mapNotNull { nameOf(it) }.size))
-            out.add(Triple("phone", "手机能力", com.chengyan.app.net.PhoneTools.definitionsJson().mapNotNull { nameOf(it) }.size))
-            com.chengyan.app.net.McpManager.loadAll(appContext)
-                .filter { it.enabled && com.chengyan.app.net.McpManager.toolNamesFor(appContext, it.id).isNotEmpty() }
-                .forEach { out.add(Triple("mcp_" + it.id, it.name, com.chengyan.app.net.McpManager.toolNamesFor(appContext, it.id).size)) }
-            com.chengyan.app.net.ConnectorManager.catalog(appContext)
-                .filter { com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, it.id).isNotEmpty() }
-                .forEach { out.add(Triple("conn_" + it.id, it.name, com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, it.id).size)) }
-        }
-        return out
+    /**
+     * 对话内能力来源（含未连接项，供选择器展示与引导）。
+     *
+     * 🔴 v1.9.40 架构收口：这个函数原来在 ViewModel 里自己遍历 McpManager / ConnectorManager
+     * 拼一份「来源 + 工具数」，`selectedSourcesDescribe` 再拼一份「来源 + 工具全名」，
+     * `expandSources` 又拼第三份工具名集合，`OpenAiClient` 再按来源 id 归第四遍类 ——
+     * 四份口径各自演化，最终没有任何一处与真正下发的 tools 数组一致。
+     * 现在全部收敛到 [com.chengyan.app.net.ToolCatalog] 一处。
+     */
+    fun allSources(): List<com.chengyan.app.net.ToolCatalog.SourceInfo> =
+        com.chengyan.app.net.ToolCatalog.sources(appContext)
+
+    /** 来源 id → 展示名（输入框胶囊、选择器文案共用）。 */
+    fun sourceLabel(id: String): String = when (id) {
+        "builtin" -> "内置工具"
+        "phone" -> "手机能力"
+        else -> com.chengyan.app.net.ToolCatalog.sources(appContext).find { it.id == id }?.name ?: id
     }
 
-    /** 能力来源全量清单（含未连接项，供选择器展示与引导）。 */
-    fun allSources(): List<Source> {
-        val out = mutableListOf<Source>()
-        runCatching {
-            fun nameOf(d: kotlinx.serialization.json.JsonElement?): String? =
-                (d as? kotlinx.serialization.json.JsonObject)?.get("function")?.let { f -> (f as? kotlinx.serialization.json.JsonObject)?.get("name") }?.let { n -> (n as? kotlinx.serialization.json.JsonPrimitive)?.content }
-            out.add(Source("builtin", "内置工具", com.chengyan.app.net.Tools.definitionsJson().mapNotNull { nameOf(it) }.size, true))
-            out.add(Source("phone", "手机能力", com.chengyan.app.net.PhoneTools.definitionsJson().mapNotNull { nameOf(it) }.size, true))
-            val mcpAll = com.chengyan.app.net.McpManager.loadAll(appContext)
-            mcpAll.forEach {
-                val n = com.chengyan.app.net.McpManager.toolNamesFor(appContext, it.id).size
-                out.add(Source("mcp_" + it.id, it.name, n, n > 0))
-            }
-            com.chengyan.app.net.ConnectorManager.catalog(appContext).forEach {
-                val n = com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, it.id).size
-                out.add(Source("conn_" + it.id, it.name, n, n > 0))
-            }
-        }
-        return out
-    }
+    /** 连接/断开/刷新工具表后让缓存失效（连接器页、MCP 设置页调用）。 */
+    fun invalidateToolCatalog() = com.chengyan.app.net.ToolCatalog.invalidate()
 
-    /** 选中来源 → 「名称（工具: a, b, c）」描述，注入提示词让 AI 明确知道本轮有哪些工具。 */
-    fun selectedSourcesDescribe(ids: List<String>): String {
-        val parts = mutableListOf<String>()
-        runCatching {
-            fun nameOf(d: kotlinx.serialization.json.JsonElement?): String? =
-                (d as? kotlinx.serialization.json.JsonObject)?.get("function")?.let { f -> (f as? kotlinx.serialization.json.JsonObject)?.get("name") }?.let { n -> (n as? kotlinx.serialization.json.JsonPrimitive)?.content }
-            ids.forEach { id ->
-                when {
-                    id == "builtin" -> parts.add("内置工具（工具: " + com.chengyan.app.net.Tools.definitionsJson().mapNotNull { nameOf(it) }.joinToString(", ") + "）")
-                    id == "phone" -> parts.add("手机能力（工具: " + com.chengyan.app.net.PhoneTools.definitionsJson().mapNotNull { nameOf(it) }.joinToString(", ") + "）")
-                    id.startsWith("mcp_") -> {
-                        val srv = com.chengyan.app.net.McpManager.loadAll(appContext).find { it.id == id.removePrefix("mcp_") }
-                        val tools = com.chengyan.app.net.McpManager.toolNamesFor(appContext, id.removePrefix("mcp_"))
-                        parts.add("MCP 服务器「" + (srv?.name ?: id) + "」（工具: " + tools.joinToString(", ") + "）")
-                    }
-                    id.startsWith("conn_") -> {
-                        val p = com.chengyan.app.net.ConnectorManager.catalog(appContext).find { it.id == id.removePrefix("conn_") }
-                        val tools = com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, id.removePrefix("conn_"))
-                        parts.add("连接器「" + (p?.name ?: id) + "」（工具: " + tools.joinToString(", ") + "）")
-                    }
-                }
-            }
-        }
-        return if (parts.isEmpty()) ids.joinToString("、") else parts.joinToString("；")
-    }
+    /**
+     * 选择器里的实时预览：这些来源最终会下发多少个工具、分别是哪些。
+     *
+     * 存在的意义是让"AI 到底知不知道"变成可见事实 —— 用户勾完能立刻看到
+     * 「将下发 7 个工具」，勾到没连接的来源会看到 0，而不是发出去才发现 AI 什么都不会。
+     */
+    fun previewToolNames(ids: List<String>): List<String> =
+        com.chengyan.app.net.ToolCatalog.allowedNames(appContext, ids)?.sorted()
+            ?: com.chengyan.app.net.ToolCatalog.defs(appContext).map { it.name }.sorted()
 
-    /** 来源条目：id / 名称 / 可用工具数 / 是否已连接。 */
-    data class Source(val id: String, val name: String, val count: Int, val ready: Boolean)
-
-    /** 来源 id 集合 → 展开为具体工具全名集合（供 tools 过滤）。 */
-    fun expandSources(ids: List<String>): Set<String> {
-        val out = mutableSetOf<String>()
-        runCatching {
-            fun nameOf(d: kotlinx.serialization.json.JsonElement?): String? =
-                (d as? kotlinx.serialization.json.JsonObject)?.get("function")?.let { f -> (f as? kotlinx.serialization.json.JsonObject)?.get("name") }?.let { n -> (n as? kotlinx.serialization.json.JsonPrimitive)?.content }
-            ids.forEach { id ->
-                when {
-                    id == "builtin" -> out += com.chengyan.app.net.Tools.definitionsJson().mapNotNull { nameOf(it) }
-                    id == "phone" -> out += com.chengyan.app.net.PhoneTools.definitionsJson().mapNotNull { nameOf(it) }
-                    id.startsWith("mcp_") -> out += com.chengyan.app.net.McpManager.toolNamesFor(appContext, id.removePrefix("mcp_"))
-                    id.startsWith("conn_") -> out += com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, id.removePrefix("conn_"))
-                }
-            }
-        }
-        return out
-    }
 
     /** 设置当前对话的能力来源集（空=全部可用）。 */
     fun setEnabledTools(ids: List<String>) {

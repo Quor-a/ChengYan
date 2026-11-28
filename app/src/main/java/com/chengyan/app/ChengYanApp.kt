@@ -28,5 +28,8 @@ class ChengYanApp : Application() {
         // 保活/自启动：渠道注册 + 前台常驻服务（息屏/后台任务持续执行）
         runCatching { com.chengyan.app.service.KeepAliveService.ensureChannels(this) }
         runCatching { com.chengyan.app.service.KeepAliveService.start(this) }
+        // 历史数据自愈：旧版本"连接"过的 MCP/连接器 toolsJson 恒为 "[]"（当时只写存储
+        // 不拉工具表），启动时后台补一次握手，否则用户升级后仍看到"连了但 0 个工具"。
+        runCatching { com.chengyan.app.net.McpAutoHeal.healAsync(this) }
     }
 }

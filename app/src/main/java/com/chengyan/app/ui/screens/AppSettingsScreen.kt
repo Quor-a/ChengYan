@@ -445,7 +445,10 @@ private fun KeyForm(context: android.content.Context, p: com.chengyan.app.net.Co
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         TextButton(onClick = {
             val clean = draft.filterValues { it.isNotBlank() }
-            com.chengyan.app.net.ConnectorManager.upsert(context, cur.copy(creds = clean, enabled = clean.isNotEmpty()))
+            // 🔴 v1.9.40：旧代码 `enabled = clean.isNotEmpty()` —— 免登录连接器（Jina 这类
+            //    没有必填凭据的）clean 恒为空 → enabled 恒为 false → 连接器永远不可用，
+            //    用户看到的就是「连了根本用不了」。是否真正就绪交给 isReady()（按 required 判）。
+            com.chengyan.app.net.ConnectorManager.upsert(context, cur.copy(creds = clean, enabled = true))
             onSaved()
         }) { Text("保存并启用", color = AccentInk) }
     }
@@ -461,11 +464,17 @@ private fun McpContent(context: android.content.Context) {
 
     fun refresh(c: com.chengyan.app.net.McpManager.Connector) {
         scope.launch {
+            toast = "正在连接「${c.name}」…"
             val err = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 com.chengyan.app.net.McpManager.refresh(context, c)
             }
             tick++
-            toast = if (err.isBlank()) "「${c.name}」已连接" else "连接失败：$err"
+            val n = com.chengyan.app.net.McpManager.toolNamesFor(context, c.id).size
+            toast = when {
+                err.isBlank() && n > 0 -> "「${c.name}」已连接，注册 $n 个工具（已并入 AI 工具表）"
+                err.isBlank() -> "「${c.name}」已连接，但该服务未暴露工具"
+                else -> "连接失败：$err"
+            }
         }
     }
 
@@ -533,7 +542,14 @@ private fun McpContent(context: android.content.Context) {
                             val arr = org.json.JSONArray(c.toolsJson)
                             (0 until arr.length()).map { i ->
                                 val o = arr.getJSONObject(i)
-                                Triple("mcp_" + com.chengyan.app.net.McpManager.sanitizePublic(c.name) + "_" + com.chengyan.app.net.McpManager.sanitizePublic(o.optString("name")), o.optString("name"), o.optString("description"))
+                                // 🔴 v1.9.40：全名必须与 McpManager 生成规则完全一致。
+                                //    旧代码在这里用 sanitize(c.name) 拼，而注册表用的是 server id，
+                                //    两边不一致 → 勾掉某工具永远勾不掉（disabledTools 存的名字对不上）。
+                                Triple(
+                                    com.chengyan.app.net.McpManager.toolName(c.id, o.optString("name")),
+                                    o.optString("name"),
+                                    o.optString("description"),
+                                )
                             }
                         }.getOrDefault(emptyList())
                         tools.forEach { (full, name, desc) ->

@@ -60,9 +60,40 @@ fun ConnectorStoreScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var connected by remember { mutableStateOf(ConnectorCatalog.connectedIds(ctx)) }
+    // 「已连接」以**注册表事实**为准，而不是只看 prefs 标记：
+    // 旧版本 create 时只写标记不建 MCP 服务器（或建了但 toolsJson 恒 "[]"），
+    // 于是 UI 说"已连接"、AI 一个工具都看不到 —— 用户的原话就是「连了根本用不了」。
+    fun liveConnected(): Set<String> {
+        val mcp = com.chengyan.app.net.McpManager.loadAll(ctx).associateBy { it.id }
+        return ConnectorCatalog.connectedIds(ctx).filter { id ->
+            val m = mcp[id]
+            m != null && m.enabled && m.toolsJson != "[]" && m.toolsJson.isNotBlank()
+        }.toSet()
+    }
+
+    var connected by remember { mutableStateOf(liveConnected()) }
     var query by remember { mutableStateOf("") }
     var busyId by remember { mutableStateOf<String?>(null) }
+
+    // 进页面时对账自愈：标记存在但注册表缺工具 → 后台补一次真握手（最多 3 个，避免长时间）。
+    LaunchedEffect(Unit) {
+        val mcp = com.chengyan.app.net.McpManager.loadAll(ctx).associateBy { it.id }
+        val stale = ConnectorCatalog.connectedIds(ctx)
+            .filter { id -> mcp[id]?.let { it.toolsJson == "[]" || it.toolsJson.isBlank() } ?: true }
+            .mapNotNull { id -> ConnectorCatalog.byId(id) }
+            .take(3)
+        if (stale.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            stale.forEach { c ->
+                runCatching {
+                    val reg = mcp[c.id]
+                    if (reg == null) ConnectorRegistry.register(ctx, c, "")
+                    else com.chengyan.app.net.McpManager.refresh(ctx, reg)
+                }
+            }
+        }
+        connected = liveConnected()
+    }
 
     var pendingKeyConnector by remember { mutableStateOf<OfficialConnector?>(null) }
     var oauthPending by remember { mutableStateOf<OfficialConnector?>(null) }
@@ -154,11 +185,18 @@ fun ConnectorStoreScreen(
                                         SignInType.API_KEY -> pendingKeyConnector = c
                                         SignInType.NONE -> {
                                             busyId = c.id
-                                            ConnectorRegistry.register(ctx, c, token = "")
-                                            ConnectorCatalog.setConnected(ctx, c.id, true)
-                                            connected = ConnectorCatalog.connectedIds(ctx)
+                                            // 🔴 v1.9.40：注册必须做真握手（initialize + tools/list），
+                                            //    所以切 IO 线程；旧代码只写存储不拉工具表 → 连接成功却 0 工具。
+                                            val r = withContext(Dispatchers.IO) {
+                                                ConnectorRegistry.register(ctx, c, token = "")
+                                            }
+                                            if (r.ok && r.toolCount > 0) ConnectorCatalog.setConnected(ctx, c.id, true)
+                                            connected = liveConnected()
                                             busyId = null
-                                            Toast.makeText(ctx, "${c.name} 已连接", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(
+                                                ctx, r.message(c.name),
+                                                if (r.ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+                                            ).show()
                                         }
                                     }
                                 }
@@ -166,7 +204,7 @@ fun ConnectorStoreScreen(
                             onDisconnect = {
                                 ConnectorRegistry.unregister(ctx, c.id)
                                 ConnectorCatalog.setConnected(ctx, c.id, false)
-                                connected = ConnectorCatalog.connectedIds(ctx)
+                                connected = liveConnected()
                                 Toast.makeText(ctx, "${c.name} 已断开", Toast.LENGTH_SHORT).show()
                             },
                         )
@@ -230,12 +268,17 @@ fun ConnectorStoreScreen(
                     onClick = {
                         scope.launch {
                             busyId = c.id
-                            ConnectorRegistry.register(ctx, c, token = key.trim())
-                            ConnectorCatalog.setConnected(ctx, c.id, true)
-                            connected = ConnectorCatalog.connectedIds(ctx)
+                            val r = withContext(Dispatchers.IO) {
+                                ConnectorRegistry.register(ctx, c, token = key.trim())
+                            }
+                            if (r.ok && r.toolCount > 0) ConnectorCatalog.setConnected(ctx, c.id, true)
+                            connected = liveConnected()
                             busyId = null
                             pendingKeyConnector = null
-                            Toast.makeText(ctx, "${c.name} 已连接", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                ctx, r.message(c.name),
+                                if (r.ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+                            ).show()
                         }
                     },
                 ) { Text("连接") }
@@ -275,13 +318,17 @@ fun ConnectorStoreScreen(
                         scope.launch(Dispatchers.IO) {
                             runCatching {
                                 val access = McpOAuth.completeOAuth(ctx, oauthCallback)
-                                ConnectorRegistry.register(ctx, c, token = access)
-                                ConnectorCatalog.setConnected(ctx, c.id, true)
-                            }.fold({
+                                val r = ConnectorRegistry.register(ctx, c, token = access)
+                                r
+                            }.fold({ r ->
                                 withContext(Dispatchers.Main) {
+                                    if (r.ok && r.toolCount > 0) ConnectorCatalog.setConnected(ctx, c.id, true)
                                     oauthBusy = false; oauthPending = null; oauthCallback = ""
-                                    connected = ConnectorCatalog.connectedIds(ctx)
-                                    Toast.makeText(ctx, "${c.name} 已授权连接", Toast.LENGTH_SHORT).show()
+                                    connected = liveConnected()
+                                    Toast.makeText(
+                                        ctx, r.message(c.name),
+                                        if (r.ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+                                    ).show()
                                 }
                             }, { e ->
                                 withContext(Dispatchers.Main) {

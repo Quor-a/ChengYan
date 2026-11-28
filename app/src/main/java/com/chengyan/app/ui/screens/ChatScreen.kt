@@ -861,24 +861,27 @@ private fun ComposerBar(vm: ChatViewModel) {
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             // 已选定向工具胶囊（对标 LobeChat：选中工具显示在输入框上方，随请求生效）
-            if (vm.current?.enabledTools.orEmpty().isNotEmpty()) {
+            val activeIds = vm.current?.enabledTools.orEmpty()
+            if (activeIds.isNotEmpty()) {
+                // 展示名统一走 vm.sourceLabel（内部 = ToolCatalog 的同一份来源表），
+                // 旧代码用 removePrefix("mcp_") 硬剥前缀 —— Exa 会显示成 "exa"，
+                // 而用户设置里写的是「Exa 搜索」，对不上就会以为选的不是它。
+                val labels = remember(activeIds) { activeIds.associateWith { vm.sourceLabel(it) } }
+                val n = remember(activeIds) { vm.previewToolNames(activeIds).size }
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    vm.current!!.enabledTools.forEach { t ->
-                        val label = when (t) {
-                            "builtin" -> "内置工具"; "phone" -> "手机能力"
-                            else -> t.removePrefix("mcp_").removePrefix("conn_")
-                        }
+                    activeIds.forEach { t ->
                         Surface(shape = RoundedCornerShape(14.dp), color = AccentSoft,
                             border = androidx.compose.foundation.BorderStroke(1.dp, Accent.copy(alpha = 0.3f))) {
-                            Text("⚙ " + label, fontSize = 11.sp, color = AccentInk,
+                            Text("⚙ " + (labels[t] ?: t), fontSize = 11.sp, color = AccentInk,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                         }
                     }
-                    Text("仅用这些来源", fontSize = 10.sp, color = Ink4)
+                    Text(if (n > 0) "本轮 $n 个工具" else "本轮 0 个工具", fontSize = 10.sp,
+                        color = if (n > 0) Ink4 else Color(0xFFD9534F))
                     Text("清除", fontSize = 11.sp, color = AccentInk,
                         modifier = Modifier.clickable { vm.setEnabledTools(emptyList()) })
                 }
@@ -980,74 +983,158 @@ private fun ComposerBar(vm: ChatViewModel) {
     }
 }
 
-/** 能力来源选择：单位=MCP 服务器/连接器/内置组。始终显示全部来源；未连接的灰显并引导去设置连接。 */
+/**
+ * 能力来源选择器（v1.9.40 重写）。
+ *
+ * 旧实现的三个问题（全部由用户实测暴露）：
+ *  1. 只列 MCP/连接器，`filter { it.id != "builtin" && it.id != "phone" }` 把内置与手机能力
+ *     整段藏掉 —— 用户根本不知道能选；勾了连接器后这两类工具还会被过滤掉。
+ *  2. 每行只写「N 个工具」，而那个 N 来自另一套口径，经常和真正下发的表不一致。
+ *  3. 勾选后没有任何「AI 会拿到什么」的反馈，于是出现「选了 MCP，AI 完全不知道」。
+ *
+ * 现在：四个分组全列 + 搜索 + 未就绪原因 + **实时下发预览**（勾完立刻看到工具名）。
+ */
 @Composable
 private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
-    val sources = remember { vm.allSources().filter { it.id != "builtin" && it.id != "phone" } }
+    val all = remember { vm.allSources() }
+    var q by remember { mutableStateOf("") }
     val selected = remember { mutableStateListOf<String>().apply { addAll(vm.current?.enabledTools.orEmpty()) } }
+    val selList = selected.toList()
+    val preview = remember(selList) { vm.previewToolNames(selList) }
+
     androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 24.dp)) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
             Text("能力来源", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
             Text(
-                "点选本次对话让 AI 用哪些 MCP 服务器 / 连接器，选中即时生效：不选=全部可用；选中后 AI 只用所选来源的工具。",
-                fontSize = 12.sp, color = Ink3, lineHeight = 16.sp, modifier = Modifier.padding(top = 4.dp)
+                if (selList.isEmpty()) "当前：全部来源可用（下发 ${preview.size} 个工具）"
+                else "当前：仅所选来源（下发 ${preview.size} 个工具，ask_user 始终保留）",
+                fontSize = 12.sp,
+                color = if (preview.isEmpty()) Color(0xFFD9534F) else Ink3,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(top = 4.dp),
             )
-            Spacer(Modifier.height(12.dp))
-            var lastGroup by remember { mutableStateOf("") }
-            sources.forEach { (id, name, count, ready) ->
-                val group = if (id.startsWith("mcp_")) "MCP 服务器" else "连接器"
-                if (group != lastGroup) {
-                    lastGroup = group
-                    Text(group, fontSize = 12.sp, color = Ink4, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
-                }
-                val on = ready && id in selected
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (on) AccentSoft else Paper2,
-                    border = androidx.compose.foundation.BorderStroke(if (on) 1.5.dp else 1.dp, if (on) Accent else Line),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable {
-                        if (on) { selected.remove(id); vm.setEnabledTools(selected.toList()) }
-                        else if (ready) { selected.add(id); vm.setEnabledTools(selected.toList()) }
-                        else vm.showToast("先去 设置 › ${if (id.startsWith("mcp_")) "MCP 服务" else "连接器"} 连接「$name」")
-                    },
-                ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(34.dp).background(if (on) Accent.copy(alpha = 0.18f) else Ink.copy(alpha = 0.06f), RoundedCornerShape(9.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(name.firstOrNull()?.uppercase() ?: "?", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (on || ready) AccentInk else Ink4)
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(name, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                                color = if (ready) Ink else Ink4)
-                            Text(if (ready) "$count 个工具" else "未连接 · 点去设置连接", fontSize = 11.sp, color = Ink4)
-                        }
-                        Box(
-                            Modifier.size(20.dp).background(if (on) Accent else Paper3, androidx.compose.foundation.shape.CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (on) Text("✓", fontSize = 12.sp, color = Paper, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = q, onValueChange = { q = it },
+                placeholder = { Text("搜索来源 / 工具名…", fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Ink3, modifier = Modifier.size(18.dp)) },
+                singleLine = true, textStyle = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            val groups = listOf("内置能力", "MCP 服务器", "连接器")
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                groups.forEach { g ->
+                    val kw = q.lowercase()
+                    val list = all.filter {
+                        it.group == g && (kw.isBlank()
+                            || it.name.lowercase().contains(kw)
+                            || it.toolNames.any { t -> t.lowercase().contains(kw) })
+                    }
+                    if (list.isEmpty()) return@forEach
+                    item(key = "h_" + g) {
+                        Text(
+                            g + "（" + list.size + "）", fontSize = 11.sp, color = Ink4,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                        )
+                    }
+                    item(key = "a_" + g) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            val readyIds = list.filter { it.ready }.map { it.id }
+                            Text("全选", fontSize = 11.sp, color = AccentInk, modifier = Modifier.clickable {
+                                readyIds.forEach { id -> if (id !in selected) selected.add(id) }
+                                vm.setEnabledTools(selected.toList())
+                            })
+                            Text("全不选", fontSize = 11.sp, color = Ink3, modifier = Modifier.clickable {
+                                readyIds.forEach { id -> selected.remove(id) }
+                                vm.setEnabledTools(selected.toList())
+                            })
                         }
                     }
+                    items(list.size, key = { i -> list[i].id }) { i -> SourceRow(vm, list[i], selected) }
                 }
+                item { Spacer(Modifier.height(12.dp)) }
             }
-            Spacer(Modifier.height(16.dp))
-            if (selected.isNotEmpty()) {
-                Text("已选 " + selected.size + " 个来源：" + selected.joinToString("、") { id -> sources.find { it.id == id }?.name ?: id },
-                    fontSize = 12.sp, color = AccentInk, lineHeight = 16.sp)
-                Spacer(Modifier.height(8.dp))
+
+            if (preview.isNotEmpty()) {
+                Text(
+                    "将下发：" + preview.take(14).joinToString(", ") +
+                        (if (preview.size > 14) " … 共 " + preview.size + " 个" else ""),
+                    fontSize = 10.sp, color = Ink4, lineHeight = 14.sp,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            } else {
+                Text(
+                    "所选来源没有可用工具 —— 勾了 MCP/连接器却显示 0，说明它没连上或没拉到工具表，去设置里点「刷新 / 重新连接」。",
+                    fontSize = 10.sp, color = Color(0xFFD9534F), lineHeight = 14.sp,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 14.dp)) {
                 OutlinedButton(
                     onClick = { selected.clear(); vm.setEnabledTools(emptyList()) },
-                    modifier = Modifier.weight(1f)
-                ) { Text("清除选择", color = Ink3) }
+                    modifier = Modifier.weight(1f),
+                ) { Text("全部可用", color = Ink3, fontSize = 12.sp) }
                 Button(
                     onClick = { vm.setEnabledTools(selected.toList()); onDismiss() },
-                    modifier = Modifier.weight(1f)
-                ) { Text(if (selected.isEmpty()) "完成（全部可用）" else "完成（${selected.size} 个来源）") }
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (selected.isEmpty()) "完成" else "完成（" + selected.size + "）", fontSize = 12.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceRow(
+    vm: ChatViewModel,
+    s: com.chengyan.app.net.ToolCatalog.SourceInfo,
+    selected: MutableList<String>,
+) {
+    val on = s.id in selected && s.ready
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (on) AccentSoft else Paper2,
+        border = androidx.compose.foundation.BorderStroke(if (on) 1.5.dp else 1.dp, if (on) Accent else Line),
+        modifier = Modifier.fillMaxWidth().clickable {
+            when {
+                on -> { selected.remove(s.id); vm.setEnabledTools(selected.toList()) }
+                s.ready -> { selected.add(s.id); vm.setEnabledTools(selected.toList()) }
+                else -> vm.showToast("「" + s.name + "」还不可用：" + s.detail)
+            }
+        },
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(32.dp).background(
+                    if (on) Accent.copy(alpha = 0.18f) else Ink.copy(alpha = 0.06f), RoundedCornerShape(9.dp)
+                ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    s.name.firstOrNull()?.uppercase() ?: "?",
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (on || s.ready) AccentInk else Ink4,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    s.name, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    color = if (s.ready) Ink else Ink4, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (s.ready) s.count.toString() + " 个工具 · " + s.detail.take(44) else s.detail.take(64),
+                    fontSize = 10.sp,
+                    color = if (s.ready) Ink4 else Color(0xFFD9534F).copy(alpha = 0.85f),
+                    maxLines = 2, lineHeight = 13.sp,
+                )
+            }
+            Box(
+                Modifier.size(20.dp).background(if (on) Accent else Paper3, androidx.compose.foundation.shape.CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (on) Text("✓", fontSize = 12.sp, color = Paper, fontWeight = FontWeight.Bold)
             }
         }
     }
