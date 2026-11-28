@@ -47,11 +47,22 @@ object ShowerScreen {
         dpi: Int = 0,
     ): Int {
         // ① 起服务进程（shower-server.jar / app_process）。已活着时直接复用缓存的 Binder。
-        if (!ShowerServerManager.ensureServerStarted(context)) {
+        //    第一次可能因为服务进程刚被杀而超时，重试一次（服务端会自己 15 秒无客户端退出）。
+        var started = ShowerServerManager.ensureServerStarted(context)
+        if (!started) {
+            Log.w(TAG, "首次启动失败：${ShowerServerManager.lastError}；重试一次")
+            runCatching { ShowerServerManager.stopServer() }
+            delay(500)
+            started = ShowerServerManager.ensureServerStarted(context)
+        }
+        if (!started) {
             throw IllegalStateException(
-                "Shower 服务启动失败：需要 shell 级通道（Shizuku / 无线调试 ADB / USB / Root 任一）。\n" +
-                    "通道状态：${com.chengyan.app.net.PrivilegedShell.describe()}\n" +
-                    "服务日志可看 /data/local/tmp/shower.log",
+                buildString {
+                    append(ShowerServerManager.lastError ?: "Shower 服务启动失败")
+                    append("\n通道：" + com.chengyan.app.net.PrivilegedShell.describe())
+                    val id = shellIdentity()
+                    if (id.isNotBlank()) append("\n执行身份：" + id.lineSequence().first().take(80))
+                },
             )
         }
 
@@ -159,6 +170,19 @@ object ShowerScreen {
         runCatching { VirtualDisplayOverlay.hideAll() }
     }
 
+
+    /** 服务日志尾部（诊断用；服务起不来时唯一能看出原因的地方）。 */
+    suspend fun logTail(lines: Int = 60): String = runCatching {
+        com.chengyan.app.net.PrivilegedShell.exec(
+            "tail -n $lines /data/local/tmp/shower.log 2>/dev/null",
+            20_000,
+        ).trim()
+    }.getOrElse { "读日志失败：${it.message}" }
+
+    /** 当前 shell 通道实际以什么身份执行（`id` 的真实输出）。 */
+    suspend fun shellIdentity(): String = runCatching {
+        com.chengyan.app.net.PrivilegedShell.exec("id", 15_000).trim()
+    }.getOrElse { "" }
 
     /** 可启动应用清单（零特权，PackageManager 查询 launcher 应用）。 */
     fun launchableApps(context: Context, limit: Int = 60): List<Pair<String, String>> {

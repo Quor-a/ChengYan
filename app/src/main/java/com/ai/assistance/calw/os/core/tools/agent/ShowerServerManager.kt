@@ -12,6 +12,9 @@ import com.ai.assistance.showerclient.ShowerServerManager as CoreShowerServerMan
  */
 object ShowerServerManager {
 
+    /** 最近一次启动失败的具体阶段与原因（透传核心实现；成功时为 null）。 */
+    val lastError: String? get() = CoreShowerServerManager.lastError
+
     /**
      * Ensure the Shower server is started in the background.
      * Returns true if the start command was issued successfully.

@@ -1050,6 +1050,8 @@ private fun VirtualScreenSection() {
     var videoSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var preview by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var showPicker by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(false) }
+    var logText by remember { mutableStateOf("") }
 
     fun refreshState() {
         displayId = com.chengyan.app.shower.ShowerScreen.displayId()
@@ -1060,15 +1062,7 @@ private fun VirtualScreenSection() {
 
     Column(Modifier.fillMaxWidth()) {
         Text("后台虚拟屏", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "AI 在一块**独立的虚拟屏**上打开并操作真实应用（微信、设置、浏览器…），" +
-                "不弹到你面前、不干扰你用手机。这块屏会以**悬浮窗**浮在桌面上，你随时能看见它在干什么。\n\n" +
-                "建屏与悬浮窗由 Shower 服务进程完成（ZorvAI 同款：app_process 起服务 + H.264 视频流），" +
-                "所以需要 Shizuku / 无线调试 ADB / USB / Root **任选一个**通道，不需要无障碍。",
-            fontSize = 12.sp, color = Ink2, lineHeight = 18.sp,
-        )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
         Surface(
             shape = RoundedCornerShape(14.dp), color = Paper2,
@@ -1077,24 +1071,21 @@ private fun VirtualScreenSection() {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(8.dp).background(if (displayId != null) Ok else Ink4, androidx.compose.foundation.shape.CircleShape),
+                        Modifier.size(8.dp).background(
+                            if (displayId != null) Ok else Ink4,
+                            androidx.compose.foundation.shape.CircleShape,
+                        ),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (displayId != null) "虚拟屏运行中" else "未创建",
+                        if (displayId != null) {
+                            "运行中" + (videoSize?.let { " · " + it.first + "×" + it.second } ?: "")
+                        } else {
+                            "未创建"
+                        },
                         fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink,
                     )
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    if (displayId != null) {
-                        "displayId=" + displayId +
-                            (videoSize?.let { "（" + it.first + "x" + it.second + "）" } ?: "")
-                    } else {
-                        "建完屏是**空的**，要 launch 把应用拉进去才有画面 —— 这是正常的。"
-                    },
-                    fontSize = 12.sp, color = Ink2, lineHeight = 17.sp,
-                )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Surface(
@@ -1105,17 +1096,22 @@ private fun VirtualScreenSection() {
                             scope.launch {
                                 msg = runCatching {
                                     val id = com.chengyan.app.shower.ShowerScreen.create(context)
-                                    "已创建 displayId=" + id + "，悬浮窗已浮在桌面（贴边把手，点一下展开）"
-                                }.getOrElse { "创建失败：" + (it.message ?: "") }
+                                    "已创建 displayId=" + id
+                                }.getOrElse {
+                                    val full = it.message ?: "未知错误"
+                                    logText = com.chengyan.app.shower.ShowerScreen.logTail()
+                                    showLog = true
+                                    "创建失败：" + full.lineSequence().first().take(120)
+                                }
                                 busy = false
                                 refreshState()
                             }
                         },
                     ) {
                         Text(
-                            if (busy) "处理中…" else if (displayId == null) "创建虚拟屏" else "重建",
+                            if (busy) "…" else if (displayId == null) "创建" else "重建",
                             fontSize = 13.sp, color = AccentInk,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
                         )
                     }
                     if (displayId != null) {
@@ -1124,7 +1120,7 @@ private fun VirtualScreenSection() {
                             border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
                             onClick = {
                                 com.chengyan.app.shower.ShowerScreen.destroy(context)
-                                msg = "已销毁虚拟屏，悬浮窗已摘掉"
+                                msg = "已销毁"
                                 preview = null
                                 refreshState()
                             },
@@ -1140,50 +1136,42 @@ private fun VirtualScreenSection() {
                             onClick = { showPicker = true },
                         ) {
                             Text(
-                                "拉应用进来", fontSize = 13.sp, color = Ink,
+                                "拉应用", fontSize = 13.sp, color = Ink,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                             )
                         }
                     }
                 }
                 if (displayId != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         TextButton(
                             onClick = {
                                 scope.launch {
-                                    msg = runCatching {
+                                    runCatching {
                                         val b = com.chengyan.app.shower.ShowerScreen.screenshot()
-                                        if (b == null) "取帧失败：屏里还没有画面（先拉应用进来）"
+                                        if (b == null) msg = "取帧失败：屏里没有画面"
                                         else {
-                                            preview = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)
-                                            "已取帧 " + (b.size / 1024) + " KB —— 这就是 AI 看到的画面"
+                                            preview = android.graphics.BitmapFactory
+                                                .decodeByteArray(b, 0, b.size)
+                                            msg = "已取帧 " + (b.size / 1024) + " KB"
                                         }
-                                    }.getOrElse { "取帧失败：" + it.message }
+                                    }.onFailure { msg = "取帧失败：" + it.message }
                                 }
                             },
-                        ) { Text("取一帧看看（AI 视角）", fontSize = 12.sp, color = AccentInk) }
+                        ) { Text("取一帧", fontSize = 12.sp, color = AccentInk) }
                         TextButton(
                             onClick = {
                                 runCatching {
                                     com.ai.assistance.calw.os.ui.common.displays.VirtualDisplayOverlay
                                         .getInstance(context, "default").show(displayId!!)
-                                    msg = "悬浮窗已显示（按 Home 键回桌面能看到）"
-                                }.getOrElse { msg = "显示失败：" + it.message }
+                                    msg = ""
+                                }.onFailure { msg = "显示失败：" + it.message }
                             },
-                        ) { Text("立即显示悬浮窗", fontSize = 12.sp, color = AccentInk) }
-                        TextButton(
-                            onClick = {
-                                runCatching {
-                                    com.ai.assistance.calw.os.ui.common.displays.VirtualDisplayOverlay.hide("default")
-                                    msg = "已收起悬浮窗（虚拟屏仍在跑）"
-                                }.getOrElse { msg = "收起失败：" + it.message }
-                            },
-                        ) { Text("收起悬浮窗", fontSize = 12.sp, color = AccentInk) }
+                        ) { Text("显示悬浮窗", fontSize = 12.sp, color = AccentInk) }
                     }
                 }
                 if (preview != null) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     val bmp = preview!!
                     Surface(
                         shape = RoundedCornerShape(12.dp), color = Ink.copy(alpha = 0.04f),
@@ -1193,29 +1181,30 @@ private fun VirtualScreenSection() {
                             bitmap = remember(bmp) { bmp.asImageBitmap() },
                             contentDescription = "后台虚拟屏画面",
                             contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
                         )
                     }
                 }
                 if (msg.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(msg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp)
                 }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "特权通道：" + runCatching { com.chengyan.app.net.PrivilegedShell.describe() }.getOrDefault("探测失败") +
-                "\n服务日志：/data/local/tmp/shower.log（起不来时先看这个）",
-            fontSize = 11.sp, color = Ink4, lineHeight = 15.sp,
-        )
-        Text(
-            "也可以直接对 AI 说：「用后台虚拟屏打开微信抢个红包」——它会自动 create → launch → 截图看清界面 → 点击操作。",
-            fontSize = 11.sp, color = Ink4, lineHeight = 15.sp, modifier = Modifier.padding(top = 6.dp),
-        )
-        Spacer(Modifier.height(24.dp))
+        Row {
+            TextButton(
+                onClick = {
+                    scope.launch {
+                        logText = com.chengyan.app.shower.ShowerScreen.logTail()
+                        showLog = true
+                    }
+                },
+            ) { Text("服务日志", fontSize = 12.sp, color = Ink4) }
+        }
+        Spacer(Modifier.height(20.dp))
     }
+
 
     if (showPicker) {
         val apps = remember { com.chengyan.app.shower.ShowerScreen.launchableApps(context) }
@@ -1232,7 +1221,7 @@ private fun VirtualScreenSection() {
                                     showPicker = false
                                     scope.launch {
                                         msg = if (com.chengyan.app.shower.ShowerScreen.launch(context, pkg))
-                                            "已把 " + label + " 拉进虚拟屏，点「取一帧看看」确认画面"
+                                            "已把 " + label + " 拉进虚拟屏，点「取一帧」确认"
                                         else "launch 失败：" + pkg
                                     }
                                 }
@@ -1246,6 +1235,35 @@ private fun VirtualScreenSection() {
             },
             confirmButton = {
                 TextButton(onClick = { showPicker = false }) { Text("关闭") }
+            },
+        )
+    }
+
+    if (showLog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showLog = false },
+            title = { Text("服务日志 /data/local/tmp/shower.log", fontSize = 14.sp) },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    item {
+                        Text(
+                            if (logText.isBlank()) "（日志为空）" else logText,
+                            fontSize = 11.sp, color = Ink2, lineHeight = 15.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                logText = com.chengyan.app.shower.ShowerScreen.logTail()
+                            }
+                        },
+                    ) { Text("刷新") }
+                    TextButton(onClick = { showLog = false }) { Text("关闭") }
+                }
             },
         )
     }
