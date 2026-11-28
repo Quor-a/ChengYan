@@ -15,3 +15,4 @@ test_*.log
 # 本地交叉编译实验目录（不参与 APK 构建；现役用户空间是预编译 Alpine 3.24 rootfs）
 toolchain/
 userspace-build/
+.wb-tmp/
