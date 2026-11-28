@@ -26,10 +26,12 @@ object WebSearch {
         val market = if (q.count { it.code < 128 } * 10 > q.length * 8) "en-US" else "zh-CN"
 
         val errors = StringBuilder()
-        for (source in listOf("bing", "ddg")) {
+        for (source in listOf("bing", "ddg", "baidu", "mojeek")) {
             try {
                 val results = when (source) {
                     "bing" -> bing(q, market, n)
+                    "baidu" -> baidu(q, n)
+                    "mojeek" -> mojeek(q, n)
                     else -> ddgLite(q, n)
                 }
                 if (results.size >= 2) return format(results, source)
@@ -140,6 +142,47 @@ object WebSearch {
             if (!seen.add(url)) continue
             val snippet = snips.getOrNull(i) ?: ""
             out.add(Triple(truncate(title, 110), url, truncate(snippet, 200)))
+            i++
+            if (out.size >= n) break
+        }
+        return out
+    }
+
+    /** 百度（国内直连最稳，沙箱实测 200）：标题+链接（百度跳转链，点击可正常打开）。 */
+    private fun baidu(q: String, n: Int): List<Triple<String, String, String>> {
+        val url = "https://www.baidu.com/s?wd=" + URLEncoder.encode(q, "UTF-8") + "&rn=$n"
+        val html = httpGet(url, headers = mapOf("Accept-Language" to "zh-CN,zh;q=0.9"))
+        val out = mutableListOf<Triple<String, String, String>>()
+        val seen = mutableSetOf<String>()
+        // 桌面版结果：<h3 class="..."><a href="http://www.baidu.com/link?url=..." ...>标题</a></h3> + 附近摘要
+        val re = Regex("<h3[^>]*>\\s*<a[^>]*href=\\\"(http[^\\\"]+)\\\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL)
+        for (m in re.findAll(html)) {
+            val url2 = m.groupValues[1]
+            val title = stripTags(m.groupValues[2])
+            if (!seen.add(url2) || title.isBlank()) continue
+            // 粗摘要：标题后第一个纯文本块
+            val after = html.substringAfter(m.value, "").take(1200)
+            val snippet = stripTags(after).take(200)
+            out.add(Triple(truncate(title, 110), url2, truncate(snippet, 200)))
+            if (out.size >= n) break
+        }
+        return out
+    }
+
+    /** Mojeek（独立索引，无 cookie 墙；设备网络可达）。 */
+    private fun mojeek(q: String, n: Int): List<Triple<String, String, String>> {
+        val url = "https://www.mojeek.com/search?q=" + URLEncoder.encode(q, "UTF-8")
+        val html = httpGet(url, headers = mapOf("Accept-Language" to "en-US,en;q=0.9"))
+        val out = mutableListOf<Triple<String, String, String>>()
+        val seen = mutableSetOf<String>()
+        val re = Regex("<a class=[\"']ob[\"'][^>]*href=[\"'](https?://[^\"']+)[\"'][^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL)
+        val snipRe = Regex("<p class=[\"']s[\"'][^>]*>(.*?)</p>", RegexOption.DOT_MATCHES_ALL)
+        val snips = snipRe.findAll(html).map { stripTags(it.groupValues[1]) }.toList()
+        var i = 0
+        for (m in re.findAll(html)) {
+            val u = m.groupValues[1]
+            if (!seen.add(u)) continue
+            out.add(Triple(truncate(stripTags(m.groupValues[2]), 110), u, truncate(snips.getOrNull(i) ?: "", 200)))
             i++
             if (out.size >= n) break
         }

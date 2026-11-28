@@ -42,9 +42,12 @@ fun AppSettingsSheet(
     onCompactConversation: () -> Unit,
     onClose: () -> Unit,
 ) {
-    // 返回栈：main → syscap / connectors / mcp（← 逐层返回）
+    // 返回栈：main → syscap / connectors / mcp（← 逐层返回；系统返回键同样逐层返回）
     val stack = remember { mutableStateListOf("main") }
     val layer = stack.lastOrNull() ?: "main"
+    androidx.activity.compose.BackHandler {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex) else onClose()
+    }
     val title = when (layer) {
         "syscap" -> "系统能力与权限"
         "connectors" -> "连接器"
@@ -52,7 +55,10 @@ fun AppSettingsSheet(
         "skills" -> "Skills"
         "workspace" -> "工作区"
         "adb" -> "无线调试 ADB"
+        "usb" -> "USB 调试"
         "vscreen" -> "后台虚拟屏"
+        "plugins" -> "插件"
+        "about" -> "关于与开源许可"
         else -> "设置"
     }
 
@@ -93,13 +99,22 @@ fun AppSettingsSheet(
                         SettingsRow("Skills", "技能规程：SKILL.md 注入提示词，让 AI 按你的流程干活") { stack.add("skills") }
                         SettingsRow("工作区", "AI 文件的根目录：选手机任意文件夹，默认应用内") { stack.add("workspace") }
                         SettingsRow("无线调试 ADB", "配对码配对 → adb shell 级控制（Android 11+）") { stack.add("adb") }
+                        SettingsRow("USB 调试", "数据线直连其他设备：完整 ADB，与无线一致") { stack.add("usb") }
                         SettingsRow("后台虚拟屏", "AI 在看不见的独立屏上操作应用，Shizuku/ADB 双通道") { stack.add("vscreen") }
+                        SettingsRow("插件", "安装澄言插件 APK，扩展 AI 能力") { stack.add("plugins") }
+                        Spacer(Modifier.height(6.dp))
+                        HorizontalDivider(color = Line2)
+                        Spacer(Modifier.height(6.dp))
+                        SettingsRow("关于与开源许可", "版本信息 · 开源组件与许可证") { stack.add("about") }
                         Spacer(Modifier.height(24.dp))
                     }
                     "skills" -> SkillsContent(context)
                     "workspace" -> WorkspaceContent(context)
                     "adb" -> AdbContent(context)
+                    "usb" -> UsbAdbContent(context)
                     "vscreen" -> VScreenContent(context)
+                    "plugins" -> PluginsContent(context)
+                    "about" -> AboutContent(context)
                     "syscap" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         SystemCapabilitySection(context)
                         Spacer(Modifier.height(24.dp))
@@ -823,6 +838,129 @@ private fun VScreenContent(context: android.content.Context) {
             fontSize = 11.sp, color = Ink4, lineHeight = 15.sp, modifier = Modifier.padding(top = 10.dp),
         )
         if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2, modifier = Modifier.padding(top = 8.dp))
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/* ==================== USB 调试（USB Host 直连其他设备，完整 ADB） ==================== */
+
+@androidx.compose.runtime.Composable
+private fun UsbAdbContent(context: android.content.Context) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var busy by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var msg by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    var devs by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(listOf<String>()) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { devs = com.chengyan.app.net.UsbAdbManager.devices(context) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Text(
+            "用数据线把本机连到另一台开了 USB 调试的设备（手机/平板/电视/模拟器）：同一套 ADB 协议，功能与无线调试完全一致——授权后 shell 级控制对方、操控其应用。插入设备后点「扫描」。",
+            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        TextButton(enabled = !busy, onClick = {
+            busy = true
+            devs = com.chengyan.app.net.UsbAdbManager.devices(context)
+            busy = false
+        }) { Text("扫描 USB 设备", color = AccentInk) }
+        if (devs.isEmpty()) Text("未发现 adb 设备（对方需打开开发者选项 › USB 调试）", fontSize = 12.sp, color = Ink4)
+        devs.forEach { d ->
+            val id = d.substringBefore(" ").toIntOrNull() ?: -1
+            SettingsRow("USB 设备 $d", "点击连接（对方将弹出 USB 调试授权框）") {
+                busy = true
+                scope.launch {
+                    msg = com.chengyan.app.net.UsbAdbManager.connect(context, id)
+                    busy = false
+                }
+            }
+        }
+        if (com.chengyan.app.net.UsbAdbManager.connected) {
+            Spacer(Modifier.height(8.dp))
+            Text("● USB ADB 已连接", fontSize = 13.sp, color = AccentInk, fontWeight = FontWeight.SemiBold)
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch { msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.chengyan.app.net.UsbAdbManager.shell("echo ok && getprop ro.build.version.release") }; busy = false }
+            }) { Text("测试 shell", color = AccentInk) }
+            TextButton(onClick = { com.chengyan.app.net.UsbAdbManager.close(); msg = "已断开" }) { Text("断开", color = AccentInk) }
+        }
+        if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2)
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(color = Line2)
+        Text(
+            "连接后可对 AI 说：「USB 连接的设备里打开计算器」「用 usb_shell 查那台设备的电量」——工具为 adb_shell（usb_connect / usb_shell）。",
+            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/* ==================== 插件（声明式 APK 插件） ==================== */
+
+@androidx.compose.runtime.Composable
+private fun PluginsContent(context: android.content.Context) {
+    var tick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val plugins = androidx.compose.runtime.remember(tick) { com.chengyan.app.data.PluginManager.list(context) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Text(
+            "插件 = 普通可安装 APK，在其 AndroidManifest 的 <application> 里声明 <meta-data android:name=\"com.chengyan.plugin\" android:value=\"插件名\"/> 即成为澄言插件。点下方「安装插件 APK」走系统安装器；装完自动出现在列表。AI 可用 plugin 工具列出并启动插件。",
+            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        TextButton(onClick = {
+            runCatching {
+                val intent = android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply {
+                    type = "application/vnd.android.package-archive"
+                    addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                }
+                context.startActivity(android.content.Intent.createChooser(intent, "选择插件 APK").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }) { Text("安装插件 APK（选择文件后由系统安装器确认）", color = AccentInk) }
+        Spacer(Modifier.height(8.dp))
+        if (plugins.isEmpty()) Text("暂无插件", fontSize = 13.sp, color = Ink4)
+        plugins.forEach { p ->
+            SettingsRow(p.name, "${p.pkg} · v${p.version}") {
+                runCatching { com.chengyan.app.data.PluginManager.launch(context, p.pkg) }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/* ==================== 关于与开源许可证（全面排查） ==================== */
+
+@androidx.compose.runtime.Composable
+private fun AboutContent(context: android.content.Context) {
+    val pm = context.packageManager
+    val ver = runCatching { pm.getPackageInfo(context.packageName, 0) }.getOrNull()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Text("澄言 ChengYan", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, color = Ink)
+        Text("版本 ${ver?.versionName ?: "?"}（${ver?.longVersionCode ?: 0}）", fontSize = 12.sp, color = Ink3)
+        Text("原生 Android AI 伴侣 · Kotlin/Compose 构建", fontSize = 12.sp, color = Ink3)
+        Spacer(Modifier.height(14.dp))
+        HorizontalDivider(color = Line2)
+        Spacer(Modifier.height(14.dp))
+        Text("开源组件与许可证", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Spacer(Modifier.height(6.dp))
+        val licenses = listOf(
+            "Kotlin / kotlinx-serialization-json 1.6.3" to "Apache License 2.0",
+            "Jetpack Compose（BOM 2024.05）· material3 · material-icons-extended" to "Apache License 2.0",
+            "AndroidX：core-ktx 1.13.1 · lifecycle 2.7.0 · activity-compose 1.9.0 · datastore-preferences 1.1.1 · documentfile 1.0.1" to "Apache License 2.0",
+            "OkHttp / okhttp-sse 4.12.0（Square）" to "Apache License 2.0",
+            "Conscrypt 2.5.2（Google）" to "Apache License 2.0",
+            "Shizuku API/Provider/AIDL 13.1.5（RikkaApps）" to "Apache License 2.0",
+            "Bouncy Castle bcprov/bcpkix 1.70" to "Bouncy Castle License（MIT 风格）",
+            "tananaev/adblib（ADB 协议参考）" to "Apache License 2.0",
+            "xswl369/android-wireless-debug（无线配对 SPAKE2 参考）" to "Apache License 2.0",
+            "JUnit 4.13.2" to "Eclipse Public License 1.0",
+        )
+        licenses.forEach { (name, lic) ->
+            Text(name, fontSize = 13.sp, color = Ink)
+            Text(lic, fontSize = 11.sp, color = Ink4)
+            Spacer(Modifier.height(6.dp))
+        }
+        Text(
+            "以上组件版权属其各自作者，依其许可证条款使用；完整许可证文本可在各项目仓库查阅。",
+            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
+        )
         Spacer(Modifier.height(24.dp))
     }
 }

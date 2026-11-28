@@ -208,8 +208,15 @@ object PhoneTools {
             put("path", buildJsonObject { put("type", "string"); put("description", "相对路径，如 reports/周报.md；read 默认 index.md 可省略") })
             put("content", buildJsonObject { put("type", "string"); put("description", "write 时必需") })
         })
-        domain("adb_shell", "无线调试：shell 通过无线调试 ADB 在设备上执行 shell 命令（需用户已在设置完成配对+连接）", listOf("shell"), buildJsonObject {
+        domain("adb_shell", "无线调试/USB：shell 在被连接设备（手机/平板/电视/模拟器，经无线 ADB 或 USB ADB）上执行 shell 命令；devices 列出已配对与已插 USB 设备；usb_connect 连接 USB 设备（需 id）；usb_shell 在 USB 连接上执行（需 cmd）。需先在设置完成配对连接", listOf("shell", "devices", "usb_connect", "usb_shell"), buildJsonObject {
             put("cmd", buildJsonObject { put("type", "string") })
+            put("id", buildJsonObject { put("type", "number"); put("description", "usb_connect 设备 id（devices 返回）") })
+        })
+        domain("root_shell", "Root：若设备已 root，经 su 以 root uid 执行 shell 命令（可改系统配置、操作 /data 等任意路径）", listOf("shell", "check"), buildJsonObject {
+            put("cmd", buildJsonObject { put("type", "string") })
+        })
+        domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
+            put("pkg", buildJsonObject { put("type", "string") })
         })
         domain("virtual_screen", "后台虚拟屏：在看不见的独立屏上操作应用，不干扰用户主屏。create 创建（可带 w/h/dpi）/ status 查询 / launch 启动应用（pkg 必需，activity 可选）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏 / destroy 销毁。需要 Shizuku 或无线调试 ADB 授权", listOf("create", "status", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.tencent.mm") })
@@ -250,7 +257,9 @@ object PhoneTools {
                 "phone_screen" -> screen(action)
                 "phone_sys" -> sys(context, action)
                 "workspace" -> workspace(action, args)
-                "adb_shell" -> adbShell(args)
+                "adb_shell" -> adbShell(action, args)
+                "root_shell" -> rootShell(action, args)
+                "plugin" -> plugin(context, action, args)
                 "virtual_screen" -> virtualScreen(context, action, args)
                 else -> ToolOutcome("未知手机工具：$name")
             }
@@ -819,12 +828,50 @@ private fun workspace(action: String, args: JsonObject): ToolOutcome {
     }
 }
 
-private fun adbShell(args: JsonObject): ToolOutcome {
+private fun adbShell(action: String, args: JsonObject): ToolOutcome {
     val ctx = com.chengyan.app.ChengYanApp.instance
-    val cmd = args["cmd"]?.jsonPrimitive?.contentOrNull ?: return ToolOutcome("shell 需要 cmd")
+    fun arg(key: String): String? = args[key]?.jsonPrimitive?.contentOrNull
     return runCatching {
-        kotlinx.coroutines.runBlocking { com.chengyan.app.net.AdbManager.shell(ctx, cmd) }
-    }.getOrElse { "ADB 执行失败：${it.message}" }.let { ToolOutcome(it) }
+        kotlinx.coroutines.runBlocking {
+            when (action) {
+                "devices" -> {
+                    val st = com.chengyan.app.net.AdbManager.state(ctx)
+                    val usb = com.chengyan.app.net.UsbAdbManager.devices(ctx)
+                    "无线 ADB：${if (st.paired) "已配对 ${st.host}:${st.port}" else "未连接"}；USB adb 设备：${if (usb.isEmpty()) "无" else usb.joinToString()}"
+                }
+                "usb_connect" -> com.chengyan.app.net.UsbAdbManager.connect(ctx, arg("id")?.toIntOrNull() ?: -1)
+                "usb_shell" -> com.chengyan.app.net.UsbAdbManager.shell(arg("cmd") ?: "")
+                else -> {
+                    val cmd = arg("cmd") ?: "shell 需要 cmd"
+                    com.chengyan.app.net.AdbManager.shell(ctx, cmd)
+                }
+            }
+        }
+    }.map { ToolOutcome(it) }.getOrElse { ToolOutcome("ADB 执行失败：${it.message}") }
+}
+
+private fun rootShell(action: String, args: JsonObject): ToolOutcome {
+    fun arg(key: String): String? = args[key]?.jsonPrimitive?.contentOrNull
+    return if (action == "check") {
+        ToolOutcome(if (com.chengyan.app.net.RootBridge.available()) "设备已 root，可用 root_shell.shell 执行任意命令" else "设备未 root（或 su 未授予本应用）")
+    } else {
+        val cmd = arg("cmd") ?: return ToolOutcome("shell 需要 cmd")
+        val out = com.chengyan.app.net.RootBridge.exec(cmd)
+        ToolOutcome(out ?: "Root 执行失败（设备未 root 或未授予 su）")
+    }
+}
+
+private fun plugin(context: Context, action: String, args: JsonObject): ToolOutcome {
+    fun arg(key: String): String? = args[key]?.jsonPrimitive?.contentOrNull
+    return when (action) {
+        "list" -> {
+            val ps = com.chengyan.app.data.PluginManager.list(context)
+            ToolOutcome(if (ps.isEmpty()) "暂无已安装插件（插件=声明 meta-data com.chengyan.plugin 的 APK，可在 设置›插件 安装）"
+            else "已安装插件：\n" + ps.joinToString("\n") { "· ${it.name}（${it.pkg}，v${it.version}）" })
+        }
+        "launch" -> ToolOutcome(com.chengyan.app.data.PluginManager.launch(context, arg("pkg") ?: ""))
+        else -> ToolOutcome("未知 action：$action")
+    }
 }
 
 private fun virtualScreen(context: Context, action: String, args: JsonObject): ToolOutcome {

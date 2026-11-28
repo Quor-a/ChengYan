@@ -46,7 +46,102 @@ private fun Surface_(s: A2uiParser.Surface, id: String, onAction: (String, org.j
         "Button" -> ButtonOf(c, dm, onAction)
         "Image" -> ImageOf(c, dm)
         "Divider" -> androidx.compose.material3.HorizontalDivider(color = Line2, modifier = Modifier.padding(vertical = 6.dp))
+        "TextField" -> TextFieldOf(c, dm)
+        "CheckBox" -> CheckBoxOf(c, dm)
+        "Tabs" -> TabsOf(s, c, dm, onAction)
+        "Progress" -> ProgressOf(c, dm)
+        "Select" -> SelectOf(c, dm)
         else -> TextOf(c, dm) // 未知组件降级为文本（text/label/title 任一）
+    }
+}
+
+/* ---------- GenUI 交互组件（TextField / CheckBox / Tabs / Progress / Select） ---------- */
+
+@Composable
+private fun TextFieldOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
+    val label = c.optString("label")
+    val path = c.optJSONObject("value")?.optString("@path") ?: ""
+    val hint = c.optString("placeholder")
+    var text by remember(path) { mutableStateOf(if (path.isNotBlank()) dm.optAsString(path) else c.optString("value")) }
+    Column {
+        if (label.isNotBlank()) Text(label, fontSize = 12.sp, color = Ink3)
+        androidx.compose.foundation.text.BasicTextField(
+            value = text,
+            onValueChange = { text = it; if (path.isNotBlank()) dm.putAtPath(path, it) },
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
+            decorationBox = { inner ->
+                Box(Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(8.dp)).border(1.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp)) {
+                    if (text.isBlank() && hint.isNotBlank()) Text(hint, fontSize = 12.sp, color = Ink4)
+                    inner()
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun CheckBoxOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
+    val label = c.optString("label")
+    val path = c.optJSONObject("value")?.optString("@path") ?: ""
+    var checked by remember(path) { mutableStateOf(if (path.isNotBlank()) dm.optAsBool(path) else c.optBoolean("value", false)) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { checked = !checked; if (path.isNotBlank()) dm.putAtPath(path, checked) }) {
+        androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = { checked = it; if (path.isNotBlank()) dm.putAtPath(path, it) })
+        Text(label, fontSize = 14.sp, color = Ink)
+    }
+}
+
+@Composable
+private fun TabsOf(s: A2uiParser.Surface, c: org.json.JSONObject, dm: org.json.JSONObject, onAction: (String, org.json.JSONObject) -> Unit) {
+    val tabs = c.optJSONArray("tabs") ?: return
+    var sel by remember { mutableStateOf(0) }
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            (0 until tabs.length()).forEach { i ->
+                val t = tabs.optJSONObject(i) ?: return@forEach
+                Text(
+                    t.optString("label"),
+                    fontSize = 13.sp,
+                    color = if (i == sel) AccentInk else Ink3,
+                    fontWeight = if (i == sel) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.clickable { sel = i }.background(if (i == sel) AccentSoft else Paper2, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+        val t = tabs.optJSONObject(sel)
+        val childId = t?.optString("child") ?: t?.optString("content")
+        if (!childId.isNullOrBlank()) Surface_(s, childId, onAction)
+    }
+}
+
+@Composable
+private fun ProgressOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
+    val path = c.optJSONObject("value")?.optString("@path") ?: ""
+    val v = ((if (path.isNotBlank()) dm.optAsNum(path) else c.optDouble("value", 0.0)) / (c.optDouble("max", 100.0))).toFloat().coerceIn(0f, 1f)
+    Column {
+        if (c.optString("label").isNotBlank()) Text(c.optString("label"), fontSize = 12.sp, color = Ink3)
+        Box(Modifier.fillMaxWidth().height(6.dp).background(Ink.copy(alpha = 0.08f), RoundedCornerShape(3.dp))) {
+            Box(Modifier.fillMaxWidth(v).height(6.dp).background(Accent, RoundedCornerShape(3.dp)))
+        }
+    }
+}
+
+@Composable
+private fun SelectOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
+    val options = c.optJSONArray("options") ?: return
+    var sel by remember { mutableStateOf(c.optInt("value", 0)) }
+    Column {
+        if (c.optString("label").isNotBlank()) Text(c.optString("label"), fontSize = 12.sp, color = Ink3)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (0 until options.length()).forEach { i ->
+                val o = options.optString(i)
+                Text(
+                    o, fontSize = 12.sp,
+                    color = if (i == sel) AccentInk else Ink2,
+                    modifier = Modifier.clickable { sel = i }.background(if (i == sel) AccentSoft else Paper2, RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
     }
 }
 
@@ -195,4 +290,44 @@ private fun ImageOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
         Box(Modifier.fillMaxWidth().height(120.dp).background(Paper3, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center) { Text("加载中…", fontSize = 11.sp, color = Ink4) }
     }
+}
+
+/* ---------- JSONObject 点路径助手（@path 绑定用） ---------- */
+
+private fun org.json.JSONObject.optAsString(path: String): String = runCatching {
+    var cur: Any = this
+    path.split('/').filter { it.isNotBlank() }.forEach { seg ->
+        cur = if (cur is org.json.JSONObject) (cur as org.json.JSONObject).opt(seg) ?: "" else ""
+    }
+    cur.toString()
+}.getOrDefault("")
+
+private fun org.json.JSONObject.optAsBool(path: String): Boolean = runCatching {
+    var cur: Any? = this
+    path.split('/').filter { it.isNotBlank() }.forEach { seg ->
+        cur = (cur as? org.json.JSONObject)?.opt(seg)
+    }
+    when (val v = cur) { is Boolean -> v; is String -> v == "true"; is Int -> v != 0; else -> false }
+}.getOrDefault(false)
+
+private fun org.json.JSONObject.optAsNum(path: String): Double = runCatching {
+    var cur: Any = this
+    path.split('/').filter { it.isNotBlank() }.forEach { seg ->
+        cur = if (cur is org.json.JSONObject) (cur as org.json.JSONObject).opt(seg) ?: 0 else 0
+    }
+    when (cur) { is Number -> (cur as Number).toDouble(); is String -> (cur as String).toDoubleOrNull() ?: 0.0; else -> 0.0 }
+}.getOrDefault(0.0)
+
+/** 按点路径写入 dataModel（中间节点不存在则自动建）。 */
+private fun org.json.JSONObject.putAtPath(path: String, value: Any) {
+    val segs = path.split('/').filter { it.isNotBlank() }
+    if (segs.isEmpty()) return
+    var cur = this
+    segs.dropLast(1).forEach { seg ->
+        runCatching {
+            if (!cur.has(seg) || cur.get(seg) !is org.json.JSONObject) cur.put(seg, org.json.JSONObject())
+        }
+        cur = cur.optJSONObject(seg) ?: return
+    }
+    cur.put(segs.last(), value)
 }

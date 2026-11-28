@@ -49,6 +49,30 @@ public final class AdbKeys {
 
     public static PrivateKey privateKey(Context ctx) { ensure(ctx); return cachedKey; }
 
+    /** AUTH 签名（ADB 挑战响应，SHA1withRSA）。 */
+    public static byte[] signToken(Context ctx, byte[] token) {
+        try {
+            ensure(ctx);
+            java.security.Signature s = java.security.Signature.getInstance("SHA1withRSA");
+            s.initSign(cachedKey);
+            s.update(token);
+            return s.sign();
+        } catch (Exception e) { throw new RuntimeException("签名失败：" + e.getMessage(), e); }
+    }
+
+    /** AUTH 公钥载荷：Android adb 公钥格式 "base64(X509SPKI) name@host"。 */
+    public static byte[] publicKeyPayload(Context ctx) {
+        ensure(ctx);
+        try {
+            java.security.spec.RSAPrivateCrtKeySpec spec = java.security.KeyFactory.getInstance("RSA")
+                .getKeySpec(cachedKey, java.security.spec.RSAPrivateCrtKeySpec.class);
+            java.security.PublicKey pub = java.security.KeyFactory.getInstance("RSA").generatePublic(
+                new java.security.spec.RSAPublicKeySpec(spec.getModulus(), spec.getPublicExponent()));
+            String b64 = java.util.Base64.getEncoder().encodeToString(pub.getEncoded());
+            return (b64 + " chengyan@\u0000").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        } catch (Exception e) { throw new RuntimeException("公钥导出失败：" + e.getMessage(), e); }
+    }
+
     /** 公钥指纹（显示给用户，可与 adb 设备白名单核对）。 */
     public static String fingerprint(Context ctx) {
         try {

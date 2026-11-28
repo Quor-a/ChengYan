@@ -25,5 +25,8 @@ class ChengYanApp : Application() {
         super.onCreate()
         instance = this
         LinuxBridge.init(this)
+        // 保活/自启动：渠道注册 + 前台常驻服务（息屏/后台任务持续执行）
+        runCatching { com.chengyan.app.service.KeepAliveService.ensureChannels(this) }
+        runCatching { com.chengyan.app.service.KeepAliveService.start(this) }
     }
 }

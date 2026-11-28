@@ -314,10 +314,16 @@ private fun CodeBlock(lang: String, code: String) {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
-    // 🔴 长代码默认折叠，点开显示全部；html 块：默认源码，「全屏预览」弹出整屏渲染
+    // 🔴 长代码默认折叠，点开显示全部；html 块：默认源码，「预览」内嵌渲染 /「全屏」弹出整屏渲染
     var expanded by remember(code) { mutableStateOf(false) }
     var fullscreen by remember(code) { mutableStateOf(false) }
-    val isHtml = lang.equals("html", true) || lang.equals("htm", true)
+    val isHtml = lang.equals("html", true) || lang.equals("htm", true) || lang.equals("svg", true)
+    val isCss = lang.equals("css", true)
+    val isMermaid = lang.equals("mermaid", true)
+    var inlinePreview by remember(code) { mutableStateOf(isHtml) } // 内联网页：默认直接可交互预览
+    var runState by remember(code) { mutableStateOf<RunResult?>(null) }
+    val isJs = lang in setOf("js", "javascript", "node", "nodejs", "ts", "typescript")
+    val isSql = lang.equals("sql", true)
     val isLong = code.count { it == '\n' } + 1 > 12
 
     Column(
@@ -330,11 +336,26 @@ private fun CodeBlock(lang: String, code: String) {
         ) {
             Text(lang.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFF8A8069))
             Spacer(Modifier.weight(1f))
-            if (isHtml) {
+            if (isHtml || isCss) {
                 Text(
-                    "全屏预览",
+                    if (inlinePreview) "源码" else "预览",
+                    fontSize = 11.sp, color = Ok,
+                    modifier = Modifier.chip().clickable { inlinePreview = !inlinePreview }
+                )
+                Text(
+                    "全屏",
                     fontSize = 11.sp, color = Ok,
                     modifier = Modifier.chip().clickable { fullscreen = true }
+                )
+            }
+            if (isJs || isSql) {
+                Text(
+                    if (runState != null && runState?.running == true) "运行中…" else "▶ 运行",
+                    fontSize = 11.sp, color = Ok,
+                    modifier = Modifier.chip().clickable {
+                        runState = RunResult("运行中…", false, running = true)
+                        if (isSql) runSql(code) { runState = it } else runJs(code, lang) { runState = it }
+                    }
                 )
             }
             Text(
@@ -350,6 +371,15 @@ private fun CodeBlock(lang: String, code: String) {
                     }
                 }
             )
+        }
+        if (isMermaid) {
+            MermaidView(code, Modifier.fillMaxWidth().height(280.dp))
+            Spacer(Modifier.height(4.dp))
+        }
+        if (inlinePreview && (isHtml || isCss)) {
+            val html = if (isCss) cssHarness(code) else code
+            HtmlPreview(html, Modifier.fillMaxWidth().height(260.dp))
+            Spacer(Modifier.height(4.dp))
         }
         Text(
             code,
@@ -369,6 +399,17 @@ private fun CodeBlock(lang: String, code: String) {
             Box(Modifier.fillMaxWidth().background(CodeHead, RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).clickable { expanded = !expanded }.padding(vertical = 7.dp),
                 contentAlignment = Alignment.Center) {
                 Text(if (expanded) "收起 ▲" else "展开全部 ▼", fontSize = 11.sp, color = Color(0xFF8A8069))
+            }
+        }
+        // JS/TS/Node/SQL 运行结果面板
+        runState?.let { r ->
+            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp).background(Color(0xFF26221B), RoundedCornerShape(8.dp))) {
+                Text(
+                    if (r.output.isBlank()) "(无输出)" else r.output,
+                    fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp,
+                    color = if (r.isError) Color(0xFFE08A73) else Color(0xFFB8C9A0),
+                    modifier = Modifier.padding(10.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState()).fillMaxWidth()
+                )
             }
         }
     }
@@ -441,6 +482,123 @@ private fun HtmlPreview(code: String, modifier: Modifier = Modifier) {
     )
 }
 
+/* ==================== 代码运行沙箱：JS/TS/Node（WebView JS 引擎）与 SQL（内存 SQLite） ==================== */
+
+data class RunResult(val output: String, val isError: Boolean, val running: Boolean = false)
+
+/** CSS 块 → 套一个演示 DOM 的 HTML，让样式可见。 */
+private fun cssHarness(css: String): String = """
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:sans-serif;padding:12px;margin:0}$css</style></head><body>
+<h1>标题 Heading</h1><p>这是一段正文文本，用于展示段落样式与行高。</p>
+<button>按钮</button> <a href="#">链接</a>
+<div class="box container card" style="margin-top:10px">div.box 示例块</div>
+<ul><li>列表项一</li><li>列表项二</li></ul>
+<table border="1"><tr><th>列A</th><th>列B</th></tr><tr><td>1</td><td>2</td></tr></table>
+<input placeholder="输入框示例" style="margin-top:8px">
+</body></html>"""
+
+/** TS → JS 近似转译（浏览器引擎无 TS 类型层）：剥 interface/type/注解/断言。 */
+private fun tsToJs(src: String): String {
+    var s = src
+    s = Regex("(?s)interface\\s+\\w+\\s*\\{[^{}]*(\\{[^{}]*\\})*[^{}]*\\}").replace(s, "")
+    s = Regex("(?m)^\\s*type\\s+\\w+\\s*=.*$").replace(s, "")
+    s = Regex("(?m)^\\s*export\\s+").replace(s, "")
+    s = Regex("(?m)^\\s*import\\s+.*from\\s+['\"][^'\"]+['\"]\\s*;?\\s*$").replace(s, "// import（浏览器沙箱不支持模块导入）")
+    s = Regex("<\\s*[A-Z]\\w*(\\s*,\\s*\\w+)*\\s*>").replace(s, "")          // 泛型参数
+    s = Regex("\\)\\s*:\\s*[A-Za-z_\\[\\]<>|\\.\\{\\},\\s]+\\s*(\\{|=>)").replace(s, ") $1") // 函数返回注解
+    s = Regex("(?<![:\\w])(:\\s*[A-Za-z_\\[\\]<>|\\.\\{\\},\\s\"']+(?=\\s*[=),]))").replace(s, "") // 参数/变量注解
+    s = Regex("\\s+as\\s+[A-Za-z_\\[\\]<>|\\.]+").replace(s, "")             // as 断言
+    s = Regex("(\\w)!(?=[.)\\s,;])").replace(s, "$1")                        // 非空断言
+    return s
+}
+
+/** JS/TS/Node 块 → WebView JS 引擎运行，捕获 console/异常/返回值。node 内置模块不可用会明确提示。 */
+private fun runJs(code: String, lang: String, onDone: (RunResult) -> Unit) {
+    val ctx = com.chengyan.app.ChengYanApp.instance
+    val js = if (lang in setOf("ts", "typescript")) tsToJs(code) else code
+    val script = buildString {
+        append("try{(function(){var __out=[];var console={log:function(){__out.push('[log] '+Array.prototype.map.call(arguments,function(a){try{return typeof a==='object'?JSON.stringify(a):String(a)}catch(e){return String(a)}}).join(' '))},error:function(){__out.push('[error] '+Array.prototype.join.call(arguments,' '))},warn:function(){__out.push('[warn] '+Array.prototype.join.call(arguments,' '))},info:function(){__out.push('[info] '+Array.prototype.join.call(arguments,' '))}};")
+        append("var require=function(m){throw new Error('沙箱不支持 require(\\\"'+m+'\\\")——Node 内置模块/文件系统不可用，请用浏览器 API 或纯 JS');};")
+        append(js)
+        append("})();return __out.join('\\n');}catch(e){return '异常: '+e.name+': '+e.message;}")
+    }
+    // WebView 需在主线程创建
+    android.os.Handler(android.os.Looper.getMainLooper()).post {
+        var wv: android.webkit.WebView? = null
+        val collected = StringBuilder()
+        var finished = false
+        val finish = {
+            if (!finished) {
+                finished = true
+                val toKill = wv; toKill?.post { toKill.destroy() }
+                onDone(RunResult(collected.toString().trim(), false))
+            }
+        }
+        try {
+            wv = android.webkit.WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                webChromeClient = object : android.webkit.WebChromeClient() {
+                    override fun onConsoleMessage(m: android.webkit.ConsoleMessage?): Boolean {
+                        m?.let { collected.appendLine("[console] " + it.message()) }
+                        return true
+                    }
+                }
+            }
+            wv.evaluateJavascript(script) { result ->
+                val r = result?.trim()?.removeSurrounding("\"") ?: ""
+                if (r.isNotBlank() && r != "null" && r != "\"\"") collected.appendLine("[返回值] " + r)
+                finish()
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ finish() }, 4000)
+        } catch (t: Throwable) {
+            onDone(RunResult("运行失败：" + t.message, true))
+        }
+    }
+}
+
+/** SQL 块 → 内存 SQLite 真执行：按语句顺序跑，SELECT 出表，其余报影响行数。 */
+private fun runSql(code: String, onDone: (RunResult) -> Unit) {
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        val out = StringBuilder()
+        var isError = false
+        runCatching {
+            val db = android.database.sqlite.SQLiteDatabase.create(null)
+            val stmts = code.split(";").map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("--") }
+            for (st in stmts) {
+                val sql = st.lines().filter { !it.trim().startsWith("--") }.joinToString(" ").trim()
+                if (sql.isBlank()) continue
+                if (sql.startsWith("select", true) || sql.startsWith("with", true) || sql.startsWith("pragma", true)) {
+                    out.appendLine("» ${sql.take(80)}")
+                    db.rawQuery(sql, null).use { c ->
+                        val cols = (0 until c.columnCount).map { c.getColumnName(it) }
+                        out.appendLine("  | " + cols.joinToString(" | "))
+                        out.appendLine("  |" + cols.joinToString("|") { "---" } + "|")
+                        var rows = 0
+                        while (c.moveToNext() && rows < 50) {
+                            out.appendLine("  | " + (0 until c.columnCount).joinToString(" | ") { i ->
+                                c.getString(i) ?: "NULL"
+                            } + " |")
+                            rows++
+                        }
+                        if (c.count > rows) out.appendLine("  …（共 ${c.count} 行，仅显示 $rows）")
+                        out.appendLine("  （${c.count} 行）")
+                    }
+                } else {
+                    out.appendLine("» ${sql.take(80)}")
+                    db.execSQL(sql)
+                    out.appendLine("  已执行")
+                }
+            }
+            db.close()
+        }.onFailure {
+            isError = true
+            out.appendLine("SQL 错误：${it.message}")
+        }
+        onDone(RunResult(out.toString().trim(), isError))
+    }
+}
+
 private fun Modifier.chip() = this.then(
     Modifier.background(Color(0xFF3A3428), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
 )
@@ -476,3 +634,58 @@ fun buildAnnotated(spans: List<MdSpan>): AnnotatedString {
 fun monoSafe(text: String) =
     if (text.any { it.code in 0x2E80..0x9FFF || it.code in 0xF900..0xFAFF || it.code in 0xFF00..0xFFEF })
         com.chengyan.app.ui.theme.FontCJK else FontFamily.Monospace
+
+
+/* ==================== Mermaid 图表渲染（WebView + mermaid.js CDN） ==================== */
+
+@Composable
+private fun MermaidView(code: String, modifier: Modifier = Modifier) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val failed = remember(code) { mutableStateOf(false) }
+    val reload = remember(code) { mutableStateOf(0) }
+    if (failed.value) {
+        Column(modifier.padding(8.dp)) {
+            Text("图表渲染失败（CDN 不可达）", fontSize = 11.sp, color = Color(0xFFE08A73))
+            Spacer(Modifier.height(4.dp))
+            Text("重试", fontSize = 12.sp, color = Ok, modifier = Modifier.clickable { failed.value = false; reload.value++ })
+        }
+        Text(code, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = CodeFg, modifier = Modifier.padding(8.dp))
+        return
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { c ->
+            android.webkit.WebView(c).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onReceivedError(view: android.webkit.WebView?, req: android.webkit.WebResourceRequest?, e: android.webkit.WebResourceError?) {
+                        if (req?.isForMainFrame == true) failed.value = true
+                    }
+                    override fun onReceivedHttpError(view: android.webkit.WebView?, req: android.webkit.WebResourceRequest?, resp: android.webkit.WebResourceResponse?) {
+                        if (req?.isForMainFrame == true) failed.value = true
+                    }
+                }
+                loadDataWithBaseURL(null, mermaidHtml(code), "text/html", "utf-8", null)
+            }
+        },
+        update = { wv -> if (reload.value > 0) wv.loadDataWithBaseURL(null, mermaidHtml(code), "text/html", "utf-8", null) },
+        modifier = modifier,
+    )
+}
+
+private fun mermaidHtml(code: String): String {
+    val esc = org.json.JSONObject.quote(code)
+    return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;background:transparent;display:flex;justify-content:center;overflow-x:auto}
+.mermaid{max-width:100%;font-family:sans-serif}</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head><body><div class="mermaid" id="m"></div>
+<script>
+var src = $esc;
+function render(){ try { mermaid.initialize({startOnLoad:true,theme:'neutral',securityLevel:'loose'});
+  mermaid.render('g'+Date.now(), src).then(function(r){document.getElementById('m').innerHTML=r.svg;})
+  .catch(function(e){document.title='MERMAID_ERR';document.getElementById('m').textContent=e&&e.message||String(e);}); } catch(e) { document.getElementById('m').textContent=String(e); } }
+if (window.mermaid) { render(); } else { var t=0; var iv=setInterval(function(){ if(window.mermaid){clearInterval(iv);render();} if(++t>40){clearInterval(iv);document.getElementById('m').textContent='mermaid.js 加载失败';} },250); }
+</script></body></html>"""
+}

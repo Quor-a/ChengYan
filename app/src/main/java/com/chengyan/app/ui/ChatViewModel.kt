@@ -498,11 +498,13 @@ class ChatViewModel(
             "【富卡片】需要结构化展示时，可在回复里插 ```ui-card 围栏块，内容为 JSON。type 可选：" +
             "note（提示）/list（清单，items 可为 [\"...\"] 或 [{\"title\":\"...\",\"desc\":\"...\"}] 带编号）/kv（两列键值表，data）/stat（关键数据大字卡，data 值为数字或百分比）/" +
             "timeline（步骤时间线，steps:[{\"title\",\"desc\"}]）/quote（引用，body+author）/action（行动建议，actions:[...]）/code（代码块，lang）；" +
-            "公共字段 title/tone（accent|warn）。普通文字仍用 Markdown。" +
-            "【A2UI 富界面】需要交互式界面（信息面板/选项卡/流程展示）时，输出 ```a2ui 围栏 JSON，客户端会渲染成原生组件：{\"createSurface\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t1\",\"b1\"]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"标题\",\"variant\":\"h2\"},{\"id\":\"b1\",\"component\":\"Button\",\"label\":\"确认执行\",\"action\":{\"name\":\"confirm\"}}]}}。可用组件：Text（variant h1/h2/h3/body/caption，weight bold）、Row（justify start/center/end/between，gap）、Column（align，gap）、Card（child）、Button（label+action{name,context}，用户点击后会作为消息回传给你继续编排）、Image（url）、Divider。动态绑定：{\"@path\":\"/path/in/dataModel\"} 从 createSurface.dataModel 取值。仅用于真正需要结构化界面的场景，普通回答不要用。" +
+            "公共字段 title/tone（accent|warn）。围栏名可用 ui-card / card / cards（cards 载体为 JSON 数组，多张逐张渲染）。另有结构化卡：metric（大数字指标，{type,title,value,unit}）、status（状态徽章，items:[{label,state}]，state 用 ok/warn/err/…）、button_group（按钮组，buttons:[{label,action}]，点击回传给你）、skeleton（加载占位，rows）、chart（条形图，series:[{label,value}]）。流程图/时序图等用 ```mermaid 围栏（Mermaid 语法）；网页演示用 ```html 围栏（客户端直接内联渲染可交互页面）。普通文字仍用 Markdown。" +
+            "【A2UI 富界面】需要交互式界面（信息面板/选项卡/流程展示）时，输出 ```a2ui 围栏 JSON，客户端会渲染成原生组件：{\"createSurface\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t1\",\"b1\"]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"标题\",\"variant\":\"h2\"},{\"id\":\"b1\",\"component\":\"Button\",\"label\":\"确认执行\",\"action\":{\"name\":\"confirm\"}}]}}。可用组件：Text（variant h1/h2/h3/body/caption，weight bold）、Row（justify start/center/end/between，gap）、Column（align，gap）、Card（child）、Button（label+action{name,context}，用户点击后会作为消息回传给你继续编排）、Image（url）、Divider、TextField（label+placeholder，value 可 @path 绑定 dataModel）、CheckBox（label，value true/false 或 @path）、Tabs（tabs:[{label,child:组件id}]）、Progress（label，value/max 或 @path）、Select（label，options:[..]，value 选中下标）。动态绑定：{\"@path\":\"/path/in/dataModel\"} 从 createSurface.dataModel 取值。仅用于真正需要结构化界面的场景，普通回答不要用。" +
             "【工具使用】查资料/新闻/事实核实用 web_search（回复末尾会自动生成可点击来源胶囊）；跑命令/操作文件/数据处理用 linux 工具（不要假设发行版与已装软件，动手前先 uname -a / cat /etc/os-release / which 自检环境）；" +
             "AI 文件产出（报告/笔记/代码交付物）写到 workspace 工具（用户可在设置选择手机任意文件夹作为工作区，默认应用内；list/read/write/mkdir/delete）；" +
-            "需要在用户看不见的后台屏上操作手机应用时用 virtual_screen（create → launch → tap/swipe/type/key → screenshot，不干扰主屏；需要 Shizuku 或无线调试授权）；" +
+            "需要在用户看不见的后台屏上操作手机应用时用 virtual_screen（create → launch → tap/swipe/type/key → screenshot，不干扰主屏；需要 Root/Shizuku/无线调试任一授权）；" +
+            "控制别的设备（手机/平板/电视/模拟器）：对方开 USB 调试用数据线直连则 adb_shell(devices/usb_connect/usb_shell)；本机已 root 时用 root_shell(shell/check) 以 root uid 执行任意命令（优先级 root>shizuku>adb）；" +
+            "已安装的澄言插件 APK 用 plugin(list/launch) 列出并启动；" +
             "需要了解用户手机当前屏幕内容或替用户点返回/主页时用 phone_screen（需用户已在设置开启屏幕服务）；" +
             "短信/通话记录等权限被系统拒绝时，先让用户装好并启动 Shizuku，再用 phone_sys(shizuku_grant) 一键授权后重试；" +
             "已连接的 MCP 服务器工具以 mcp_ 前缀出现；已启用的连接器工具（GitHub/高德等应用）以 conn_ 前缀出现，均可直接调用。" +
@@ -615,6 +617,8 @@ class ChatViewModel(
         val ai = Message(com.chengyan.app.data.IdGen.next(), "assistant", "", now, model = config.model, streaming = true)
         c.messages.add(ai)
         streaming = true
+        // 息屏执行：AI 任务期间拉起保活前台服务（PARTIAL_WAKE_LOCK，息屏/后台持续执行）
+        runCatching { com.chengyan.app.service.KeepAliveService.start(appContext) }
         persist()
         refreshUi(c, force = true)
 
