@@ -7,6 +7,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Checkbox
@@ -42,20 +46,26 @@ fun AppSettingsSheet(
     onCompactConversation: () -> Unit,
     onClose: () -> Unit,
 ) {
-    // 返回栈：main → syscap / connectors / mcp（← 逐层返回；系统返回键同样逐层返回）
+    // 返回栈：main → 各子页（← 逐层返回；系统返回键/返回手势同样逐层返回）
     val stack = remember { mutableStateListOf("main") }
     val layer = stack.lastOrNull() ?: "main"
+    // 子页内部的再一层（如 Skills 里点开的 SKILL.md 详情、市场里的"添加镜像"表单）：
+    // 由子页注册一个"消费返回"的回调，返回 true 表示它自己退了一层，外层栈不再动。
+    val innerBack = remember { mutableStateOf<(() -> Boolean)?>(null) }
+    fun goBackOnce(): Boolean {
+        if (innerBack.value?.invoke() == true) return true
+        if (stack.size > 1) { stack.removeAt(stack.lastIndex); innerBack.value = null; return true }
+        return false
+    }
     androidx.activity.compose.BackHandler {
-        if (stack.size > 1) stack.removeAt(stack.lastIndex) else onClose()
+        if (!goBackOnce()) onClose()
     }
     val title = when (layer) {
         "syscap" -> "系统能力与权限"
         "connectors" -> "连接器"
         "mcp" -> "MCP 服务"
         "skills" -> "Skills"
-        "workspace" -> "工作区"
-        "adb" -> "无线调试 ADB"
-        "usb" -> "USB 调试"
+        "adb" -> "ADB 调试"
         "vscreen" -> "后台虚拟屏"
         "plugins" -> "插件"
         "about" -> "关于与开源许可"
@@ -63,7 +73,9 @@ fun AppSettingsSheet(
     }
 
     androidx.compose.ui.window.Dialog(
-        onDismissRequest = onClose,
+        // 🔴 系统返回键：先让子页自己退一层，再逐层弹设置栈，最后才关掉整个设置。
+        //    之前这里是 onDismissRequest = onClose，导致任何子页按返回都直接退出全部设置。
+        onDismissRequest = { if (!goBackOnce()) onClose() },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -71,7 +83,7 @@ fun AppSettingsSheet(
                 // 顶栏：非主页时 ← 返回上一层
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     if (layer != "main") {
-                        androidx.compose.material3.IconButton(onClick = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }) {
+                        androidx.compose.material3.IconButton(onClick = { goBackOnce() }) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(20.dp), tint = Ink2)
                         }
                         Text(title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = Ink, modifier = Modifier.weight(1f))
@@ -96,10 +108,8 @@ fun AppSettingsSheet(
                         Spacer(Modifier.height(6.dp))
                         SettingsRow("连接器", "GitHub 授权登录 / 粘贴 JSON 清单添加，零代码") { stack.add("connectors") }
                         SettingsRow("MCP 服务", "接入 MCP 服务器，勾选暴露给 AI 的工具") { stack.add("mcp") }
-                        SettingsRow("Skills", "技能规程：SKILL.md 注入提示词，让 AI 按你的流程干活") { stack.add("skills") }
-                        SettingsRow("工作区", "AI 文件的根目录：选手机任意文件夹，默认应用内") { stack.add("workspace") }
-                        SettingsRow("无线调试 ADB", "配对码配对 → adb shell 级控制（Android 11+）") { stack.add("adb") }
-                        SettingsRow("USB 调试", "数据线直连其他设备：完整 ADB，与无线一致") { stack.add("usb") }
+                        SettingsRow("Skills", "能力导入 / 开源社区与镜像市场 / SKILL.md 完整文档渲染") { stack.add("skills") }
+                        SettingsRow("ADB 调试", "无线配对码 + USB 直连，两种方式同一套 adb 能力") { stack.add("adb") }
                         SettingsRow("后台虚拟屏", "AI 在看不见的独立屏上操作应用，Shizuku/ADB 双通道") { stack.add("vscreen") }
                         SettingsRow("插件", "安装澄言插件 APK，扩展 AI 能力") { stack.add("plugins") }
                         Spacer(Modifier.height(6.dp))
@@ -108,10 +118,8 @@ fun AppSettingsSheet(
                         SettingsRow("关于与开源许可", "版本信息 · 开源组件与许可证") { stack.add("about") }
                         Spacer(Modifier.height(24.dp))
                     }
-                    "skills" -> SkillsContent(context)
-                    "workspace" -> WorkspaceContent(context)
+                    "skills" -> SkillsContent(context, innerBack)
                     "adb" -> AdbContent(context)
-                    "usb" -> UsbAdbContent(context)
                     "vscreen" -> VScreenContent(context)
                     "plugins" -> PluginsContent(context)
                     "about" -> AboutContent(context)
@@ -606,103 +614,19 @@ private fun McpField(label: String, value: String, onChange: (String) -> Unit) {
 
 /* ==================== Skills（完整架构：SKILL.md + 启用开关 + 脚本目录） ==================== */
 
+/* ==================== Skills（能力导入 / 市场 / SKILL.md 文档渲染） ==================== */
+
 @Composable
-private fun SkillsContent(context: android.content.Context) {
-    var tick by remember { mutableStateOf(0) }
-    val skills = remember(tick) { com.chengyan.app.data.SkillManager.list(context) }
-    var editing by remember(tick) { mutableStateOf<com.chengyan.app.data.SkillManager.Skill?>(null) }
-    var adding by remember { mutableStateOf(false) }
-
-    if (adding || editing != null) {
-        val existing = editing
-        var id by remember(existing) { mutableStateOf(existing?.id ?: "") }
-        var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
-        var desc by remember(existing) { mutableStateOf(existing?.desc ?: "") }
-        var body by remember(existing) { mutableStateOf(existing?.body ?: "") }
-        var err by remember { mutableStateOf("") }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                Text("‹ 返回列表", fontSize = 13.sp, color = AccentInk,
-                    modifier = Modifier.clickable { adding = false; editing = null })
-            }
-            OutlinedField("ID（英文/数字，做目录名）", id) { if (existing == null) id = it }
-            OutlinedField("名称", name) { name = it }
-            OutlinedField("一句话描述（何时用）", desc) { desc = it }
-            Text("规程正文（Markdown；任务匹配时注入系统提示词）", fontSize = 12.sp, color = Ink3, modifier = Modifier.padding(top = 10.dp))
-            androidx.compose.foundation.text.BasicTextField(
-                value = body, onValueChange = { body = it },
-                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = Ink),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                    .background(MaterialTheme.colorScheme.background, RoundedCornerShape(8.dp))
-                    .border(1.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp).height(220.dp),
-            )
-            if (err.isNotBlank()) Text(err, fontSize = 12.sp, color = Err, modifier = Modifier.padding(top = 6.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                if (existing != null) {
-                    Text("删除", fontSize = 13.sp, color = Err, modifier = Modifier.clickable {
-                        com.chengyan.app.data.SkillManager.delete(context, existing.id); editing = null; tick++
-                    }.padding(8.dp))
-                }
-                TextButton(onClick = {
-                    val e = com.chengyan.app.data.SkillManager.save(context, id, name, desc, body)
-                    if (e == null) { adding = false; editing = null; tick++ } else err = e
-                }) { Text("保存", color = AccentInk) }
-            }
-            if (existing?.hasScripts == true) {
-                Text("此技能目录含 scripts/，可让 AI 用 linux 工具直接运行", fontSize = 11.sp, color = Ink4)
-            }
-        }
-        return
-    }
-
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text(
-            "Skill = 一份 SKILL.md 规程（name/desc/正文）。启用后任务匹配时注入系统提示词，AI 照规程执行；scripts/ 子目录里的脚本可被 AI 直接运行。",
-            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
-        )
-        Spacer(Modifier.height(12.dp))
-        skills.forEach { s ->
-            Surface(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { editing = s },
-                shape = RoundedCornerShape(12.dp), color = Paper2,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
-            ) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(7.dp).background(if (s.enabled) Ok else Ink4, androidx.compose.foundation.shape.CircleShape))
-                            Spacer(Modifier.width(6.dp))
-                            Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                            if (s.hasScripts) { Spacer(Modifier.width(6.dp)); Text("含脚本", fontSize = 10.sp, color = AccentInk) }
-                        }
-                        if (s.desc.isNotBlank()) Text(s.desc, fontSize = 11.sp, color = Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Checkbox(checked = s.enabled, onCheckedChange = {
-                        com.chengyan.app.data.SkillManager.setEnabled(context, s.id, it); tick++
-                    })
-                }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Surface(
-            Modifier.fillMaxWidth().clickable { adding = true },
-            shape = RoundedCornerShape(12.dp), color = Paper2,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Accent.copy(alpha = 0.4f)),
-        ) {
-            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(38.dp).background(AccentSoft, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                    Text("＋", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = AccentInk)
-                }
-                Spacer(Modifier.width(12.dp))
-                Text("新建 Skill", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = AccentInk)
-            }
-        }
-        Spacer(Modifier.height(24.dp))
-    }
+private fun SkillsContent(
+    context: android.content.Context,
+    innerBack: androidx.compose.runtime.MutableState<(() -> Boolean)?>,
+) {
+    // 能力来自导入与市场，不再手写；SKILL.md 走 Markdown 完整排版渲染。详见 SkillSheet。
+    SkillSheet(onRegisterBack = { innerBack.value = it })
 }
 
 @Composable
-private fun OutlinedField(label: String, value: String, onValue: (String) -> Unit) {
+internal fun OutlinedField(label: String, value: String, onValue: (String) -> Unit) {
     Text(label, fontSize = 12.sp, color = Ink3, modifier = Modifier.padding(top = 10.dp))
     androidx.compose.foundation.text.BasicTextField(
         value = value, onValueChange = onValue,
@@ -713,49 +637,42 @@ private fun OutlinedField(label: String, value: String, onValue: (String) -> Uni
     )
 }
 
-/* ==================== 工作区（SAF 选任意目录 / 默认应用内） ==================== */
-
-@Composable
-private fun WorkspaceContent(context: android.content.Context) {
-    var tick by remember { mutableStateOf(0) }
-    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null && com.chengyan.app.data.WorkspaceManager.onPicked(context, uri)) tick++
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text(
-            "工作区是 AI 文件操作的根目录：workspace 工具的 list/read/write/mkdir/delete 都落在这里。默认在应用内部；选择手机任意文件夹后，AI 的产出直接进入你选的目录（SAF 授权，重启仍有效）。",
-            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
-        )
-        Spacer(Modifier.height(16.dp))
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Paper2, border = androidx.compose.foundation.BorderStroke(1.dp, Line2)) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).background(AccentSoft, RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
-                    Text("作", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = AccentInk)
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("当前工作区", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                    Text(remember(tick) { com.chengyan.app.data.WorkspaceManager.displayName(context) }, fontSize = 12.sp, color = Ink3)
-                }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        androidx.compose.material3.Button(onClick = { picker.launch(null) }, modifier = Modifier.fillMaxWidth().height(46.dp)) {
-            Text("选择手机文件夹…", fontSize = 14.sp)
-        }
-        TextButton(onClick = { com.chengyan.app.data.WorkspaceManager.reset(context); tick++ }, modifier = Modifier.align(Alignment.End)) {
-            Text("恢复默认（应用内）", color = Ink3)
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-/* ==================== 无线调试 ADB（配对码 → 白名单 → shell 控制） ==================== */
+/* ==================== ADB 调试（无线配对 + USB 直连，合体为一个入口） ==================== */
 
 @Composable
 private fun AdbContent(context: android.content.Context) {
+    // 两种物理链路（无线 / USB），同一套 adb 能力。合并为一个「ADB 调试」页，内部分两个 Tab。
+    var mode by remember { mutableStateOf(0) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("无线调试", "USB 直连").forEachIndexed { i, label ->
+                androidx.compose.material3.Button(
+                    onClick = { mode = i },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = if (mode == i) Accent else Paper3,
+                        contentColor = if (mode == i) Paper else Ink3,
+                    ),
+                    modifier = Modifier.height(36.dp).weight(1f),
+                ) { Text(label, fontSize = 13.sp) }
+            }
+        }
+        Text(
+            if (mode == 0) "无线：开发者选项 → 无线调试 → 「使用配对码配对设备」→ 填地址与 6 位码配对；配对后填「无线调试」主界面的地址端口连接。同一 WiFi 下即可控制本机。"
+            else "USB：用数据线把本机连到另一台开了 USB 调试的设备（手机/平板/电视/模拟器）。授权后 shell 级控制对方、操控其应用。",
+            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        when (mode) {
+            0 -> WirelessAdbSection(context)
+            else -> UsbAdbSection(context)
+        }
+    }
+}
+
+/* ==================== ADB · 无线（配对码 → 白名单 → shell 控制） ==================== */
+
+@Composable
+private fun WirelessAdbSection(context: android.content.Context) {
     var tick by remember { mutableStateOf(0) }
     val st = remember(tick) { com.chengyan.app.net.AdbManager.state(context) }
     val scope = rememberCoroutineScope()
@@ -768,11 +685,6 @@ private fun AdbContent(context: android.content.Context) {
     var busy by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text(
-            "Android 11+ 官方无线调试：开发者选项 → 无线调试 → 「使用配对码配对设备」→ 填下方地址与 6 位码配对；配对后填「无线调试」主界面的地址端口连接，即可 shell 级控制本机（后台虚拟屏/无障碍之外的第三通道）。",
-            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
-        )
-        Spacer(Modifier.height(14.dp))
         Text("步骤一：配对（一次性）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
         OutlinedField("配对地址（如 192.168.1.5）", pairAddr) { pairAddr = it }
         OutlinedField("配对端口（配对页显示的端口）", pairPort) { pairPort = it }
@@ -825,13 +737,17 @@ private fun VScreenContent(context: android.content.Context) {
     var info by remember(tick) { mutableStateOf<com.chengyan.app.net.VirtualScreenManager.Info?>(null) }
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    // 实时画面 + 屏状态（与 ZorvAI 的管理页一致：看得见、点得动）
+    val vsState by com.chengyan.app.net.VirtualScreenManager.state.collectAsState()
+    val frame by com.chengyan.app.net.VirtualScreenManager.frames.collectAsState()
+    var frameBox by remember { mutableStateOf(androidx.compose.ui.geometry.Size.Zero) }
 
     suspend fun refresh() { info = com.chengyan.app.net.VirtualScreenManager.info(context) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(Unit) { refresh() }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text(
-            "AI 在一个看不见的独立屏（720x1600@320）上打开并操作应用，不弹到你面前、不干扰你用手机。通道：Shizuku（已授权即可）或 无线调试 ADB，二者有其一即可；AI 侧工具为 virtual_screen。",
+            "AI 在一个看不见的独立屏上打开并操作应用，不弹到你面前、不干扰你用手机。通道优先级：Shizuku 特权服务 → root → 无线 ADB → USB ADB，有其一即可。AI 侧工具为 virtual_screen。",
             fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
         )
         Spacer(Modifier.height(14.dp))
@@ -843,7 +759,16 @@ private fun VScreenContent(context: android.content.Context) {
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(if (info != null) "虚拟屏运行中" else "虚拟屏未创建", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                    Text(info?.let { "displayId=${it.id} · ${it.w}x${it.h}@${it.dpi}" } ?: "点下方按钮创建", fontSize = 12.sp, color = Ink3)
+                    Text(
+                        info?.let { "displayId=${it.id} · ${it.w}x${it.h}@${it.dpi}" } ?: "点下方按钮创建",
+                        fontSize = 12.sp, color = Ink3,
+                    )
+                    vsState.topActivity?.takeIf { it.isNotBlank() }?.let {
+                        Text("当前前台：$it", fontSize = 11.sp, color = AccentInk, maxLines = 1)
+                    }
+                    vsState.error?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, fontSize = 11.sp, color = Err, lineHeight = 15.sp)
+                    }
                 }
             }
         }
@@ -851,21 +776,62 @@ private fun VScreenContent(context: android.content.Context) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             androidx.compose.material3.Button(
                 enabled = !busy && info == null,
-                onClick = { busy = true; scope.launch {
-                    runCatching { com.chengyan.app.net.VirtualScreenManager.create(context) }.onSuccess { info = it; msg = "" }
-                        .onFailure { msg = "创建失败：${it.message}" }
-                    busy = false; tick++
-                } },
+                onClick = {
+                    busy = true; scope.launch {
+                        runCatching { com.chengyan.app.net.VirtualScreenManager.create(context) }
+                            .onSuccess { info = it; msg = "" }
+                            .onFailure { msg = "创建失败：${it.message}" }
+                        busy = false; tick++
+                    }
+                },
                 modifier = Modifier.weight(1f),
             ) { Text("创建虚拟屏", fontSize = 13.sp) }
             OutlinedButton(
                 enabled = !busy && info != null,
-                onClick = { busy = true; scope.launch {
-                    msg = runCatching { com.chengyan.app.net.VirtualScreenManager.destroy(context) }.getOrElse { "销毁失败：${it.message}" }
-                    refresh(); busy = false; tick++
-                } },
+                onClick = {
+                    busy = true; scope.launch {
+                        msg = runCatching { com.chengyan.app.net.VirtualScreenManager.destroy(context) }
+                            .getOrElse { "销毁失败：${it.message}" }
+                        refresh(); busy = false; tick++
+                    }
+                },
                 modifier = Modifier.weight(1f),
             ) { Text("销毁", color = Err) }
+        }
+        // 实时画面：帧流直接渲染（比例 ≤360 的缩略帧），点一下等于在后台屏上点一下
+        frame?.let { bmp ->
+            Spacer(Modifier.height(14.dp))
+            Text("实时画面（点按 = 在后台屏点击）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            Spacer(Modifier.height(6.dp))
+            val img = remember(bmp) { bmp.asImageBitmap() }
+            Surface(
+                shape = RoundedCornerShape(12.dp), color = Ink.copy(alpha = 0.04f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+            ) {
+                androidx.compose.foundation.Image(
+                    bitmap = img,
+                    contentDescription = "后台虚拟屏实时画面",
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .onSizeChanged { frameBox = androidx.compose.ui.geometry.Size(it.width.toFloat(), it.height.toFloat()) }
+                        .pointerInput(bmp) {
+                            detectTapGestures { off ->
+                                val fw = com.chengyan.app.net.VirtualScreenManager.frameWidth()
+                                val fh = com.chengyan.app.net.VirtualScreenManager.frameHeight()
+                                if (fw <= 0 || fh <= 0 || frameBox.width <= 0f) return@detectTapGestures
+                                val sx = fw / frameBox.width
+                                val sy = fh / frameBox.height
+                                scope.launch {
+                                    com.chengyan.app.net.VirtualScreenManager.tap(
+                                        context, (off.x * sx).toInt(), (off.y * sy).toInt(),
+                                    )
+                                }
+                            }
+                        },
+                )
+            }
         }
         Text(
             "也可以直接对 AI 说：「用后台虚拟屏打开微信给我抢个红包」——它会自动 create/launch/操作/截图。",
@@ -876,21 +842,16 @@ private fun VScreenContent(context: android.content.Context) {
     }
 }
 
-/* ==================== USB 调试（USB Host 直连其他设备，完整 ADB） ==================== */
+/* ==================== ADB · USB（USB Host 直连其他设备，完整 ADB） ==================== */
 
-@androidx.compose.runtime.Composable
-private fun UsbAdbContent(context: android.content.Context) {
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var busy by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    var msg by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
-    var devs by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(listOf<String>()) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { devs = com.chengyan.app.net.UsbAdbManager.devices(context) }
+@Composable
+private fun UsbAdbSection(context: android.content.Context) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf("") }
+    var devs by remember { mutableStateOf(listOf<String>()) }
+    LaunchedEffect(Unit) { devs = com.chengyan.app.net.UsbAdbManager.devices(context) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text(
-            "用数据线把本机连到另一台开了 USB 调试的设备（手机/平板/电视/模拟器）：同一套 ADB 协议，功能与无线调试完全一致——授权后 shell 级控制对方、操控其应用。插入设备后点「扫描」。",
-            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
-        )
-        Spacer(Modifier.height(10.dp))
         TextButton(enabled = !busy, onClick = {
             busy = true
             devs = com.chengyan.app.net.UsbAdbManager.devices(context)

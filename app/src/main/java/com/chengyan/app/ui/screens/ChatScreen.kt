@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -656,35 +657,46 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
     var editSoulOpen by remember { mutableStateOf(false) }
     var editUserOpen by remember { mutableStateOf(false) }
 
-    // 智能滚动：流式输出时自动贴底跟随；用户向上滑动即停止跟随；↓ 或手动滚回底部恢复跟随
+    // 智能滚动：流式输出时自动贴底跟随；用户向上拖动即停止跟随；滚回底部或点 ↓ 恢复跟随
     val autoFollow = remember { mutableStateOf(true) }
     var lastFollowScrollMs by remember { mutableStateOf(0L) }
-    // 用户在流式跟随期间向上滑动 → 立即停止跟随（方向侦测，不用等滚动停下）
-    LaunchedEffect(listState) {
-        var lastFirst = listState.firstVisibleItemIndex
-        snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
-            if (listState.isScrollInProgress && idx < lastFirst) autoFollow.value = false
-            lastFirst = idx
-        }
-    }
-    // 滚动停止时：位于底部附近 → 恢复跟随
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (!listState.isScrollInProgress) {
+    var prevMsgCount by remember { mutableStateOf(msgs.size) }
+    val scrollScope = rememberCoroutineScope()
+
+    // 是否真的停在底部（用布局实测，不再依赖 autoFollow 这个"意图"标志）
+    val atBottom by remember {
+        derivedStateOf {
             val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            if (last >= info.totalItemsCount - 2) autoFollow.value = true
+            if (info.totalItemsCount == 0) true
+            else {
+                val last = info.visibleItemsInfo.lastOrNull()
+                last != null && last.index >= info.totalItemsCount - 1 &&
+                    (last.offset + last.size) <= info.viewportEndOffset + 48
+            }
         }
     }
-    // 流式跟随：只要跟随开启，内容增长就无条件贴底（可见项计数在快速流式下不可靠，
-    // 旧逻辑"距底部超过2条就不动"导致跟随卡死且 ↓ 永不出现——本次修正）
-    LaunchedEffect(msgs.size, msgs.lastOrNull()?.content?.length) {
-        // 🔴 贴底节流 ≥150ms：流式时 key 每 80ms 变，逐 tick 强制整列表重布局是重组风暴的一部分
+
+    // 用户手指拖动 → 立即停止跟随（只认 drag，不认程序触发的 scroll，避免互相打架）
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging) { if (dragging) autoFollow.value = false }
+
+    // 新消息产生 → 恢复跟随（用户刚发完消息就应该跟到最新）
+    LaunchedEffect(msgs.size) {
+        if (msgs.size > prevMsgCount) autoFollow.value = true
+        prevMsgCount = msgs.size
+    }
+
+    // 流式跟随：内容增长就贴底；流式期间限速 120ms（避免每 tick 强制整列表重布局），
+    // 本轮结束时（streaming=false）无条件做最后一次贴底 —— 修复"最后一个字看不到"。
+    val lastMsgId = msgs.lastOrNull()?.id
+    val lastMsgLen = msgs.lastOrNull()?.content?.length ?: 0
+    LaunchedEffect(lastMsgId, lastMsgLen, msgs.size, vm.streaming) {
+        if (!autoFollow.value || msgs.isEmpty()) return@LaunchedEffect
         val now = System.currentTimeMillis()
-        if (autoFollow.value && msgs.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0 &&
-            now - lastFollowScrollMs >= 150) {
-            lastFollowScrollMs = now
-            listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1, SCROLL_BOTTOM_OFFSET)
-        }
+        if (vm.streaming && now - lastFollowScrollMs < 120) return@LaunchedEffect
+        lastFollowScrollMs = now
+        val n = listState.layoutInfo.totalItemsCount
+        if (n > 0) listState.scrollToItem(n - 1, SCROLL_BOTTOM_OFFSET)
     }
 
     if (conv == null || msgs.isEmpty()) {
@@ -718,22 +730,23 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
                 )
             }
         }
-        if (!autoFollow.value) {
-            val scope = rememberCoroutineScope()
+        if (!atBottom) {
+            // ↓ 回到最新：点击后立即（snap，不做长动画）贴底，并恢复跟随。
+            // 旧实现用 animateScrollToItem + 1e6 偏移 → 动画距离过大，看起来"点了没反应"。
             Surface(
                 onClick = {
-                    autoFollow.value = true
-                    scope.launch {
-                        val target = listState.layoutInfo.totalItemsCount - 1
-                        if (target >= 0) listState.animateScrollToItem(target, SCROLL_BOTTOM_OFFSET)
+                    scrollScope.launch {
+                        val n = listState.layoutInfo.totalItemsCount
+                        if (n > 0) listState.scrollToItem(n - 1, SCROLL_BOTTOM_OFFSET)
+                        autoFollow.value = true
                     }
                 },
                 shape = androidx.compose.foundation.shape.CircleShape,
                 color = Card, shadowElevation = 4.dp, border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).size(36.dp)
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).size(38.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("↓", color = Ink2, fontSize = 16.sp)
+                    Text("↓", color = AccentInk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -825,8 +838,14 @@ private fun ComposerBar(vm: ChatViewModel) {
         androidx.activity.result.contract.ActivityResultContracts.GetContent()
     ) { uri -> if (uri != null) addUri(uri) }
     var showToolPicker by remember { mutableStateOf(false) }
+    // 工作区入口放在输入框（用户要求：不要再放设置里）
+    var showWorkspace by remember { mutableStateOf(false) }
+    var wsTick by remember { mutableStateOf(0) }
     if (showToolPicker) {
         ToolPickerSheet(vm, onDismiss = { showToolPicker = false })
+    }
+    if (showWorkspace) {
+        WorkspaceSheet(context, onDismiss = { showWorkspace = false }, onChanged = { wsTick++ })
     }
 
     fun doSend() {
@@ -903,6 +922,26 @@ private fun ComposerBar(vm: ChatViewModel) {
                         }
                         IconButton(onClick = { pickFile.launch("*/*") }) {
                             Icon(Icons.Rounded.AttachFile, "添加文档/文件", tint = Ink3)
+                        }
+                        // 工作区：直接放在输入框（默认应用内，可选手机任意文件夹）
+                        Surface(
+                            shape = RoundedCornerShape(50), color = Paper3,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                            modifier = Modifier.clickable { showWorkspace = true },
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("📁", fontSize = 11.sp)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    remember(wsTick) { com.chengyan.app.data.WorkspaceManager.displayName(context) },
+                                    fontSize = 11.sp, color = Ink2, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 88.dp),
+                                )
+                            }
                         }
                         // 工具选择器：勾选本对话暴露给 AI 的工具（内置/手机/MCP/连接器）
                         val toolsOn = vm.current?.enabledTools.orEmpty().isNotEmpty()
@@ -1037,6 +1076,69 @@ private fun AttachmentChip(a: com.chengyan.app.data.Attachment, onRemove: () -> 
             modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(18.dp).clickable { onRemove() }
         ) { Text("×", color = Paper, fontSize = 11.sp, modifier = Modifier.padding(2.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+    }
+}
+
+/**
+ * 工作区选择（输入框 📁 打开）。
+ * 工作区 = AI 文件工具（workspace: list/read/write/mkdir/delete）的根目录。
+ * 默认在应用私有目录；也可选手机任意文件夹（SAF 长期授权，重启仍有效）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceSheet(
+    context: android.content.Context,
+    onDismiss: () -> Unit,
+    onChanged: () -> Unit,
+) {
+    var tick by remember { mutableStateOf(0) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null && com.chengyan.app.data.WorkspaceManager.onPicked(context, uri)) {
+            tick++; onChanged()
+        }
+    }
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 26.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("工作区", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                Spacer(Modifier.weight(1f))
+                Text("完成", fontSize = 13.sp, color = AccentInk, modifier = Modifier.clickable { onDismiss() })
+            }
+            Text(
+                "AI 产出的文件（报告/笔记/代码/截图）都写进这里；workspace 工具的 list / read / write / mkdir / delete 也以此目录为根。",
+                fontSize = 12.sp, color = Ink3, lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp),
+            )
+            Spacer(Modifier.height(14.dp))
+            Surface(
+                Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Paper2,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+            ) {
+                Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(42.dp).background(AccentSoft, RoundedCornerShape(11.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("📁", fontSize = 18.sp) }
+                    Spacer(Modifier.width(13.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("当前工作区", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                        Text(
+                            remember(tick) { com.chengyan.app.data.WorkspaceManager.displayName(context) },
+                            fontSize = 12.sp, color = Ink3, maxLines = 2,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = { picker.launch(null) }, modifier = Modifier.fillMaxWidth().height(46.dp)) {
+                Text("选择手机文件夹…", fontSize = 14.sp)
+            }
+            TextButton(
+                onClick = { com.chengyan.app.data.WorkspaceManager.reset(context); tick++; onChanged() },
+                modifier = Modifier.align(Alignment.End),
+            ) { Text("恢复默认（应用内）", color = Ink3) }
+        }
     }
 }
 

@@ -55,7 +55,9 @@ object SkillManager {
             Skill(
                 id = d.name,
                 name = front["name"]?.takeIf { it.isNotBlank() } ?: d.name,
-                desc = (front["description"] ?: front["desc"] ?: "").trim('"', '\''),
+                // front 的值已由 splitFront→unescapeYaml 正确还原，不可再 trim 引号，
+                // 否则以引号开头/结尾的正常描述会被二次剥离。
+                desc = front["description"] ?: front["desc"] ?: "",
                 body = body,
                 enabled = prefs.getBoolean("en_${d.name}", true),
                 scripts = scripts,
@@ -84,6 +86,74 @@ object SkillManager {
     fun delete(ctx: Context, id: String): Boolean = runCatching {
         File(root(ctx), id).deleteRecursively()
     }.getOrDefault(false)
+
+    /**
+     * 从一份完整 SKILL.md 文本导入技能（市场下载 / 本地导入的统一入口）。
+     *
+     * 与 [save] 的区别：save 是手写三字段重新拼装；import 保留原文（frontmatter + 完整文档排版），
+     * 只从 frontmatter 读 name/description 用于列表与提示词，正文原样落盘 —— 这正是"能力导入"的核心。
+     *
+     * @param preferredId 目录名候选；为空时用 frontmatter.name，再退化为 import-<时间戳>
+     * @return 安装后的 skill id，失败抛异常由调用方捕获
+     */
+    fun importSkillMd(ctx: Context, mdText: String, preferredId: String = ""): String {
+        val (front, _) = splitFront(mdText)
+        val name = front["name"]?.takeIf { it.isNotBlank() } ?: preferredId
+        val base = (preferredId.ifBlank { name }).ifBlank { "import-${System.currentTimeMillis()}" }
+        val sid = base.trim().replace(Regex("[^a-zA-Z0-9_\u4e00-\u9fa5-]"), "-").take(48)
+        if (sid.isBlank()) throw IllegalArgumentException("技能名称无效或缺失")
+        val d = File(root(ctx), sid)
+        if (!d.isDirectory && !d.mkdirs()) throw IllegalStateException("无法创建技能目录")
+        File(d, "SKILL.md").writeText(mdText.removePrefix("\uFEFF"), Charsets.UTF_8)
+        return sid
+    }
+
+    /**
+     * 从 ZIP 流导入完整技能包（SKILL.md 在根或单层子目录，连同 scripts/ 一起解包）。
+     * 只解出 SKILL.md 与 scripts/ 下的文件，忽略其余，防止恶意路径穿越。
+     */
+    fun importSkillZip(ctx: Context, zipBytes: ByteArray, preferredId: String = ""): String {
+        val baseDir = File(ctx.cacheDir, "skill_unzip_${System.currentTimeMillis()}").apply { mkdirs() }
+        var skillMd: File? = null
+        var sourceDir: File? = null
+        try {
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name.replace('\\', '/')
+                    // 路径穿越防护：拒绝 .. 与绝对路径
+                    if (!entry.isDirectory && !name.startsWith("/") && !name.contains("..")) {
+                        val fileName = name.substringAfterLast('/')
+                        if (fileName.equals("SKILL.md", true)) {
+                            val out = File(baseDir, "SKILL.md")
+                            out.outputStream().use { zis.copyTo(it) }
+                            skillMd = out
+                            sourceDir = baseDir
+                        }
+                    }
+                    // scripts/ 下的文件（ZIP 内可能是 scripts/xxx 或 <dir>/scripts/xxx）
+                    if (!entry.isDirectory && name.contains("scripts/") && !name.contains("..") && !name.startsWith("/")) {
+                        val rel = name.substring(name.indexOf("scripts/"))
+                        val out = File(baseDir, rel)
+                        out.parentFile?.mkdirs()
+                        out.outputStream().use { zis.copyTo(it) }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            val md = skillMd ?: throw IllegalArgumentException("ZIP 内没有 SKILL.md")
+            val id = importSkillMd(ctx, md.readText(Charsets.UTF_8), preferredId)
+            val srcScripts = File(sourceDir, "scripts")
+            if (srcScripts.isDirectory) {
+                val dst = scriptDir(ctx, id).apply { mkdirs() }
+                srcScripts.listFiles()?.filter { it.isFile }?.forEach { it.copyTo(File(dst, it.name), true) }
+            }
+            return id
+        } finally {
+            runCatching { baseDir.deleteRecursively() }
+        }
+    }
 
     fun setEnabled(ctx: Context, id: String, on: Boolean) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean("en_$id", on).apply()
@@ -143,7 +213,7 @@ object SkillManager {
             val i = l.indexOf(':')
             if (i > 0) {
                 val k = l.substring(0, i).trim().lowercase()
-                if (k.isNotBlank()) front[k] = l.substring(i + 1).trim().trim('"', '\'')
+                if (k.isNotBlank()) front[k] = unescapeYaml(l.substring(i + 1).trim())
             }
         }
         return front to body
@@ -152,4 +222,23 @@ object SkillManager {
     /** YAML 值转义：用双引号包裹并转义内部引号与反斜杠。 */
     private fun escYaml(v: String): String =
         "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") + "\""
+
+    /**
+     * YAML 值反转义 —— 与 [escYaml] 严格互逆（QA 回归修复）。
+     * - 双引号包裹：去首尾引号，先还原 `\"`→`"`，再还原 `\\`→`\`（顺序不能反，否则 `\\"` 会错）；
+     * - 单引号包裹：按 YAML 语义保留反斜杠字面量，只去首尾引号；
+     * - 裸值：原样返回（兼容历史未加引号的 SKILL.md）。
+     */
+    private fun unescapeYaml(raw: String): String {
+        val v = raw.trim()
+        if (v.length >= 2 && v.first() == '"' && v.last() == '"') {
+            return v.substring(1, v.length - 1)
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\")
+        }
+        if (v.length >= 2 && v.first() == '\'' && v.last() == '\'') {
+            return v.substring(1, v.length - 1)
+        }
+        return v
+    }
 }

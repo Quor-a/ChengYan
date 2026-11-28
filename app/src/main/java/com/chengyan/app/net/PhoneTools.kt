@@ -204,7 +204,7 @@ object PhoneTools {
         })
         domain("phone_screen", "屏幕：read 读取当前前台应用与屏幕可见文本 / back 返回键 / home 主页 / recents 最近任务（需用户在设置「系统能力」中启用澄言屏幕服务）", listOf("read", "back", "home", "recents"), buildJsonObject { })
         domain("phone_sys", "系统能力：shizuku_grant 通过 Shizuku（shell 级）授予本应用被系统限制的权限，如 READ_SMS/SEND_SMS/READ_CALL_LOG（需已安装并授权 Shizuku）", listOf("shizuku_grant"), buildJsonObject { })
-        domain("workspace", "工作区：AI 文件根目录（用户可在设置选择手机任意文件夹，默认应用内）。list 列目录 / read 读文件 / write 写文件 / mkdir 建目录 / delete 删除，path 为相对工作区路径", listOf("list", "read", "write", "mkdir", "delete"), buildJsonObject {
+        domain("workspace", "工作区：AI 文件根目录（用户可在输入框选择手机任意文件夹，默认应用内）。list 列目录 / read 读文件 / write 写文件 / mkdir 建目录 / delete 删除，path 为相对工作区路径", listOf("list", "read", "write", "mkdir", "delete"), buildJsonObject {
             put("path", buildJsonObject { put("type", "string"); put("description", "相对路径，如 reports/周报.md；read 默认 index.md 可省略") })
             put("content", buildJsonObject { put("type", "string"); put("description", "write 时必需") })
         })
