@@ -31,7 +31,27 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun A2uiSurface(surface: A2uiParser.Surface, onAction: (label: String, action: org.json.JSONObject) -> Unit) {
-    Surface_(surface, "root", onAction)
+    // 面板外壳（v1.9.43）：用户截图里两个 a2ui 面板位置是**一大片空白**，
+    // 无法判断「面板渲染了但内容是空的」还是「根本没渲染」。
+    // 加一层带边框的容器 + 面板标识，任何情况下都能看见"这里有一个界面面板"。
+    androidx.compose.material3.Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Paper2.copy(alpha = 0.6f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("界面面板", fontSize = 10.sp, color = Ink4)
+                if (surface.surfaceId.isNotBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("· ${surface.surfaceId}", fontSize = 9.sp, color = Ink4.copy(alpha = 0.75f))
+                }
+            }
+            Spacer(Modifier.height(7.dp))
+            Surface_(surface, "root", onAction)
+        }
+    }
 }
 
 @Composable

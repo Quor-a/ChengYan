@@ -609,6 +609,30 @@ private fun AttachmentBubble(a: com.chengyan.app.data.Attachment) {
 
 /* ==================== ui-card 富卡片渲染 ==================== */
 /** 卡片渲染：note/list/kv/action/code —— 与 parseComponentSpec 协议对应。 */
+/**
+ * 状态徽章文案本地化。
+ *
+ * 模型几乎总是直接给 `ok` / `err` / `warn` 这种英文枚举（对照用户截图：
+ * 徽章上写的就是 "ok"、"err"、"warn"，中文界面里非常突兀）。
+ * 颜色仍按**原值**判定（见调用点的 fg 计算），这里只负责显示文案。
+ */
+private fun statusLabel(state: String): String {
+    val s = state.trim().lowercase()
+    return when {
+        s == "ok" || s == "on" || s == "true" || s == "yes" || s == "up" || s == "okay" -> "正常"
+        s == "err" || s == "error" || s == "fail" || s == "failed" ||
+            s == "false" || s == "no" || s == "down" -> "异常"
+        s == "warn" || s == "warning" || s == "degraded" -> "警告"
+        s == "pending" || s == "waiting" || s == "todo" -> "待处理"
+        s == "running" || s == "loading" || s == "busy" || s == "working" -> "进行中"
+        s == "done" || s == "success" || s == "finished" || s == "complete" -> "完成"
+        s == "off" || s == "disabled" -> "关闭"
+        s == "enabled" || s == "active" -> "已启用"
+        s == "idle" -> "空闲"
+        else -> state.ifBlank { "—" }
+    }
+}
+
 @Composable
 private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
     val accent = if (card.tone == "accent" || card.tone == "warn") AccentInk else Ink2
@@ -708,9 +732,28 @@ private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
                     }
                 }
                 com.chengyan.app.data.UiCardParser.Kind.ACTION -> {
-                    if (card.body.isNotBlank()) Text(card.body, fontSize = 13.sp, color = Ink)
-                    card.actions.forEach { a ->
-                        Text("▸ $a", fontSize = 12.sp, color = accent, modifier = Modifier.padding(top = 4.dp))
+                    // action 卡 = 「可选项」，不是一段带箭头的文本（旧版渲染成 `▸ 选项一` 列表，
+                    // 看着像正文缩进，用户完全认不出这是可以点的操作）。这里按按钮呈现。
+                    if (card.body.isNotBlank()) Text(card.body, fontSize = 13.sp, color = Ink, lineHeight = 20.sp)
+                    if (card.actions.isNotEmpty()) {
+                        if (card.body.isNotBlank()) Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            card.actions.forEach { a ->
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = accent.copy(alpha = 0.13f),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                                ) {
+                                    Text(
+                                        a, fontSize = 12.sp, color = accent, fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 com.chengyan.app.data.UiCardParser.Kind.METRIC -> {
@@ -744,7 +787,7 @@ private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
                             }
                             Surface(shape = RoundedCornerShape(20.dp), color = fg.copy(alpha = 0.13f)) {
                                 Text(
-                                    st.state, fontSize = 10.sp, color = fg, fontWeight = FontWeight.Medium,
+                                    statusLabel(st.state), fontSize = 10.sp, color = fg, fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                                 )
                             }

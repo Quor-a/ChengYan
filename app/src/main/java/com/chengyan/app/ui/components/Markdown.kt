@@ -3,6 +3,7 @@ package com.chengyan.app.ui.components
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -37,20 +38,57 @@ import androidx.compose.foundation.gestures.detectTapGestures
 sealed interface MdNode {
     data class Para(val spans: List<MdSpan>, val isHeading: Int = 0) : MdNode
     data class Quote(val lines: List<String>) : MdNode
-    data class ListBlock(val ordered: Boolean, val items: List<List<MdSpan>>, val tasks: List<Boolean?> = emptyList()) : MdNode
+
+    /**
+     * 列表块。**v1.9.43 起带层级**。
+     *
+     * 旧实现 `items: List<List<MdSpan>>` 把缩进整段吃掉（正则 `^\s*` 丢弃缩进），
+     * 于是「- B /  - B1」渲染成同级两个点，「1. A / 1. 嵌套 / 2. B」被拍平成
+     * 1.2.3.4 连续编号 —— 用户测试台里一眼可见。
+     */
+    data class ListBlock(val items: List<ListItem>) : MdNode
+
     data class Code(val lang: String, val code: String) : MdNode
-    data class Table(val header: List<List<MdSpan>>, val rows: List<List<List<MdSpan>>>) : MdNode
+
+    /** 表格。aligns 来自分隔行里的 `:`（0=左 1=中 2=右）。 */
+    data class Table(
+        val header: List<List<MdSpan>>,
+        val rows: List<List<List<MdSpan>>>,
+        val aligns: List<Int> = emptyList(),
+    ) : MdNode
+
+    /** 块级公式 `$$ … $$`（KaTeX 渲染）。 */
+    data class MathBlock(val tex: String) : MdNode
+
     data class Image(val url: String, val alt: String) : MdNode
     data object Rule : MdNode
 }
+
+/** 列表项：层级 + 是否有序 + 该层内的序号 + 任务态。 */
+data class ListItem(
+    val spans: List<MdSpan>,
+    val level: Int = 0,
+    val ordered: Boolean = false,
+    val number: Int = 1,
+    val task: Boolean? = null,
+)
 
 sealed interface MdSpan {
     data class Text(val text: String) : MdSpan
     data class Bold(val inner: String) : MdSpan
     data class Italic(val inner: String) : MdSpan
+    data class BoldItalic(val inner: String) : MdSpan
     data class Strike(val inner: String) : MdSpan
+    data class Underline(val inner: String) : MdSpan
+    data class Sub(val inner: String) : MdSpan
+    data class Sup(val inner: String) : MdSpan
+    data class Mark(val inner: String) : MdSpan
     data class Code(val inner: String) : MdSpan
+
+    /** 行内公式 `$…$`（渲染为 Unicode 数学排版，不换行）。 */
+    data class Math(val tex: String) : MdSpan
     data class Link(val label: String, val url: String) : MdSpan
+    data object LineBreak : MdSpan
 }
 
 /** 先按代码块切分，其余行按行级语法解析（输入均为纯文本，不解析 HTML，天然安全）。 */
@@ -110,11 +148,42 @@ fun parseMarkdown(src: String): List<MdNode> {
             flush()
             fun cells(l: String) = l.trim().trim('|').split('|').map { joinSpans(listOf(it.trim())) }
             val header = cells(line)
+            // 对齐：分隔行里的 `:` 位置（:-- 左 / :--: 中 / --: 右）
+            val aligns = lines[i + 1].trim().trim('|').split('|').map { s ->
+                val t = s.trim()
+                when {
+                    t.startsWith(":") && t.endsWith(":") -> 1
+                    t.endsWith(":") -> 2
+                    else -> 0
+                }
+            }
             var j = i + 2
             val rows = mutableListOf<List<List<MdSpan>>>()
             while (j < lines.size && lines[j].trimStart().startsWith("|")) { rows += cells(lines[j]); j++ }
-            nodes += MdNode.Table(header, rows)
+            nodes += MdNode.Table(header, rows, aligns)
             i = j; continue
+        }
+        // 块级公式 $$ … $$（单行 `$$x$$` 或跨多行；跨行时逐行拼到收尾的 $$）
+        if (line.trimStart().startsWith("$$")) {
+            flush()
+            val t = line.trim()
+            if (t.length > 4 && t.endsWith("$$")) {
+                nodes += MdNode.MathBlock(t.removePrefix("$$").removeSuffix("$$").trim())
+                i++; continue
+            }
+            val sb = StringBuilder()
+            t.removePrefix("$$").trim().takeIf { it.isNotEmpty() }?.let { sb.append(it).append('\n') }
+            i++
+            while (i < lines.size) {
+                val l = lines[i].trim()
+                if (l == "$$" || l.endsWith("$$")) {
+                    l.removeSuffix("$$").takeIf { it.isNotEmpty() }?.let { sb.append(it) }
+                    i++; break
+                }
+                sb.append(lines[i]).append('\n'); i++
+            }
+            nodes += MdNode.MathBlock(sb.toString().trim())
+            continue
         }
         if (Regex("^\\s*>\\s?").containsMatchIn(line)) {
             flush()
@@ -124,28 +193,37 @@ fun parseMarkdown(src: String): List<MdNode> {
             }
             nodes += MdNode.Quote(q); continue
         }
-        val listItem = Regex("^\\s*([-*+]|\\d+[.)])\\s+(.*)").find(line)
+        // 列表：**保留缩进层级**（旧正则 `^\s*` 把缩进吃掉 → 嵌套变同级、序号被拍平）
+        val listItem = Regex("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)").find(line)
         if (listItem != null) {
             flush()
-            val ordered = listItem.groupValues[1].first().isDigit()
-            val items = mutableListOf(listItem.groupValues[2])
-            i++
+            val items = mutableListOf<ListItem>()
+            val counters = HashMap<Int, Int>()   // level → 该层当前序号
             while (i < lines.size) {
-                val m2 = Regex("^\\s*([-*+]|\\d+[.)])\\s+(.*)").find(lines[i]) ?: break
-                items += m2.groupValues[2]; i++
-            }
-            // 任务列表：[ ] 未完成 / [x] 已完成（前缀摘除，渲染为状态徽标）
-            val tasks = items.map {
+                val m2 = Regex("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)").find(lines[i]) ?: break
+                val indent = m2.groupValues[1].replace("\t", "    ").length
+                val level = (indent / 2).coerceIn(0, 6)
+                val marker = m2.groupValues[2]
+                val ordered = marker.first().isDigit()
+                var body = m2.groupValues[3]
+                var task: Boolean? = null
                 when {
-                    it.startsWith("[ ] ") || it.startsWith("[ ]\t") -> false
-                    it.startsWith("[x] ") || it.startsWith("[X] ") || it.startsWith("[x]\t") -> true
-                    else -> null
+                    body.startsWith("[ ] ") || body.startsWith("[ ]\t") ->
+                        { task = false; body = body.substring(4).trim() }
+                    body.startsWith("[x] ") || body.startsWith("[X] ") ||
+                        body.startsWith("[x]\t") || body.startsWith("[X]\t") ->
+                        { task = true; body = body.substring(4).trim() }
                 }
+                // 更深层级重新从 1 开始
+                counters.keys.filter { it > level }.forEach { counters.remove(it) }
+                val n = if (ordered) {
+                    marker.dropLast(1).toIntOrNull() ?: ((counters[level] ?: 0) + 1)
+                } else (counters[level] ?: 0) + 1
+                counters[level] = n
+                items += ListItem(joinSpans(listOf(body)), level, ordered, n, task)
+                i++
             }
-            val cleaned = items.mapIndexed { k, it ->
-                if (tasks[k] != null) it.substring(4).trim() else it
-            }
-            nodes += MdNode.ListBlock(ordered, cleaned.map { joinSpans(listOf(it)) }, tasks); continue
+            nodes += MdNode.ListBlock(items); continue
         }
         if (line.isBlank()) { flush(); i++; continue }
         para += line; i++
@@ -154,33 +232,156 @@ fun parseMarkdown(src: String): List<MdNode> {
     return nodes
 }
 
-/** 行内解析：`code`、**bold**、*italic*、[text](url)。 */
+/**
+ * 行内解析：手写扫描器（v1.9.43 重写）。
+ *
+ * 旧实现是一条大正则 `(`code`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[..](url))`，
+ * 天生只能覆盖 5 种语法。用户测试台里失效的 **删除线以外的全部**：
+ *   `<ins>下划线</ins>`、`H<sub>2</sub>O`、`x<sup>2</sup>`、`==高亮==`、`$E=mc^2$`
+ * 正则一条都不认，于是原样铺在正文里。
+ *
+ * 现在改成逐字符扫描，支持：
+ *  · `` `code` ``（支持多反引号围栏）
+ *  · `***粗斜体***` / `**粗体**` / `*斜体*`
+ *  · `~~删除线~~`
+ *  · `==高亮==`
+ *  · HTML 内联子集：`<ins> <u> <b> <i> <del> <s> <sub> <sup> <mark> <code> <br>`
+ *  · `$行内公式$`（渲染为 Unicode 数学排版）
+ *  · `[label](http…)`
+ */
 fun joinSpans(lines: List<String>): List<MdSpan> {
     val text = lines.joinToString("\n")
-    val spans = mutableListOf<MdSpan>()
-    val regex = Regex("(`[^`]+`|\\*\\*[^*]+\\*\\*|~~[^~]+~~|\\*[^*\\n]+\\*|\\[[^]]+]\\(https?://[^)\\s]+\\))")
-    var last = 0
-    for (m in regex.findAll(text)) {
-        if (m.range.first > last) spans += MdSpan.Text(text.substring(last, m.range.first))
-        val t = m.value
-        spans += when {
-            t.startsWith("`") -> MdSpan.Code(t.trim('`'))
-            t.startsWith("**") -> MdSpan.Bold(t.trim('*'))
-            t.startsWith("~~") -> MdSpan.Strike(t.trim('~'))
-            t.startsWith("*") -> MdSpan.Italic(t.trim('*'))
-            else -> {
-                // 🔴 防御性解析：极端畸形输入下 matchEntire 可能为 null，
-                //    旧代码 !! 直接抛 NPE 会让整条消息 Markdown 渲染崩溃（"渲染不了"）。
-                //    降级为纯文本 span，保证任何输入都能安全渲染。
-                val mm = Regex("\\[([^]]+)]\\((https?://[^)\\s]+)\\)").matchEntire(t)
-                if (mm != null) MdSpan.Link(mm.groupValues[1], mm.groupValues[2])
-                else MdSpan.Text(t)
+    if (text.isEmpty()) return emptyList()
+    val out = mutableListOf<MdSpan>()
+    val sb = StringBuilder()
+    fun flush() {
+        if (sb.isNotEmpty()) {
+            out += MdSpan.Text(sb.toString())
+            sb.setLength(0)
+        }
+    }
+
+    fun unclosed(): Nothing? = null
+
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+
+        // ── 行内代码（支持 `` 包裹含反引号的内容）──
+        if (c == '`') {
+            var n = 0
+            while (i + n < text.length && text[i + n] == '`') n++
+            val fence = "`".repeat(n)
+            val end = text.indexOf(fence, i + n)
+            if (end > i) {
+                flush(); out += MdSpan.Code(text.substring(i + n, end)); i = end + n; continue
             }
         }
-        last = m.range.last + 1
+
+        // ── 行内公式 $…$（前面是反斜杠则按字面处理；不跨行）──
+        if (c == '$' && (i == 0 || text[i - 1] != '\\')) {
+            val nxt = text.getOrNull(i + 1)
+            if (nxt != null && nxt != '$' && !nxt.isWhitespace()) {
+                val end = text.indexOf('$', i + 1)
+                if (end > i + 1) {
+                    val body = text.substring(i + 1, end)
+                    if (!body.contains('\n') && body.isNotBlank()) {
+                        flush(); out += MdSpan.Math(body); i = end + 1; continue
+                    }
+                }
+            }
+        }
+
+        // ── HTML 内联标签子集（只认白名单，其余按字面输出）──
+        if (c == '<') {
+            val close = text.indexOf('>', i + 1)
+            if (close > i && close - i <= 12) {
+                val tag = text.substring(i + 1, close).trim()
+                val lower = tag.lowercase()
+                val name = lower.removePrefix("/").substringBefore(' ').trim()
+                if (lower == "br" || lower == "br/" || lower == "br /") {
+                    flush(); out += MdSpan.LineBreak; i = close + 1; continue
+                }
+                val known = setOf("ins", "u", "sub", "sup", "mark", "b", "i", "del", "s", "code")
+                if (!lower.startsWith("/") && name in known) {
+                    val endTag = "</$name>"
+                    val endIdx = text.indexOf(endTag, close + 1, ignoreCase = true)
+                    if (endIdx > close) {
+                        val inner = text.substring(close + 1, endIdx)
+                        flush()
+                        out += when (name) {
+                            "ins", "u" -> MdSpan.Underline(inner)
+                            "sub" -> MdSpan.Sub(inner)
+                            "sup" -> MdSpan.Sup(inner)
+                            "mark" -> MdSpan.Mark(inner)
+                            "b" -> MdSpan.Bold(inner)
+                            "i" -> MdSpan.Italic(inner)
+                            "del", "s" -> MdSpan.Strike(inner)
+                            else -> MdSpan.Code(inner)
+                        }
+                        i = endIdx + endTag.length; continue
+                    }
+                }
+            }
+        }
+
+        // ── *** 粗斜体 / ** 粗体 / * 斜体 ──
+        if (c == '*') {
+            if (text.startsWith("***", i)) {
+                val end = text.indexOf("***", i + 3)
+                if (end > i + 3) {
+                    flush(); out += MdSpan.BoldItalic(text.substring(i + 3, end)); i = end + 3; continue
+                }
+            }
+            if (text.startsWith("**", i)) {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    flush(); out += MdSpan.Bold(text.substring(i + 2, end)); i = end + 2; continue
+                }
+            }
+            val end = text.indexOf('*', i + 1)
+            if (end > i + 1) {
+                val inner = text.substring(i + 1, end)
+                if (!inner.contains('\n') && inner.isNotBlank()) {
+                    flush(); out += MdSpan.Italic(inner); i = end + 1; continue
+                }
+            }
+        }
+
+        // ── ~~删除线~~ ──
+        if (c == '~' && text.startsWith("~~", i)) {
+            val end = text.indexOf("~~", i + 2)
+            if (end > i + 2) {
+                flush(); out += MdSpan.Strike(text.substring(i + 2, end)); i = end + 2; continue
+            }
+        }
+
+        // ── ==高亮== ──
+        if (c == '=' && text.startsWith("==", i)) {
+            val end = text.indexOf("==", i + 2)
+            if (end > i + 2) {
+                flush(); out += MdSpan.Mark(text.substring(i + 2, end)); i = end + 2; continue
+            }
+        }
+
+        // ── [label](http…) 链接 ──
+        if (c == '[') {
+            val rb = text.indexOf(']', i + 1)
+            if (rb > i && rb + 1 < text.length && text[rb + 1] == '(') {
+                val rp = text.indexOf(')', rb + 2)
+                if (rp > rb) {
+                    val url = text.substring(rb + 2, rp).trim()
+                    if (url.startsWith("http")) {
+                        flush(); out += MdSpan.Link(text.substring(i + 1, rb), url); i = rp + 1; continue
+                    }
+                }
+            }
+        }
+
+        sb.append(c); i++
     }
-    if (last < text.length) spans += MdSpan.Text(text.substring(last))
-    return spans
+    flush()
+    return out
 }
 
 @Composable
@@ -203,18 +404,34 @@ private fun MdNodeView(node: MdNode) {
                 4, 5, 6 -> MaterialTheme.typography.bodyMedium
                 else -> MaterialTheme.typography.bodyMedium
             }
-            // 链接命中检测：偏移累计出 Link span 的字符区间
+            // 链接命中检测：偏移累计出 Link span 的字符区间。
+            // ⚠️ 必须用**渲染后**的长度：公式 span 的原文 `\frac{a}{b}` 会变成 `(a)/(b)`，
+            //    长度不同 → 用 inner.length 会让后面的链接命中区间整体错位。
             val ctx = androidx.compose.ui.platform.LocalContext.current
             var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
             val links = remember(node.spans) {
-                var off = 0; node.spans.flatMap { s ->
+                var off = 0
+                node.spans.flatMap { s ->
                     when (s) {
-                        is MdSpan.Link -> { val r = off..(off + s.label.length); off += s.label.length; listOf(r to s.url) }
+                        is MdSpan.Link -> {
+                            val r = off..(off + s.label.length)
+                            off += s.label.length
+                            listOf(r to s.url)
+                        }
                         is MdSpan.Text -> { off += s.text.length; emptyList() }
                         is MdSpan.Bold -> { off += s.inner.length; emptyList() }
                         is MdSpan.Italic -> { off += s.inner.length; emptyList() }
+                        is MdSpan.BoldItalic -> { off += s.inner.length; emptyList() }
                         is MdSpan.Strike -> { off += s.inner.length; emptyList() }
+                        is MdSpan.Underline -> { off += s.inner.length; emptyList() }
+                        is MdSpan.Sub -> { off += s.inner.length; emptyList() }
+                        is MdSpan.Sup -> { off += s.inner.length; emptyList() }
+                        is MdSpan.Mark -> { off += s.inner.length; emptyList() }
                         is MdSpan.Code -> { off += s.inner.length; emptyList() }
+                        is MdSpan.Math -> {
+                            off += MathUnicode.inline(s.tex).length; emptyList()
+                        }
+                        MdSpan.LineBreak -> { off += 1; emptyList() }
                     }
                 }
             }
@@ -241,22 +458,39 @@ private fun MdNodeView(node: MdNode) {
             Text(buildAnnotated(joinSpans(node.lines)), style = MaterialTheme.typography.bodyMedium,
                 color = Ink2, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
         }
+        // 列表：按 item.level 缩进；有序号按**本层**计数（旧版用全局 idx+1，嵌套项把序号顶乱）
         is MdNode.ListBlock -> Column(Modifier.padding(vertical = 3.dp)) {
-            node.items.forEachIndexed { idx, item ->
-                Row(Modifier.padding(vertical = 1.dp)) {
-                    val task = node.tasks.getOrNull(idx)
-                    if (task != null) {
-                        Text(if (task) "☑ " else "☐ ", fontSize = 15.sp, color = if (task) Ok else Ink4)
-                    } else {
-                        Text(if (node.ordered) "${idx + 1}. " else "•  ",
-                            style = MaterialTheme.typography.bodyMedium, color = Accent)
+            node.items.forEach { item ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(start = (item.level * 18).dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(Modifier.widthIn(min = 22.dp)) {
+                        when {
+                            item.task != null -> Text(
+                                if (item.task) "☑" else "☐", fontSize = 14.sp,
+                                color = if (item.task) Ok else Ink4,
+                            )
+                            item.ordered -> Text(
+                                "${item.number}.", fontSize = 13.sp, color = Accent,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            item.level == 0 -> Text("•", fontSize = 14.sp, color = Accent)
+                            else -> Text("◦", fontSize = 14.sp, color = Accent.copy(alpha = 0.65f))
+                        }
                     }
-                    Text(buildAnnotated(item), style = MaterialTheme.typography.bodyMedium,
-                        color = if (task == true) Ink4 else Color.Unspecified)
+                    Text(
+                        buildAnnotated(item.spans),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (item.task == true) Ink4 else Color.Unspecified,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
         is MdNode.Table -> TableView(node)
+        is MdNode.MathBlock -> MathView(node.tex)
         is MdNode.Image -> MdImage(node)
         is MdNode.Code -> CodeBlock(node.lang, node.code)
         MdNode.Rule -> Box(
@@ -266,27 +500,91 @@ private fun MdNodeView(node: MdNode) {
     }
 }
 
-/** 表格：横向可滚动的网格 + 头行强调底色。 */
+/**
+ * 表格：横向可滚动的网格 + 头行强调 + 对齐 + 斑马纹。
+ *
+ * 🔴 旧实现**整张表渲染成 0 宽、完全看不见**（用户测试台「四、表格（含对齐）」下面是空白）：
+ *   `Row { Text(Modifier.weight(1f, false).widthIn(min = 100.dp)) }` 外层套了
+ *   `horizontalScroll` —— 滚动容器给子项的约束是 `maxWidth = Infinity`，
+ *   Compose 的 `weight` 在无界主轴下算出来的份额是 **0**，`widthIn(min=100)` 又被
+ *   外层 weight 的 `Constraints.fixedWidth(0)` 吃住，最终每个单元格宽度 = 0 → 全表不可见。
+ *   修法：不用 weight，按列内容长度预算固定列宽（clamp 84~200dp），再用横向滚动兜住宽表。
+ */
 @Composable
 private fun TableView(t: MdNode.Table) {
-    Column(Modifier.padding(vertical = 6.dp).horizontalScroll(rememberScrollState())) {
-        Row {
-            t.header.forEach { cell ->
-                Text(buildAnnotated(cell), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink,
-                    modifier = Modifier.weight(1f, false).widthIn(min = 100.dp).background(Paper2).padding(8.dp))
+    val cols = t.header.size
+    if (cols == 0) return
+    fun spanLen(cell: List<MdSpan>): Int = cell.sumOf { plainText(it).length }
+    val widths = remember(t) {
+        (0 until cols).map { c ->
+            var maxLen = 0
+            t.header.getOrNull(c)?.let { maxLen = maxOf(maxLen, spanLen(it)) }
+            t.rows.forEach { r -> r.getOrNull(c)?.let { maxLen = maxOf(maxLen, spanLen(it)) } }
+            (maxLen * 13).coerceIn(84, 200).dp
+        }
+    }
+    fun alignOf(c: Int): Alignment = when (t.aligns.getOrNull(c) ?: 0) {
+        1 -> Alignment.TopCenter
+        2 -> Alignment.TopEnd
+        else -> Alignment.TopStart
+    }
+    Column(
+        Modifier.padding(vertical = 8.dp)
+            .border(1.dp, Line, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(8.dp))
+            .horizontalScroll(rememberScrollState())
+    ) {
+        Row(Modifier.background(Paper2)) {
+            t.header.forEachIndexed { c, cell ->
+                Box(
+                    Modifier.width(widths.getOrElse(c) { 100.dp })
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    contentAlignment = alignOf(c),
+                ) {
+                    Text(
+                        buildAnnotated(cell), fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold, color = Ink,
+                    )
+                }
             }
         }
         androidx.compose.material3.HorizontalDivider(color = Line)
         t.rows.forEachIndexed { rIdx, row ->
-            Row {
-                row.forEach { cell ->
-                    Text(buildAnnotated(cell), fontSize = 12.sp, color = Ink2,
-                        modifier = Modifier.weight(1f, false).widthIn(min = 100.dp).padding(8.dp))
+            Row(
+                Modifier.background(if (rIdx % 2 == 1) Paper2.copy(alpha = 0.45f) else Color.Transparent)
+            ) {
+                row.forEachIndexed { c, cell ->
+                    Box(
+                        Modifier.width(widths.getOrElse(c) { 100.dp })
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        contentAlignment = alignOf(c),
+                    ) {
+                        Text(buildAnnotated(cell), fontSize = 12.sp, color = Ink2)
+                    }
                 }
             }
-            if (rIdx < t.rows.size - 1) androidx.compose.material3.HorizontalDivider(color = Line.copy(alpha = 0.4f))
+            if (rIdx < t.rows.size - 1) {
+                androidx.compose.material3.HorizontalDivider(color = Line.copy(alpha = 0.35f))
+            }
         }
     }
+}
+
+/** 取 span 的纯文本（表格列宽估算 / 标题兜底用）。 */
+private fun plainText(s: MdSpan): String = when (s) {
+    is MdSpan.Text -> s.text
+    is MdSpan.Bold -> s.inner
+    is MdSpan.Italic -> s.inner
+    is MdSpan.BoldItalic -> s.inner
+    is MdSpan.Strike -> s.inner
+    is MdSpan.Underline -> s.inner
+    is MdSpan.Sub -> s.inner
+    is MdSpan.Sup -> s.inner
+    is MdSpan.Mark -> s.inner
+    is MdSpan.Code -> s.inner
+    is MdSpan.Math -> s.tex
+    is MdSpan.Link -> s.label
+    MdSpan.LineBreak -> " "
 }
 
 /** Markdown 图片：http(s) 位图下载（降采样，缓存按 url）。 */
@@ -407,7 +705,7 @@ private fun CodeBlock(lang: String, code: String) {
         }
         if (inlinePreview && (isHtml || isCss)) {
             val html = if (isCss) cssHarness(code) else code
-            HtmlPreview(html, Modifier.fillMaxWidth().height(260.dp))
+            HtmlPreview(html, Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
         }
         if (!isMermaid || mermaidAsCode) {
@@ -420,7 +718,16 @@ private fun CodeBlock(lang: String, code: String) {
                 modifier = (
                     Modifier
                         // heightIn 必须在 verticalScroll 之前：先收住高度，滚动组件才不会拿到无限约束（否则必崩）
-                        .heightIn(max = if (expanded || !isLong) 4000.dp else 170.dp)
+                        .heightIn(
+                            max = when {
+                                expanded -> 4000.dp
+                                // a2ui / ui-card / cards 的 JSON 常常是**一整行**：自动换行后
+                                // 会撑出七八百 dp 的深色墙（用户截图里那块"空白"就是它）。
+                                isDataBlob -> 200.dp
+                                isLong -> 170.dp
+                                else -> 4000.dp
+                            }
+                        )
                         .verticalScroll(rememberScrollState())
                         .fillMaxWidth()
                         .then(
@@ -480,7 +787,7 @@ private fun CodeBlock(lang: String, code: String) {
                         )
                     }
                     Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp))) {
-                        HtmlPreview(code, Modifier.fillMaxSize())
+                        HtmlPreview(code, Modifier.fillMaxSize(), autoHeight = false)
                     }
                 }
             }
@@ -488,40 +795,81 @@ private fun CodeBlock(lang: String, code: String) {
     }
 }
 
-/** HTML 渲染预览：WebView 加载。源码落缓存文件按 file:// 打开——外部 CDN/SDK 等网络资源可正常解析加载。 */
+/**
+ * HTML 渲染预览。
+ *
+ * 🔴 用户截图里 HTML 围栏是**一整块纯白**（15 张图里第 12 张），两个原因叠在一起：
+ *  ① 旧实现写缓存文件再 `loadUrl("file://…")` —— targetSdk 30+ 起 WebView 对
+ *     file:// 主文档有严格限制，很多 ROM 直接给空白页；
+ *  ② `setBackgroundColor(WHITE)` 把 WebView 刷成白底，所以"加载失败"看起来就是一块白。
+ * 修法：`loadDataWithBaseURL` 直接喂字符串（等于 https 源，相对路径与 CDN 都正常）、
+ * 透明背景、并把片段的 `<div>` 自动包成完整文档。高度由页面回报，卡片不会留白。
+ */
 @Composable
-private fun HtmlPreview(code: String, modifier: Modifier = Modifier) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    // 稳定缓存文件名（内容哈希），避免每次重组重复写盘。
-    // 🔴 写盘移出组合（remember 计算块是主线程同步 IO），改为 LaunchedEffect + 就绪标志。
-    val file = remember(code) {
-        java.io.File(ctx.cacheDir, "html_preview_" + Integer.toHexString(code.hashCode()) + ".html")
-    }
-    var htmlReady by remember(code) { mutableStateOf(false) }
-    LaunchedEffect(code) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { file.writeText(code) }
-        htmlReady = true
-    }
+private fun HtmlPreview(code: String, modifier: Modifier = Modifier, autoHeight: Boolean = true) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var hPx by remember(code) { mutableIntStateOf(220) }
+    val doc = remember(code) { wrapHtmlDoc(code) }
     androidx.compose.ui.viewinterop.AndroidView(
-        factory = {
-            android.webkit.WebView(it).apply {
+        factory = { c ->
+            android.webkit.WebView(c).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true          // localStorage/sessionStorage（SDK 常用）
-                settings.allowFileAccess = true            // file:// 页面自身
                 settings.loadWithOverviewMode = true
                 settings.useWideViewPort = true
-                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW // https 页面允许 http 资源
+                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 settings.mediaPlaybackRequiresUserGesture = false
-                setBackgroundColor(android.graphics.Color.WHITE)
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                webChromeClient = object : android.webkit.WebChromeClient() {
+                    override fun onReceivedTitle(view: android.webkit.WebView?, title: String?) {
+                        val t = title?.trim().orEmpty().removePrefix("H")
+                        t.toIntOrNull()?.let { px -> view?.post { if (px > hPx) hPx = px } }
+                    }
+                }
+                tag = doc.hashCode()
+                loadDataWithBaseURL("https://cy.local/", doc, "text/html", "utf-8", null)
             }
         },
         update = { wv ->
-            val url = "file://" + file.absolutePath
-            // 🔴 等 LaunchedEffect 写完盘再 loadUrl，避免加载到旧缓存/不存在文件
-            if (htmlReady && wv.url != url) wv.loadUrl(url)
+            if (wv.tag != doc.hashCode()) {
+                wv.tag = doc.hashCode()
+                wv.loadDataWithBaseURL("https://cy.local/", doc, "text/html", "utf-8", null)
+            }
         },
-        modifier = modifier
+        modifier = if (autoHeight) {
+            modifier.height(with(density) { hPx.coerceIn(72, 640).toDp() })
+        } else modifier,
     )
+}
+
+/** 把 HTML 片段补成完整文档，并在末尾插高度回报脚本。 */
+private fun wrapHtmlDoc(code: String): String {
+    val body = if (code.contains("<html", ignoreCase = true) || code.trimStart().startsWith("<!doctype", ignoreCase = true)) {
+        code
+    } else {
+        """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;padding:8px;background:transparent;
+font-family:-apple-system,"PingFang SC",sans-serif;color:#2E2A22;word-wrap:break-word}</style>
+</head><body>$code</body></html>"""
+    }
+    val probe = """
+<script>
+(function(){
+  function report(){
+    try {
+      var h = Math.max(document.body ? document.body.scrollHeight : 0,
+                       document.documentElement ? document.documentElement.scrollHeight : 0);
+      if (h > 0) document.title = 'H' + Math.ceil(h + 6);
+    } catch(e) {}
+  }
+  window.addEventListener('load', report);
+  setTimeout(report, 250); setTimeout(report, 700); setTimeout(report, 1500); setTimeout(report, 2600);
+})();
+</script>"""
+    return if (body.contains("</body>", ignoreCase = true)) {
+        body.replaceFirst(Regex("</body>", RegexOption.IGNORE_CASE), probe + "</body>")
+    } else body + probe
 }
 
 /* ==================== 代码运行沙箱：JS/TS/Node（WebView JS 引擎）与 SQL（内存 SQLite） ==================== */
@@ -653,18 +1001,47 @@ fun buildAnnotated(spans: List<MdSpan>): AnnotatedString {
                 is MdSpan.Text -> append(s.text)
                 is MdSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(s.inner) }
                 is MdSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(s.inner) }
+                is MdSpan.BoldItalic -> withStyle(
+                    SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
+                ) { append(s.inner) }
                 is MdSpan.Strike -> withStyle(SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
                     color = Ink4)) { append(s.inner) }
+                // <ins> / <u>
+                is MdSpan.Underline -> withStyle(
+                    SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
+                ) { append(s.inner) }
+                // H<sub>2</sub>O —— Compose 的 BaselineShift 不自动缩字号，手动 0.72 倍
+                is MdSpan.Sub -> withStyle(
+                    SpanStyle(
+                        baselineShift = androidx.compose.ui.text.style.BaselineShift.Subscript,
+                        fontSize = 10.sp,
+                    )
+                ) { append(s.inner) }
+                is MdSpan.Sup -> withStyle(
+                    SpanStyle(
+                        baselineShift = androidx.compose.ui.text.style.BaselineShift.Superscript,
+                        fontSize = 10.sp,
+                    )
+                ) { append(s.inner) }
+                // ==高亮== / <mark>
+                is MdSpan.Mark -> withStyle(
+                    SpanStyle(background = androidx.compose.ui.graphics.Color(0xFFFFE7A3))
+                ) { append(s.inner) }
                 is MdSpan.Code -> withStyle(androidx.compose.ui.text.SpanStyle(
                     fontFamily = monoSafe(s.inner),
                     fontSize = 13.sp,
                     background = Paper3,
                     color = AccentInk
                 )) { append(s.inner) }
+                // $行内公式$：LaTeX 子集 → Unicode，斜体衬线呈现，永不换行
+                is MdSpan.Math -> withStyle(
+                    SpanStyle(fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic)
+                ) { append(com.chengyan.app.ui.components.MathUnicode.inline(s.tex)) }
                 is MdSpan.Link -> withStyle(androidx.compose.ui.text.SpanStyle(
                     color = AccentInk,
                     textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
                 )) { append(s.label) }
+                MdSpan.LineBreak -> append("\n")
             }
         }
     }
@@ -680,16 +1057,42 @@ fun monoSafe(text: String) =
 
 /* ==================== Mermaid 图表渲染（WebView + mermaid.js CDN） ==================== */
 
+/** HTML 文本转义（把源码塞进 `<script type="text/plain">` 时必须做）。 */
+private fun htmlEscape(s: String): String =
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+/**
+ * Mermaid 图表：WebView + mermaid.js（CDN）。
+ *
+ * ## 为什么之前「每张图都是炸弹」（用户 15 张截图里两张都是 Syntax error）
+ *
+ * v1.9.41 修掉了 `startOnLoad:true` 造成的空 div 扫描，但用户实测**仍然是炸弹**，
+ * 说明问题不在初始化，而在**源码本身传到 JS 时已经被破坏**：
+ * 旧做法 `var src = ${JSONObject.quote(code)};` 依赖一条很脆的链子：
+ * Kotlin 字符串 → JSON 转义（\n、引号、中文）→ 塞进 HTML 的 <script> → JS 再解转义。
+ * 任何一层不一致（反斜杠被多加一层、换行被折成空格），mermaid 拿到的就是被压平的
+ * 单行源码，于是报 `Parse error on line N ... got '1'` 这种鬼话。
+ *
+ * 现在彻底不拼 JS 字符串字面量：源码放进 `<script type="text/plain" id="src">`
+ * （只做 HTML 实体转义），JS 侧用 `textContent` 读原文。零转义链，字节原样。
+ *
+ * 另外加两道保险：
+ *  ① mermaid 升到 11.x（对中文标签、`-->|标签|` 更宽容）；
+ *  ② 首次 parse 失败时对裸标签自动加引号（`A[输入]` → `A["输入"]`、
+ *     `-->|真|` → `-->|"真"|`）再试一次 —— 这是中文标签最常见的失败原因。
+ */
 @Composable
 private fun MermaidView(code: String, modifier: Modifier = Modifier) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
     val failed = remember(code) { mutableStateOf(false) }
     val reload = remember(code) { mutableStateOf(0) }
     if (failed.value) {
         Column(modifier.padding(8.dp)) {
-            Text("图表渲染失败（CDN 不可达）", fontSize = 11.sp, color = Color(0xFFE08A73))
+            Text("图表没渲染出来（mermaid.js CDN 不可达或被墙）", fontSize = 11.sp, color = Color(0xFFE08A73))
             Spacer(Modifier.height(4.dp))
-            Text("重试", fontSize = 12.sp, color = Ok, modifier = Modifier.clickable { failed.value = false; reload.value++ })
+            Text(
+                "重试", fontSize = 12.sp, color = Ok,
+                modifier = Modifier.clickable { failed.value = false; reload.value++ },
+            )
         }
         Text(code, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = CodeFg, modifier = Modifier.padding(8.dp))
         return
@@ -701,60 +1104,172 @@ private fun MermaidView(code: String, modifier: Modifier = Modifier) {
                 settings.domStorageEnabled = true
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 webViewClient = object : android.webkit.WebViewClient() {
-                    override fun onReceivedError(view: android.webkit.WebView?, req: android.webkit.WebResourceRequest?, e: android.webkit.WebResourceError?) {
-                        if (req?.isForMainFrame == true) failed.value = true
-                    }
-                    override fun onReceivedHttpError(view: android.webkit.WebView?, req: android.webkit.WebResourceRequest?, resp: android.webkit.WebResourceResponse?) {
+                    override fun onReceivedError(
+                        view: android.webkit.WebView?,
+                        req: android.webkit.WebResourceRequest?,
+                        e: android.webkit.WebResourceError?,
+                    ) {
                         if (req?.isForMainFrame == true) failed.value = true
                     }
                 }
                 loadDataWithBaseURL(null, mermaidHtml(code), "text/html", "utf-8", null)
             }
         },
-        update = { wv -> if (reload.value > 0) wv.loadDataWithBaseURL(null, mermaidHtml(code), "text/html", "utf-8", null) },
+        update = { wv ->
+            if (reload.value > 0) wv.loadDataWithBaseURL(null, mermaidHtml(code), "text/html", "utf-8", null)
+        },
         modifier = modifier,
     )
 }
 
-private fun mermaidHtml(code: String): String {
-    val esc = org.json.JSONObject.quote(code)
-    // 🔴 用户实测「每张图都是炸弹 + Syntax error in text」的根因：
-    //   旧代码 `<div class="mermaid" id="m">` **不带内容**，却又 `mermaid.initialize({startOnLoad:true})`。
-    //   mermaid 的自动扫描会把所有 `.mermaid` 元素当图表去解析 —— 空内容必然报
-    //   "Syntax error in text"，先画一个炸弹出来；等我们 `mermaid.render()` 拿到真 SVG 写进
-    //   innerHTML 之后，那次异步 run 又把它覆盖掉，于是永远只剩炸弹。
-    //   修法：① div 不带 `class="mermaid"`；② `startOnLoad:false`，只走显式 render。
-    return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+private fun mermaidHtml(code: String): String =
+    """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;padding:0;background:transparent}
-#m{display:flex;justify-content:center;align-items:flex-start;padding:6px 0;overflow-x:auto}
+#m{display:flex;justify-content:center;align-items:flex-start;padding:6px 2px;overflow-x:auto}
 #m svg{max-width:100%;height:auto}
-#err{color:#d9534f;font:12px -apple-system,sans-serif;padding:10px;line-height:1.5;white-space:pre-wrap}</style>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+#err{color:#c0553f;font:12px -apple-system,sans-serif;padding:10px;line-height:1.55;white-space:pre-wrap;word-break:break-all}</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
 </head><body><div id="m"></div>
+<script type="text/plain" id="src">${htmlEscape(code)}</script>
 <script>
-var src = $esc;
-var tries = 0;
+var out = document.getElementById('m');
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;'); }
+function showErr(msg, src){
+  out.innerHTML = '<div id="err">图表语法错误：' + esc(msg).slice(0,400) +
+    '</div><pre id="err" style="max-height:120px;overflow:auto">' + esc(src) + '</pre>';
+}
+// 裸标签自动加引号：A[输入] -> A["输入"]；-->|真| -> -->|"真"|
+function autoFix(s){
+  var t = s;
+  t = t.replace(/([A-Za-z0-9_]+)\[([^"\]\n]+)\]/g, function(m,a,b){ return a + '["' + b + '"]'; });
+  t = t.replace(/([A-Za-z0-9_]+)\{([^"\}\n]+)\}/g, function(m,a,b){ return a + '{"' + b + '"}'; });
+  t = t.replace(/\|([^|"\n]+)\|/g, function(m,a){ return '|"' + a.replace(/"/g,'') + '"|'; });
+  return t;
+}
+var raw = (document.getElementById('src') || {}).textContent || '';
+raw = raw.trim();
+function once(src){
+  out.innerHTML = '';
+  return mermaid.render('cy' + Math.floor(Math.random()*1e9), src);
+}
 function go(){
   try {
     mermaid.initialize({ startOnLoad:false, theme:'neutral', securityLevel:'loose',
-      flowchart:{ htmlLabels:false, useMaxWidth:true }, sequence:{ useMaxWidth:true } });
-    mermaid.render('cy' + Date.now(), src).then(function(r){
-      document.getElementById('m').innerHTML = r.svg;
-    }).catch(function(e){
-      document.getElementById('m').innerHTML = '<div id="err">图表语法错误：' +
-        ((e && e.message) || String(e)).replace(/&/g,'&amp;').replace(/</g,'&lt;') + '</div>';
+      fontFamily:'-apple-system,"PingFang SC",sans-serif',
+      flowchart:{ htmlLabels:false, useMaxWidth:true, curve:'basis' },
+      sequence:{ useMaxWidth:true } });
+    once(raw).then(function(r){
+      out.innerHTML = r.svg;
+    }).catch(function(e1){
+      var fixed = autoFix(raw);
+      if (fixed !== raw) {
+        once(fixed).then(function(r){ out.innerHTML = r.svg; })
+          .catch(function(e2){ showErr((e2 && e2.message) || String(e2), fixed); });
+      } else {
+        showErr((e1 && e1.message) || String(e1), raw);
+      }
     });
   } catch (e) {
-    document.getElementById('m').innerHTML = '<div id="err">渲染异常：' + ((e && e.message) || String(e)) + '</div>';
+    showErr((e && e.message) || String(e), raw);
   }
 }
 if (window.mermaid) { go(); }
 else {
+  var tries = 0;
   var iv = setInterval(function(){
     if (window.mermaid) { clearInterval(iv); go(); }
-    else if (++tries > 40) { clearInterval(iv); document.getElementById('m').innerHTML =
-      '<div id="err">mermaid.js 加载失败（CDN 不可达）</div>'; }
+    else if (++tries > 60) { clearInterval(iv); showErr('mermaid.js 加载失败（CDN 不可达）', raw); }
   }, 250);
 }
 </script></body></html>"""
+
+/**
+ * 块级公式：KaTeX（CDN）+ WebView，高度由页面回报。
+ *
+ * 行内公式不走这里（见 [MathUnicode]）：一条消息十几个行内公式，每个都建 WebView
+ * 会让列表滚动卡死。块级公式需要真正的分式/矩阵排版，KaTeX 是唯一能打的方案。
+ *
+ * 高度回传用 `document.title = 像素高` + `WebChromeClient.onReceivedTitle`：
+ * 不使用 `addJavascriptInterface`（release 混淆会改掉方法名，导致回调静默失效）。
+ */
+@Composable
+private fun MathView(tex: String) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var hPx by remember(tex) { mutableIntStateOf(96) }
+    var katexDead by remember(tex) { mutableStateOf(false) }
+    if (katexDead) {
+        // KaTeX 拉不到 → Unicode 压平（至少看得懂结构，不留空白）
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                .background(Paper2, RoundedCornerShape(8.dp)).padding(10.dp)
+        ) {
+            Text(
+                MathUnicode.blockFallback(tex),
+                fontFamily = FontFamily.Serif, fontSize = 13.sp, color = Ink2,
+                lineHeight = 20.sp,
+            )
+            Text(
+                "（KaTeX 不可达，上面是 Unicode 近似排版）",
+                fontSize = 9.sp, color = Ink4, modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        return
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { c ->
+            android.webkit.WebView(c).apply {
+                settings.javaScriptEnabled = true
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                webChromeClient = object : android.webkit.WebChromeClient() {
+                    override fun onReceivedTitle(view: android.webkit.WebView?, title: String?) {
+                        val t = title?.trim().orEmpty()
+                        if (t == "DEAD") { katexDead = true; return }
+                        t.toIntOrNull()?.let { px ->
+                            view?.post { if (px > hPx) hPx = px }
+                        }
+                    }
+                }
+                loadDataWithBaseURL(null, mathHtml(tex), "text/html", "utf-8", null)
+            }
+        },
+        modifier = Modifier.fillMaxWidth()
+            .height(with(density) { hPx.coerceIn(56, 640).toDp() }),
+    )
 }
+
+private fun mathHtml(tex: String): String =
+    """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+#m{padding:6px 2px;overflow-x:auto;overflow-y:hidden;color:#2E2A22;-webkit-overflow-scrolling:touch}
+.katex{font-size:1.04em}
+#err{color:#c0553f;font:11px sans-serif;padding:8px;white-space:pre-wrap}</style>
+</head><body><div id="m"></div>
+<script type="text/plain" id="tex">${htmlEscape(tex)}</script>
+<script>
+var el = document.getElementById('m');
+function report(){
+  try {
+    var h = Math.ceil(el.getBoundingClientRect().height) + 14;
+    document.title = String(h);
+  } catch(e) { document.title = '96'; }
+}
+var src = ((document.getElementById('tex') || {}).textContent || '').trim();
+function go(){
+  try {
+    katex.render(src, el, { displayMode:true, throwOnError:false, strict:false, output:'html' });
+  } catch(e) {
+    el.innerHTML = '<div id="err">公式语法错误：' + ((e && e.message) || String(e)) + '</div>';
+  }
+  report(); setTimeout(report, 120); setTimeout(report, 450); setTimeout(report, 1200);
+}
+if (window.katex) { go(); }
+else {
+  var t = 0;
+  var iv = setInterval(function(){
+    if (window.katex) { clearInterval(iv); go(); }
+    else if (++t > 40) { clearInterval(iv); document.title = 'DEAD'; }
+  }, 250);
+}
+</script></body></html>"""

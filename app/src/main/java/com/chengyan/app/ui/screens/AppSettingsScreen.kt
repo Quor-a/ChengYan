@@ -716,6 +716,30 @@ private fun WirelessAdbSection(context: android.content.Context) {
     var remoteCmd by remember { mutableStateOf("getprop ro.product.model") }
     var remoteMsg by remember { mutableStateOf("") }
 
+    // ── 通知栏配对服务的实时状态（对齐 Shizuku AdbPairingService）──
+    var pairSvc by remember { mutableStateOf(com.chengyan.app.service.AdbPairingService.readStatus(context)) }
+    var pairSvcMsg by remember { mutableStateOf(com.chengyan.app.service.AdbPairingService.readMessage(context)) }
+    var pairSvcPort by remember { mutableIntStateOf(com.chengyan.app.service.AdbPairingService.readPort(context)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            pairSvc = com.chengyan.app.service.AdbPairingService.readStatus(context)
+            pairSvcMsg = com.chengyan.app.service.AdbPairingService.readMessage(context)
+            pairSvcPort = com.chengyan.app.service.AdbPairingService.readPort(context)
+            kotlinx.coroutines.delay(800)
+        }
+    }
+    // 通知权限（Android 13+ 运行时权限）：没有它，配对码输入框根本不会出现
+    val notifPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            com.chengyan.app.service.AdbPairingService.start(context)
+            msg = "已开始搜索配对服务 —— 去通知栏看进度"
+        } else {
+            msg = "配对码输入框在通知栏，必须先允许「澄言」发送通知"
+        }
+    }
+
     suspend fun refreshBoot() {
         bootAlive = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { com.chengyan.app.net.AdbBootstrap.alive() }.getOrDefault(false)
@@ -793,6 +817,114 @@ private fun WirelessAdbSection(context: android.content.Context) {
                 "（这也是 Shizuku 的做法。）",
             fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
         )
+
+        Spacer(Modifier.height(14.dp))
+        // ── ①.5 通知栏配对（Shizuku 同款：系统配对码弹窗 App 读不到，反把输入框放通知栏）──
+        val svcAlive = pairSvc == "searching" || pairSvc == "found" || pairSvc == "working"
+        val svcColor = when (pairSvc) {
+            "succeed" -> Ok
+            "failed" -> Err
+            "found" -> AccentInk
+            "working" -> AccentInk
+            "searching" -> Ink3
+            else -> Ink4
+        }
+        val svcLabel = when (pairSvc) {
+            "searching" -> "搜索中"
+            "found" -> "已找到端口 $pairSvcPort"
+            "working" -> "配对中"
+            "succeed" -> "配对成功"
+            "failed" -> "配对失败"
+            else -> "未启动"
+        }
+        Surface(
+            Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = if (svcAlive || pairSvc == "succeed") AccentSoft else Paper2,
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                when {
+                    pairSvc == "succeed" -> Ok.copy(alpha = 0.5f)
+                    pairSvc == "failed" -> Err.copy(alpha = 0.5f)
+                    svcAlive -> Accent.copy(alpha = 0.45f)
+                    else -> Line2
+                },
+            ),
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("通知栏配对", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = svcColor.copy(alpha = 0.14f),
+                    ) {
+                        Text(
+                            svcLabel, fontSize = 10.sp, color = svcColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "系统那个「6 位配对码」对话框是 systemui 的窗口，App 读不到（除非用无障碍去抓）。" +
+                        "所以配对码反过来放到**通知栏**里收 —— Shizuku 就是这么做的：" +
+                        "本 App 用 mDNS 自己找到配对端口，你只需把系统弹窗上的 6 位数字敲进通知栏那个输入框。",
+                    fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "① 点「打开无线调试」→ 系统页里点「使用配对码配对设备」，别关那个弹窗\n" +
+                        "② 回来点「开始配对」，下拉通知栏会看到「正在搜索 / 已找到配对服务」\n" +
+                        "③ 点通知上的「输入配对码」，直接在下拉通知里敲 6 位数字\n" +
+                        "④ 成功通知出现即完成：已自动连接 + 自动固化特权",
+                    fontSize = 11.sp, color = Ink4, lineHeight = 17.sp,
+                )
+                if (pairSvcMsg.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        pairSvcMsg, fontSize = 10.sp, color = svcColor.copy(alpha = 0.9f),
+                        lineHeight = 15.sp, maxLines = 6, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        val i = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                        i.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                        i.putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+                        runCatching { context.startActivity(i) }
+                            .onFailure { msg = "打不开开发者选项，请手动去 设置 › 开发者选项" }
+                    }) { Text("打开无线调试", color = AccentInk) }
+                    TextButton(enabled = !svcAlive, onClick = {
+                        if (!com.chengyan.app.service.AdbPairingService.notificationsEnabled(context)) {
+                            notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            com.chengyan.app.service.AdbPairingService.start(context)
+                            msg = "已开始搜索 —— 去通知栏看进度"
+                        }
+                    }) { Text(if (svcAlive) "搜索中…" else "开始配对", color = AccentInk) }
+                    TextButton(enabled = svcAlive, onClick = {
+                        com.chengyan.app.service.AdbPairingService.stop(context)
+                        msg = "已停止搜索"
+                    }) { Text("停止", color = Ink4) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        val i = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        i.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                        runCatching { context.startActivity(i) }
+                    }) { Text("通知设置", color = Ink4) }
+                    if (pairSvc == "failed") {
+                        TextButton(onClick = {
+                            com.chengyan.app.service.AdbPairingService.start(context)
+                            msg = "重新搜索…"
+                        }) { Text("重试", color = AccentInk) }
+                    }
+                }
+            }
+        }
 
         Spacer(Modifier.height(14.dp))
         // ── ② 一键：扫描 + 连接（免手抄端口）──

@@ -22,7 +22,13 @@ object UiCardParser {
 
     // 围栏后既允许换行也允许直接跟 JSON（模型常写 ```ui-card{"type"...}），
     // 旧正则强制要求 \n，同行写法会让整块 JSON 裸在正文里。
-    private val BLOCK = Regex("```(?:ui-card|card|cards)[^\\S\\n]*\\n?([\\s\\S]*?)```")
+    //
+    // 🔴 v1.9.43 关键修复：原 alternation 是 `ui-card|card|cards` —— **`card` 排在前**，
+    //    于是 ```` ```cards ```` 先被 `card` 吃掉，残留的 `s` 落进捕获组，
+    //    payload 变成 `"s\n[{...}]"` → `JSONArray(...)` 必然抛异常 → 返回空 →
+    //    整块原样保留成代码块。用户测试台「八、cards · 数组多卡」显示原文就是这个。
+    //    修法：长的分支排前面 + 加 `(?![\w-])` 边界，杜绝前缀误匹配。
+    private val BLOCK = Regex("```(?:ui-card|ui_card|cards|card)(?![\\w-])[^\\S\\n]*\\n?([\\s\\S]*?)```")
 
     /** 卡片类型。 */
     enum class Kind { NOTE, LIST, KV, ACTION, CODE, STAT, QUOTE, TIMELINE, METRIC, STATUS, BUTTON_GROUP, SKELETON, CHART, UNKNOWN }
