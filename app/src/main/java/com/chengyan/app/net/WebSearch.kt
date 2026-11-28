@@ -16,6 +16,12 @@ import java.util.zip.GZIPInputStream
  */
 object WebSearch {
 
+    init {
+        // 🔴 Bing 首次访问 302 → cn.bing.com，且必须带 cookie 才返回完整结果（实测无 cookie 仅 1 条）
+        // HttpURLConnection 默认不共享 cookie，这里挂全局 CookieManager 让整条搜索链保持会话。
+        runCatching { java.net.CookieHandler.setDefault(java.net.CookieManager()) }
+    }
+
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
@@ -26,12 +32,12 @@ object WebSearch {
         val market = if (q.count { it.code < 128 } * 10 > q.length * 8) "en-US" else "zh-CN"
 
         val errors = StringBuilder()
-        for (source in listOf("bing", "ddg", "baidu", "mojeek")) {
+        for (source in listOf("bing", "so360", "baidu", "ddg")) {
             try {
                 val results = when (source) {
                     "bing" -> bing(q, market, n)
+                    "so360" -> so360(q, n)
                     "baidu" -> baidu(q, n)
-                    "mojeek" -> mojeek(q, n)
                     else -> ddgLite(q, n)
                 }
                 if (results.size >= 2) return format(results, source)
@@ -44,7 +50,8 @@ object WebSearch {
     }
 
     private fun format(results: List<Triple<String, String, String>>, source: String): String {
-        val sb = StringBuilder("搜索结果（${if (source == "bing") "Bing" else "DuckDuckGo"}，${results.size} 条）：\n")
+        val label = mapOf("bing" to "Bing", "so360" to "360搜索", "baidu" to "百度", "ddg" to "DuckDuckGo")[source] ?: source
+        val sb = StringBuilder("搜索结果（$label，${results.size} 条）：\n")
         results.forEachIndexed { i, (t, u, s) ->
             sb.append("${i + 1}. $t\n    $u\n    $s\n")
         }
@@ -86,7 +93,7 @@ object WebSearch {
 
     private fun bing(q: String, market: String, n: Int): List<Triple<String, String, String>> {
         val url = buildString {
-            append("https://www.bing.com/search?q=")
+            append(if (market == "zh-CN") "https://cn.bing.com/search?q=" else "https://www.bing.com/search?q=")
             append(URLEncoder.encode(q, "UTF-8"))
             append("&count=").append(n + 2)
             append("&setmkt=").append(market)
@@ -169,23 +176,32 @@ object WebSearch {
         return out
     }
 
-    /** Mojeek（独立索引，无 cookie 墙；设备网络可达）。 */
-    private fun mojeek(q: String, n: Int): List<Triple<String, String, String>> {
-        val url = "https://www.mojeek.com/search?q=" + URLEncoder.encode(q, "UTF-8")
-        val html = httpGet(url, headers = mapOf("Accept-Language" to "en-US,en;q=0.9"))
+    
+
+    /** 360 搜索（国内直连实测 200，结果 h3>a，跳转 jump?u=<urlencode 真实地址>）。 */
+    private fun so360(q: String, n: Int): List<Triple<String, String, String>> {
+        val url = "https://www.so.com/s?q=" + URLEncoder.encode(q, "UTF-8") + "&pn=1"
+        val html = httpGet(url)
         val out = mutableListOf<Triple<String, String, String>>()
         val seen = mutableSetOf<String>()
-        val re = Regex("<a class=[\"']ob[\"'][^>]*href=[\"'](https?://[^\"']+)[\"'][^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL)
-        val snipRe = Regex("<p class=[\"']s[\"'][^>]*>(.*?)</p>", RegexOption.DOT_MATCHES_ALL)
-        val snips = snipRe.findAll(html).map { stripTags(it.groupValues[1]) }.toList()
-        var i = 0
-        for (m in re.findAll(html)) {
-            val u = m.groupValues[1]
-            if (!seen.add(u)) continue
-            out.add(Triple(truncate(stripTags(m.groupValues[2]), 110), u, truncate(snips.getOrNull(i) ?: "", 200)))
-            i++
+        for (block in Regex("<h3[^>]*>(.*?)</h3>", RegexOption.DOT_MATCHES_ALL)
+            .findAll(html).map { it.value }) {
+            val uMatch = Regex("<a[^>]*href=\"([^\"]+)\"").find(block) ?: continue
+            var url2 = unescapeHtml(uMatch.groupValues[1])
+            Regex("[?&]u=([^&]+)").find(url2)?.let { m ->
+                runCatching {
+                    val dec = URLDecoder.decode(m.groupValues[1], "UTF-8")
+                    if (dec.startsWith("http")) url2 = dec
+                }
+            }
+            if (!url2.startsWith("http")) continue
+            val title = stripTags(block)
+            if (title.length < 3) continue
+            if (!seen.add(url2)) continue
+            out.add(Triple(truncate(title, 110), url2, ""))
             if (out.size >= n) break
         }
         return out
     }
+
 }
