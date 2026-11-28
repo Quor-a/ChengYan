@@ -1045,7 +1045,7 @@ private fun WirelessAdbSection(context: android.content.Context) {
     }
 }
 
-/* ==================== 后台虚拟屏（Shizuku / ADB 双通道） ==================== */
+/* ==================== 后台虚拟屏（App 自建屏 · 拉真实应用进去） ==================== */
 
 @Composable
 private fun VScreenContent(context: android.content.Context, onNavigate: (String) -> Unit = {}) {
@@ -1066,6 +1066,8 @@ private fun VScreenContent(context: android.content.Context, onNavigate: (String
         Text(
             "AI 在一个独立的虚拟屏上打开并操作应用，不弹到你面前、不干扰你用手机。\n" +
                 "创建后按 Home 键回桌面 —— 这块屏会**浮在桌面上**（悬浮窗），你随时能看见 AI 在干什么。\n" +
+                "⚠️ 刚创建的屏是**空的**（黑屏），这正常：必须往里面「启动应用」才有画面。" +
+                "AI 会自己拉（virtual_screen: create → apps → launch），你也可以点下面「往屏里启动应用」手动拉一个验证。\n" +
                 "建屏与截图不需要任何特权；只有「把第三方应用拉进这块屏」才需要 Shizuku / 无线调试 / USB / Root 任选其一，" +
                 "不需要同时开启，也不需要无障碍服务。",
             fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
@@ -1096,13 +1098,41 @@ private fun VScreenContent(context: android.content.Context, onNavigate: (String
             }
         }
         Spacer(Modifier.height(14.dp))
+        // 分辨率档位（对齐 ZorvAI VdisplayPrefs.SCALES）：0.5 / 0.75 / 1.0，默认 0.75。
+        // 这是虚拟屏相对真机的等比缩放；densityDpi 同步缩放，否则屏里控件会挤成一团。
+        var scaleSel by remember { mutableStateOf(com.chengyan.app.net.VScreenPrefs.scale(context)) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("分辨率档位", fontSize = 13.sp, color = Ink2)
+            Spacer(Modifier.width(12.dp))
+            com.chengyan.app.net.VScreenPrefs.SCALES.forEach { sc ->
+                val on = kotlin.math.abs(scaleSel - sc) < 0.01
+                Surface(
+                    Modifier.padding(end = 8.dp).clickable {
+                        scaleSel = sc
+                        com.chengyan.app.net.VScreenPrefs.setScale(context, sc)
+                        msg = "已设为 ${(sc * 100).toInt()}%（下次创建生效；已建屏请先销毁再创建）"
+                    },
+                    shape = RoundedCornerShape(9.dp),
+                    color = if (on) Accent.copy(alpha = 0.16f) else Paper2,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, if (on) Accent.copy(alpha = 0.5f) else Line2),
+                ) {
+                    Text(
+                        "${(sc * 100).toInt()}%",
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        color = if (on) AccentInk else Ink2,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             androidx.compose.material3.Button(
                 enabled = !busy && info == null,
                 onClick = {
                     busy = true; scope.launch {
                         runCatching { com.chengyan.app.net.VirtualScreenManager.create(context) }
-                            .onSuccess { info = it; msg = "已创建（引擎：${com.chengyan.app.net.VirtualScreenManager.currentEngine.label}）" }
+                            .onSuccess { info = it; msg = "已创建：displayId=${it.id}（${it.w}x${it.h}）—— 屏里还是空的，让 AI 用 virtual_screen(launch) 把应用拉进去" }
                             .onFailure { msg = "创建失败：${it.message}" }
                         busy = false; tick++
                     }
@@ -1120,6 +1150,68 @@ private fun VScreenContent(context: android.content.Context, onNavigate: (String
                 },
                 modifier = Modifier.weight(1f),
             ) { Text("销毁", color = Err) }
+        }
+
+        // ── 往屏里拉应用（这块屏是给真实应用用的，不拉就是空的） ────────────────
+        //
+        // 为什么必须有这个入口：VirtualDisplay 建出来是**一块空屏**（黑）。用户看到黑屏的
+        // 第一反应就是「根本没有屏」。ZorvAI 的做法从来不是往屏里塞自己的界面，而是把
+        // **真实应用**拉进去 —— AI 走 android_vdisplay_launch_app，人在这里手动拉一个验证。
+        if (info != null) {
+            var pickApps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+            var showPicker by remember { mutableStateOf(false) }
+            var loadingApps by remember { mutableStateOf(false) }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                enabled = !busy && !loadingApps,
+                onClick = {
+                    loadingApps = true
+                    scope.launch {
+                        pickApps = runCatching {
+                            com.chengyan.app.net.VirtualScreenManager.launchableApps(context, 200)
+                        }.getOrDefault(emptyList())
+                        loadingApps = false
+                        if (pickApps.isEmpty()) msg = "读不到可启动应用清单（PackageManager 查询为空）"
+                        else showPicker = true
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (loadingApps) "读取应用…" else "往屏里启动应用（让屏里有真实画面）", fontSize = 13.sp)
+            }
+            if (showPicker) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showPicker = false },
+                    title = { Text("选择要拉进虚拟屏的应用", fontSize = 15.sp) },
+                    text = {
+                        Column(
+                            Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())
+                        ) {
+                            pickApps.forEach { (label, pkg) ->
+                                Text(
+                                    "$label  ·  $pkg",
+                                    fontSize = 12.sp,
+                                    color = Ink,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clickable {
+                                            showPicker = false
+                                            busy = true
+                                            scope.launch {
+                                                msg = com.chengyan.app.net.VirtualScreenManager
+                                                    .launchApp(context, pkg)
+                                                busy = false; tick++
+                                            }
+                                        }
+                                        .padding(vertical = 9.dp),
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showPicker = false }) { Text("关闭") }
+                    },
+                )
+            }
         }
 
         // ── 桌面悬浮窗（对齐 ZorvAI `VdisplayFloat`） ──────────────────────────
@@ -1268,15 +1360,15 @@ private fun VScreenContent(context: android.content.Context, onNavigate: (String
                         android.view.SurfaceView(c).apply {
                             holder.addCallback(object : android.view.SurfaceHolder.Callback {
                                 override fun surfaceCreated(h: android.view.SurfaceHolder) {
-                                    com.chengyan.app.net.VirtualScreenManager.attachViewer(h.surface)
+                                    com.chengyan.app.net.VirtualScreenManager.attachViewer(h.surface, "settings")
                                 }
 
                                 override fun surfaceChanged(h: android.view.SurfaceHolder, f: Int, w: Int, hh: Int) {
-                                    com.chengyan.app.net.VirtualScreenManager.attachViewer(h.surface)
+                                    com.chengyan.app.net.VirtualScreenManager.attachViewer(h.surface, "settings")
                                 }
 
                                 override fun surfaceDestroyed(h: android.view.SurfaceHolder) {
-                                    com.chengyan.app.net.VirtualScreenManager.detachViewer()
+                                    com.chengyan.app.net.VirtualScreenManager.detachViewer("settings")
                                 }
                             })
                         }

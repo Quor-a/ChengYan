@@ -99,19 +99,6 @@
             </intent-filter>
         </activity>
 
-        <!--
-          虚拟屏探针页：建屏后用 ActivityOptions.setLaunchDisplayId 拉进虚拟屏，
-          让「后台虚拟屏」屏里有画面（否则 VirtualDisplay 是空的，用户看到一片黑 = 「根本没有屏」）。
-          不导出、无 launcher、不接受外部调用。
-        -->
-        <activity
-            android:name=".VScreenProbeActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="standard"
-            android:taskAffinity="com.chengyan.app.vscreen"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
-
         <!-- 保活前台服务（息屏执行/后台任务持续运行） -->
         <service
             android:name=".service.KeepAliveService"

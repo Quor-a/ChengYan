@@ -9,6 +9,7 @@ import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Surface
@@ -16,38 +17,40 @@ import android.view.WindowManager
 import java.io.ByteArrayOutputStream
 
 /**
- * App 自有虚拟屏（ZorvAI 同款架构）—— **不需要任何特权通道**。
+ * 后台虚拟屏（按 ZorvAI `VdisplayController` 重写）。
  *
- * <h3>为什么整个重写</h3>
- * 之前 ChengYan 的建屏只有两条路，都必须先有「特权」：
- *  - AIDL（Shizuku UserService）里 createVirtualDisplay；
- *  - 常驻 app_process（VdHelper）里 createVirtualDisplay。
+ * <h3>这块屏是什么</h3>
+ * 一块**由 App 自己进程创建**的虚拟显示器，用途是「AI 在用户看不见的屏上操作真实应用」。
+ * 屏里跑的是**第三方应用**（微信、设置、浏览器…），不是本 App 的任何界面。
  *
- * 于是用户什么都没连时点「创建虚拟屏」，只能得到「没有任何 shell 级通道」——
- * 也就是他说的「根本没有屏怎么创建」。而且 VdHelper 那条路的启动命令把
- * `--nice-name` 放在 `/system/bin` **之前**（app_process 会把它当 VM option 直接退出），
- * 所以即使连了 adb 也起不来。
+ * <h3>为什么不再有 AIDL / 常驻进程两条引擎</h3>
+ * 旧实现把建屏拆成三条路（App 内建屏 / Shizuku AIDL 服务里建 / app_process 常驻进程里建），
+ * 每条都在别的地方各自造帧、各自算尺寸 —— 这就是「乱七八糟」的来源，而且后两条把
+ * app_process 那套 DSH 玩法搬了进来，跟 ZorvAI 的做法根本不是一回事。
  *
- * <h3>正确事实（AOSP API 34 起）</h3>
- * `DisplayManager.createVirtualDisplay(String,int,int,int,Surface,int)` 自 **API 34** 起是
- * **公开 API**，应用可以创建「自己的内容」的私有虚拟屏 —— 唯一前提是必须带
- * [FLAG_OWN_CONTENT_ONLY]；不带它系统会把它当「屏幕镜像」，转而索要
- * CAPTURE_VIDEO_OUTPUT / MediaProjection 权限（普通应用拿不到，直接 SecurityException）。
+ * ZorvAI 只有一条路：**App 进程内 `DisplayManager.createVirtualDisplay`**（AOSP API 34 起公开）。
+ * 建屏、取帧、挂预览全部零特权；Shizuku / 无线 ADB / Root **只**用于两件事：
+ *  ① 把第三方应用拉进这块屏（`am start --display N`）；
+ *  ② 往屏里注入输入（`input -d N`）。
  *
- * 所以：**App 自己的进程就能建屏**，Shizuku / 无线 ADB / Root 只用于「把第三方 App
- * 拉进这块屏并注入点击」（`am start --display N` / `input -d N`）。
+ * <h3>flags 是设备实测结论，不要改</h3>
+ * `PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL | ROTATES_WITH_CONTENT`
+ * 其中 [FLAG_OWN_CONTENT_ONLY] 是**非系统应用建屏的必备条件**：缺它系统按「屏幕镜像」处理，
+ * 转而索要 ADD_MIRROR_DISPLAY / CAPTURE_VIDEO_OUTPUT / MediaProjection，普通应用直接
+ * SecurityException。（`FLAG_PUBLIC` 在 Android 13+ 只对系统应用生效，这里保留无副作用。）
  *
  * <h3>画面怎么来</h3>
  * VirtualDisplay 只有一个输出面：
- *  - 默认输出 = [ImageReader]（[screenshotPng] 直接取帧给模型看，不需要特权）；
- *  - 界面要显示时 [attachViewer] 把 SurfaceView 的 Surface 换上（`setSurface`），
- *    [detachViewer] 再换回 ImageReader。
+ *  - 默认输出 = [ImageReader]（[screenshotPng] 取帧给模型看，零特权）；
+ *  - 有查看器时（设置页预览 / 桌面浮窗）把 SurfaceView 的 Surface 换上去（`setSurface`）。
  */
 object AppVDisplay {
 
     private const val TAG = "chengyan-vd"
 
-    // VirtualDisplay flags（数值与 android.hardware.display.DisplayManager 常量一致）
+    /** 单屏别名，与 ZorvAI 的 `virtual-N` 命名保持一致（本版上限 1 块）。 */
+    const val ALIAS = "virtual-1"
+
     private const val FLAG_PUBLIC = 1 shl 0
     private const val FLAG_OWN_CONTENT_ONLY = 1 shl 3
     private const val FLAG_SUPPORTS_TOUCH = 1 shl 6
@@ -67,8 +70,13 @@ object AppVDisplay {
         val width: Int,
         val height: Int,
         val dpi: Int,
+        val scale: Double,
     ) {
+        /** 当前挂着的查看器身份（同一 Surface 不允许被两个查看器同时占用）。 */
+        @Volatile var viewerId: String? = null
         @Volatile var viewerAttached = false
+        /** 最后一次被使用（建屏/截图/输入/拉起都刷新），供空闲回收判定。 */
+        @Volatile var lastUsedAt: Long = SystemClock.elapsedRealtime()
     }
 
     private val lock = Any()
@@ -80,13 +88,28 @@ object AppVDisplay {
     val width: Int get() = rec?.width ?: 0
     val height: Int get() = rec?.height ?: 0
     val dpi: Int get() = rec?.dpi ?: 0
+    val scale: Double get() = rec?.scale ?: 0.0
     val alive: Boolean get() = rec != null
 
+    /** 内容尺寸（虚拟屏自身像素宽高），浮窗/预览按它保持宽高比。 */
+    fun contentSize(): Pair<Int, Int>? = rec?.let { it.width to it.height }
+
+    /** 刷新使用时间（任何「用到这块屏」的操作都应调它）。 */
+    fun touch() {
+        rec?.lastUsedAt = SystemClock.elapsedRealtime()
+    }
+
+    /** 距上次使用的毫秒数；无屏返回 0。 */
+    fun idleMs(): Long = rec?.let { SystemClock.elapsedRealtime() - it.lastUsedAt } ?: 0L
+
     /**
-     * 建屏。幂等：已存在直接返回。
+     * 建屏。幂等：已存在直接返回 null（复用，不重建）。
+     *
+     * @param w/h/dpi 显式尺寸，0 = 按 [VScreenPrefs.scale] 从真机等比缩放。
+     * @param scaleOverride 调用方指定缩放（0 = 读设置）。
      * @return null=成功；否则失败原因。
      */
-    fun create(ctx: Context, w: Int = 0, h: Int = 0, dpi: Int = 0): String? {
+    fun create(ctx: Context, w: Int = 0, h: Int = 0, dpi: Int = 0, scaleOverride: Double = 0.0): String? {
         if (!supported) {
             lastError = "系统版本过低（API ${Build.VERSION.SDK_INT}）：应用自建虚拟屏需要 Android 14（API 34）以上"
             return lastError
@@ -98,17 +121,18 @@ object AppVDisplay {
             @Suppress("DEPRECATION")
             (appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(real)
 
-            // 尺寸取真机 0.62 比例缩小（太小则 dpi 缩放后控件挤，太大则 ImageReader 帧过重）
-            val ww = (if (w > 0) w else Math.round(real.widthPixels * 0.62f)).coerceIn(MIN_EDGE, MAX_EDGE)
-            val hh = (if (h > 0) h else Math.round(real.heightPixels * 0.62f)).coerceIn(MIN_EDGE, MAX_EDGE)
-            val dd = (if (dpi > 0) dpi else Math.round(real.densityDpi * 0.62f)).coerceIn(120, 640)
+            val sc = if (scaleOverride > 0) scaleOverride.coerceIn(0.4, 1.0) else VScreenPrefs.scale(appContext)
+            // 尺寸按真机等比缩放（ZorvAI 默认 0.75）：太小控件挤、太大 ImageReader 帧过重
+            val ww = (if (w > 0) w else Math.round(real.widthPixels * sc).toInt()).coerceIn(MIN_EDGE, MAX_EDGE)
+            val hh = (if (h > 0) h else Math.round(real.heightPixels * sc).toInt()).coerceIn(MIN_EDGE, MAX_EDGE)
+            val dd = (if (dpi > 0) dpi else Math.round(real.densityDpi * sc).toInt()).coerceIn(120, 640)
 
             var reader: ImageReader? = null
             var thread: HandlerThread? = null
             try {
                 thread = HandlerThread("chengyan-vd-reader").also { it.start() }
                 reader = ImageReader.newInstance(ww, hh, PixelFormat.RGBA_8888, 3)
-                // 取帧即丢：这里只做「最新帧缓存」，真正读像素在 screenshotPng 里现取
+                // 取帧即丢：只做「最新帧缓存」，真正读像素在 screenshotPng 里现取
                 reader.setOnImageAvailableListener({ src ->
                     runCatching { src.acquireLatestImage()?.close() }
                 }, Handler(thread.looper))
@@ -117,15 +141,15 @@ object AppVDisplay {
                     FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_ROTATES_WITH_CONTENT
                 val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
                 val vd = dm.createVirtualDisplay(
-                    "ChengYan VD",
+                    "ChengYan $ALIAS",
                     ww, hh, dd,
                     reader.surface,
                     flags,
                 ) ?: throw IllegalStateException("DisplayManager 返回 null VirtualDisplay")
 
-                rec = Rec(vd, reader, thread, ww, hh, dd)
+                rec = Rec(vd, reader, thread, ww, hh, dd, sc)
                 lastError = ""
-                Log.i(TAG, "created displayId=${vd.display.displayId} ${ww}x$hh@$dd")
+                Log.i(TAG, "created alias=$ALIAS displayId=${vd.display.displayId} ${ww}x$hh@$dd scale=$sc")
                 return null
             } catch (t: Throwable) {
                 runCatching { reader?.close() }
@@ -152,28 +176,52 @@ object AppVDisplay {
         }
     }
 
-    /** 把界面上的 SurfaceView 挂成这块屏的输出面（用户就能真正「看到屏」）。 */
-    fun attachViewer(surface: Surface?): Boolean {
+    /**
+     * 把查看器的 Surface 挂成输出面（设置页预览 / 桌面浮窗）。
+     *
+     * 仲裁：一块屏的输出面同时只能被一个查看器占用。别的查看器来挂 → 返回 false（不抢）；
+     * 同一查看器重复挂 → 幂等成功。
+     */
+    fun attachViewer(viewerId: String, surface: Surface?): Boolean {
         val r = rec ?: return false
         if (surface == null || !surface.isValid) return false
-        return runCatching {
-            r.display.surface = surface
-            r.viewerAttached = true
-            true
-        }.getOrElse {
-            lastError = "挂载预览面失败：${it.message}"
-            false
+        val id = viewerId.ifBlank { "settings" }
+        synchronized(lock) {
+            val owner = r.viewerId
+            if (owner != null && owner != id && r.viewerAttached) {
+                lastError = "查看器 $owner 正占用这块屏"
+                return false
+            }
+            return runCatching {
+                r.display.surface = surface
+                r.viewerId = id
+                r.viewerAttached = true
+                lastUsedAtNow(r)
+                true
+            }.getOrElse {
+                lastError = "挂载预览面失败：${it.message}"
+                false
+            }
         }
     }
 
     /** 交回 ImageReader 作为输出面（截图 / 关预览时用）。 */
-    fun detachViewer() {
+    fun detachViewer(viewerId: String? = null) {
         val r = rec ?: return
-        runCatching { r.display.surface = r.reader.surface }
-        r.viewerAttached = false
+        synchronized(lock) {
+            // 指定了 viewer 但不是当前占用者 → 不动（避免 A 关闭时把 B 的面摘掉）
+            if (viewerId != null && r.viewerId != null && r.viewerId != viewerId) return
+            runCatching { r.display.surface = r.reader.surface }
+            r.viewerAttached = false
+            r.viewerId = null
+        }
     }
 
     val viewerAttached: Boolean get() = rec?.viewerAttached == true
+
+    private fun lastUsedAtNow(r: Rec) {
+        r.lastUsedAt = SystemClock.elapsedRealtime()
+    }
 
     /**
      * 当前画面的 PNG。**不需要任何特权**（直接读 ImageReader）。
@@ -185,6 +233,7 @@ object AppVDisplay {
     fun screenshotPng(sample: Int = 1): ByteArray? {
         val r = rec ?: return null
         val wasViewer = r.viewerAttached
+        val viewerSurface = if (wasViewer) runCatching { r.display.surface }.getOrNull() else null
         if (wasViewer) {
             runCatching { r.display.surface = r.reader.surface }
             Thread.sleep(180)
@@ -200,6 +249,7 @@ object AppVDisplay {
                 }
             }
             val image = img ?: return null
+            lastUsedAtNow(r)
             try {
                 val plane = image.planes[0]
                 val pixelStride = plane.pixelStride
@@ -216,7 +266,7 @@ object AppVDisplay {
                     bmp, 0, 0, image.width, image.height,
                 )
                 val scaled = if (sample > 1) Bitmap.createScaledBitmap(
-                    out, out.width / sample, out.height / sample, true,
+                    out, (out.width / sample).coerceAtLeast(1), (out.height / sample).coerceAtLeast(1), true,
                 ) else out
                 val bos = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.PNG, 90, bos)
@@ -231,8 +281,10 @@ object AppVDisplay {
             lastError = "读帧失败：${t.message}"
             return null
         } finally {
-            if (wasViewer) runCatching { r.display.surface = r.reader.surface }
-            if (wasViewer) r.viewerAttached = true
+            if (wasViewer && viewerSurface != null) {
+                runCatching { r.display.surface = viewerSurface }
+                r.viewerAttached = true
+            }
         }
     }
 
@@ -240,6 +292,7 @@ object AppVDisplay {
     fun frameSignature(): Long {
         val r = rec ?: return 0L
         val wasViewer = r.viewerAttached
+        val viewerSurface = if (wasViewer) runCatching { r.display.surface }.getOrNull() else null
         if (wasViewer) {
             runCatching { r.display.surface = r.reader.surface }
             Thread.sleep(150)
@@ -262,8 +315,33 @@ object AppVDisplay {
         } catch (t: Throwable) {
             return 0L
         } finally {
-            if (wasViewer) runCatching { r.display.surface = r.reader.surface }
-            if (wasViewer) r.viewerAttached = true
+            if (wasViewer && viewerSurface != null) {
+                runCatching { r.display.surface = viewerSurface }
+                r.viewerAttached = true
+            }
         }
+    }
+}
+
+/**
+ * 虚拟屏偏好（对齐 ZorvAI `VdisplayPrefs`）：分辨率档位 0.5 / 0.75 / 1.0，默认 0.75。
+ * densityDpi 同比例缩放，否则屏里控件会挤成一团或大得离谱。
+ */
+object VScreenPrefs {
+    private const val PREFS = "chengyan-vscreen"
+    private const val KEY_SCALE = "resolutionScale"
+
+    /** 可选档位（设置页直接铺这三个按钮）。 */
+    val SCALES: List<Double> = listOf(0.5, 0.75, 1.0)
+
+    fun scale(context: Context): Double {
+        val stored = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getFloat(KEY_SCALE, 0.75f)
+        return stored.toDouble().coerceIn(0.4, 1.0)
+    }
+
+    fun setScale(context: Context, value: Double) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putFloat(KEY_SCALE, value.coerceIn(0.4, 1.0).toFloat()).apply()
     }
 }

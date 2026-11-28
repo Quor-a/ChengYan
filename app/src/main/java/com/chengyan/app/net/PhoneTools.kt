@@ -256,9 +256,9 @@ object PhoneTools {
         domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string") })
         })
-        domain("virtual_screen", "后台虚拟屏：在用户看不见的独立屏上操作应用，不干扰主屏。create 创建（可带 w/h/dpi，省略则按真机比例）/ status 查询 / channels 查可用特权通道 / top 查顶层 Activity / probe 把本 App 探针页拉进这块屏（让屏里有画面，零特权）/ launch 启动第三方应用（pkg 必需，需通道）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏（画面直接返回给你看）/ destroy 销毁。**create 与 screenshot 不需要任何特权**（App 自建屏，Android 14+）；只有 launch / tap / swipe / type / key 需要 Shizuku、无线调试 ADB、USB 调试、Root 四者之一，不需要无障碍，也不需要同时开启。", listOf("create", "status", "channels", "top", "probe", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
-            put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.tencent.mm") })
-            put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名") })
+        domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。正确用法是「create 建屏 → apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」——屏里只有拉了应用才有内容，不拉就是空的。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。launch 会回读落点，若回「没落在虚拟屏」说明该应用在主屏已有实例被带到前台，先 key HOME 再重试。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
+            put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.android.settings；不知道包名先调 apps") })
+            put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名（省略则自动解析 launcher 组件）") })
             put("x", buildJsonObject { put("type", "number") })
             put("y", buildJsonObject { put("type", "number") })
             put("x2", buildJsonObject { put("type", "number"); put("description", "swipe 终点 x") })
@@ -1071,20 +1071,22 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
         kotlinx.coroutines.runBlocking {
             when (action) {
                 "create" -> {
-                    // 尺寸默认 0 = 交给引擎按真机比例算（写死 720x1600 在 1080x2400 的机器上比例会不对）
+                    // 尺寸默认 0 = 按设置里的分辨率档位（0.5/0.75/1.0）从真机等比缩放
                     val info = vsm.create(context, num("w", 0), num("h", 0), num("dpi", 0))
-                    "虚拟屏已创建：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}），引擎=${vsm.currentEngine.label}。" +
-                        if (vsm.currentEngine == com.chengyan.app.net.VirtualScreenManager.Engine.APP) {
-                            "\n这块屏是 App 自己建的，**不需要任何特权通道**。要往里放应用（launch）才需要 Shizuku / 无线调试 / USB / Root 任一。"
-                        } else {
-                            "\n通道=${com.chengyan.app.net.PrivilegedShell.describe()}"
-                        }
+                    "虚拟屏已创建：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}）。\n" +
+                        "屏里现在是**空的** —— 用 apps 看能拉哪个应用，再 launch 把它拉进去（这一步需要特权通道）；" +
+                        "create/screenshot 本身不需要任何特权。\n" +
+                        "特权通道：" + com.chengyan.app.net.PrivilegedShell.describe()
                 }
                 "status" -> {
                     val info = vsm.info(context)
                     buildString {
                         if (info == null) append("虚拟屏未运行（可 create 创建）")
-                        else append("虚拟屏运行中：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}），引擎=${vsm.currentEngine.label}")
+                        else append(
+                            "虚拟屏运行中：alias=${com.chengyan.app.net.AppVDisplay.ALIAS}，" +
+                                "displayId=${info.id}（${info.w}x${info.h}@${info.dpi}，缩放 ${"%.2f".format(com.chengyan.app.net.AppVDisplay.scale)}x）\n" +
+                                "坐标范围：x 0~${info.w - 1}，y 0~${info.h - 1}（基于这块屏自身像素）"
+                        )
                         append("\n特权通道：" + com.chengyan.app.net.PrivilegedShell.describe())
                         vsm.lastErrorReason?.let { append("\n最近错误：$it") }
                     }
@@ -1100,9 +1102,14 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                     vsm.topActivityNow(context)?.let { "后台屏顶层 Activity：$it" }
                         ?: "后台屏当前没有顶层 Activity（可能还没 launch 应用）"
                 }
-                "probe" -> vsm.launchProbe(context)
+                "apps" -> {
+                    val list = vsm.launchableApps(context, 60)
+                    if (list.isEmpty()) "读不到可启动应用清单（PackageManager 查询为空）"
+                    else "可拉进虚拟屏的应用（应用名 — 包名），launch 时用包名：\n" +
+                        list.joinToString("\n") { "· ${it.first} — ${it.second}" }
+                }
                 "launch" -> {
-                    val pkg = arg("pkg") ?: return@runBlocking "launch 需要 pkg"
+                    val pkg = arg("pkg") ?: return@runBlocking "launch 需要 pkg（不知道包名先调 apps）"
                     vsm.launchApp(context, pkg, arg("activity"))
                 }
                 "tap" -> vsm.tap(context, num("x", 0), num("y", 0))

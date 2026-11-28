@@ -16,7 +16,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.TextView
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -46,6 +45,9 @@ object VScreenFloat {
 
     private const val PREFS = "chengyan_vscreen_float"
     private const val KEY_ENABLED = "enabled"
+
+    /** 浮窗在查看器仲裁里的固定身份。 */
+    private const val VIEWER_ID = "float"
 
     private const val MIN_RATIO = 0.30f
     private const val MAX_RATIO = 0.50f
@@ -86,7 +88,6 @@ object VScreenFloat {
     private var appCtx: Context? = null
     private var container: FrameLayout? = null
     private var surfaceView: SurfaceView? = null
-    private var imageView: ImageView? = null
     private var grip: View? = null
     private var closeView: TextView? = null
     private var closeParams: WindowManager.LayoutParams? = null
@@ -112,9 +113,9 @@ object VScreenFloat {
 
     val visible: Boolean get() = container != null
 
-    /** 有虚拟屏吗（引擎 != NONE 且拿到尺寸）。 */
+    /** 有虚拟屏吗（屏活着且拿到尺寸）。 */
     private fun hasDisplay(): Boolean =
-        VirtualScreenManager.currentEngine != VirtualScreenManager.Engine.NONE &&
+        VirtualScreenManager.currentEngine == VirtualScreenManager.Engine.APP &&
             VirtualScreenManager.displayId > 0 &&
             VirtualScreenManager.frameWidth() > 0
 
@@ -181,7 +182,6 @@ object VScreenFloat {
         container?.let { v -> runCatching { wm?.removeView(v) } }
         container = null
         surfaceView = null
-        imageView = null
         grip = null
         params = null
         collapsed = false
@@ -204,15 +204,7 @@ object VScreenFloat {
         frame.addView(surface, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
         ))
-        val iv = ImageView(c).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            visibility = View.GONE
-        }
-        frame.addView(iv, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
-        ))
         surfaceView = surface
-        imageView = iv
         val gripView = View(c).apply { background = roundRect(GRIP_COLOR, dp(6).toFloat()) }
         frame.addView(gripView, FrameLayout.LayoutParams(
             dp(GRIP_SIZE_DP), dp(GRIP_SIZE_DP), Gravity.BOTTOM or Gravity.END,
@@ -220,40 +212,20 @@ object VScreenFloat {
         grip = gripView
         frame.setOnTouchListener(::onFrameTouch)
         gripView.setOnTouchListener(::onGripTouch)
-        if (VirtualScreenManager.currentEngine != VirtualScreenManager.Engine.APP) startFrameFeed()
         return frame
-    }
-
-    /** 非 APP 引擎：吃 frames 位图（Shizuku AIDL / 常驻进程都往这里发帧）。 */
-    private fun startFrameFeed() {
-        frameJob?.cancel()
-        frameJob = kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main
-        ).launch {
-            VirtualScreenManager.frames.collect { bmp ->
-                if (bmp == null) return@collect
-                if (VirtualScreenManager.currentEngine == VirtualScreenManager.Engine.APP) return@collect
-                val iv = imageView ?: return@collect
-                surfaceView?.visibility = View.GONE
-                iv.visibility = View.VISIBLE
-                iv.setImageBitmap(bmp)
-            }
-        }
     }
 
     private fun attachSurface() {
         val surface = surfaceView?.holder?.surface ?: return
         if (!surface.isValid) return
-        attached = VirtualScreenManager.attachViewer(surface)
-        if (attached) {
-            surfaceView?.visibility = View.VISIBLE
-            imageView?.visibility = View.GONE
-        }
+        // 浮窗在查看器仲裁里的固定身份：与设置页预览互斥，同一 Surface 不会被两边同时占用
+        attached = VirtualScreenManager.attachViewer(surface, VIEWER_ID)
+        if (attached) surfaceView?.visibility = View.VISIBLE
     }
 
     private fun releaseSurface() {
         if (!attached) return
-        VirtualScreenManager.detachViewer()
+        VirtualScreenManager.detachViewer(VIEWER_ID)
         attached = false
     }
 
@@ -385,7 +357,6 @@ object VScreenFloat {
         p.x = if (edge == Gravity.LEFT) 0 else metrics.widthPixels - p.width
         p.y = p.y.coerceIn(0, (metrics.heightPixels - p.height).coerceAtLeast(0))
         surfaceView?.visibility = View.GONE
-        imageView?.visibility = View.GONE
         grip?.visibility = View.GONE
         view.background = roundRect(HANDLE_COLOR, dp(10).toFloat())
         runCatching { wm?.updateViewLayout(view, p) }
