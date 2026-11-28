@@ -57,8 +57,12 @@ public class AdbPairClient {
 
     /** 执行配对（阻塞，需后台线程调用）。自动尝试 IPv4/IPv6 回环地址，适配不同 ROM 的监听方式。 */
     public static Result pair(String host, int pairPort, String code) {
+        // 🔴 配对服务可能只绑 IPv4 或只绑 IPv6 回环：无论用户填了哪个 host，
+        //    都把 127.0.0.1 与 ::1 作为兜底逐个尝试（不同 ROM 监听方式不同），
+        //    否则「填入 ::1 但服务只绑 IPv4」时会一直配对失败。
         java.util.List<String> hosts = new java.util.ArrayList<>();
-        if (host != null && !host.trim().isEmpty()) hosts.add(host);
+        if (host != null && !host.trim().isEmpty() && !hosts.contains(host.trim())) hosts.add(host.trim());
+        if (!hosts.contains("127.0.0.1")) hosts.add("127.0.0.1");
         if (!hosts.contains("::1")) hosts.add("::1");
         Result last = null;
         for (String h : hosts) {
@@ -322,7 +326,7 @@ public class AdbPairClient {
      */
     static byte[] sshRsaPublicKeyLine(java.security.interfaces.RSAPublicKey rsa) throws Exception {
         byte[] androidKey = androidPubkeyBytes(rsa.getModulus(), rsa.getPublicExponent());
-        String line = Base64.encodeToString(androidKey, Base64.NO_WRAP) + " Administrator@XS-Agent";
+        String line = Base64.encodeToString(androidKey, Base64.NO_WRAP) + " chengyan@local";
         return line.getBytes(StandardCharsets.US_ASCII);
     }
 

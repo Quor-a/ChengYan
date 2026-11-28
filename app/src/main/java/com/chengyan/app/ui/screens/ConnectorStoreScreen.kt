@@ -1,0 +1,354 @@
+package com.chengyan.app.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.chengyan.app.net.connector.ConnectorCatalog
+import com.chengyan.app.net.connector.ConnectorRegistry
+import com.chengyan.app.net.connector.McpOAuth
+import com.chengyan.app.net.connector.OfficialConnector
+import com.chengyan.app.net.connector.SignInType
+import com.chengyan.app.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+
+/**
+ * 连接器商店页（完整移植自 ZorvAI QuroConnectorScreen，去品牌化、接入澄言主题）。
+ *
+ * - 分类浏览：文档与知识 / 效率 / 代码 / 数据 / 设计 / 通信 / 自动化 / 支付 / 生活与出行；
+ * - 每个连接器一行：首字图标 + 名称 + 说明 + 授权徽标（OAuth / API Key / 免登录）；
+ * - 「连接」动作：OAuth → McpOAuth 浏览器授权；API Key → 弹 Key 输入框；
+ *   免登录 → 直接注册。成功后写入 McpManager（真实 MCP 服务器），
+ *   AI 经 mcp_ 前缀工具即刻可用；
+ * - 与「设置 → MCP 服务」分体共享：连接器连上的服务在那边可见、可停用、可删；
+ * - 顶部搜索框按名称/说明过滤。
+ *
+ * @param embedded true=嵌入设置页（不自带 Scaffold/BackHandler，由外层提供标题栏）；
+ *                 false=独立页（自带 Scaffold + 返回键处理）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectorStoreScreen(
+    onClose: () -> Unit,
+    onOpenMcpSettings: () -> Unit = {},
+    embedded: Boolean = false,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var connected by remember { mutableStateOf(ConnectorCatalog.connectedIds(ctx)) }
+    var query by remember { mutableStateOf("") }
+    var busyId by remember { mutableStateOf<String?>(null) }
+
+    var pendingKeyConnector by remember { mutableStateOf<OfficialConnector?>(null) }
+    var oauthPending by remember { mutableStateOf<OfficialConnector?>(null) }
+    var oauthCallback by remember { mutableStateOf("") }
+    var oauthBusy by remember { mutableStateOf(false) }
+
+    if (!embedded) BackHandler { onClose() }
+
+    val body: @Composable (PaddingValues) -> Unit = { pad ->
+        val q = query.trim().lowercase()
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            Row(
+                Modifier
+                    .padding(horizontal = if (embedded) 0.dp else 16.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Card)
+                    .border(1.dp, Line, RoundedCornerShape(28.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = Ink3)
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 14.sp, color = Ink),
+                    cursorBrush = SolidColor(Accent),
+                    decorationBox = { inner ->
+                        Box {
+                            if (query.isEmpty()) Text("搜索连接器…", fontSize = 14.sp, color = Ink3)
+                            inner()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = if (embedded) 0.dp else 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text(
+                        "官方 MCP 服务目录：连接后 AI 可直接调用该服务的真实工具。已连接的服务可在「MCP 服务」里停用或删除。",
+                        fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
+                    )
+                }
+
+                ConnectorCatalog.categories.forEach { cat ->
+                    val list = ConnectorCatalog.inCategory(cat.id)
+                        .filter { c -> q.isBlank() || c.name.lowercase().contains(q) || c.desc.lowercase().contains(q) }
+                    if (list.isEmpty()) return@forEach
+
+                    item(key = "cat_${cat.id}") {
+                        Text(cat.label, fontSize = 12.sp, color = Ink3, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    items(list.size, key = { i -> list[i].id }) { i ->
+                        val c = list[i]
+                        ConnectorRow(
+                            connector = c,
+                            connected = connected.contains(c.id),
+                            busy = busyId == c.id,
+                            onConnect = {
+                                scope.launch {
+                                    when (c.signIn) {
+                                        SignInType.OAUTH -> {
+                                            busyId = c.id
+                                            runCatching {
+                                                withContext(Dispatchers.IO) { McpOAuth.startOAuth(ctx, c.id, c.mcpUrl) }
+                                            }.onSuccess { urls ->
+                                                oauthPending = c
+                                                oauthBusy = false
+                                                busyId = null
+                                                runCatching {
+                                                    ctx.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(urls.authorizeUrl))
+                                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                }.onFailure { e ->
+                                                    Toast.makeText(ctx, "无法打开浏览器：${e.message}", Toast.LENGTH_LONG).show()
+                                                }
+                                            }.onFailure { e ->
+                                                busyId = null
+                                                Toast.makeText(ctx, "授权失败：${e.message}", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                        SignInType.API_KEY -> pendingKeyConnector = c
+                                        SignInType.NONE -> {
+                                            busyId = c.id
+                                            ConnectorRegistry.register(ctx, c, token = "")
+                                            ConnectorCatalog.setConnected(ctx, c.id, true)
+                                            connected = ConnectorCatalog.connectedIds(ctx)
+                                            busyId = null
+                                            Toast.makeText(ctx, "${c.name} 已连接", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            },
+                            onDisconnect = {
+                                ConnectorRegistry.unregister(ctx, c.id)
+                                ConnectorCatalog.setConnected(ctx, c.id, false)
+                                connected = ConnectorCatalog.connectedIds(ctx)
+                                Toast.makeText(ctx, "${c.name} 已断开", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                    }
+                }
+                item { Spacer(Modifier.height(20.dp)) }
+            }
+        }
+    }
+
+    if (embedded) {
+        body(PaddingValues(0.dp))
+    } else {
+        Scaffold(
+            containerColor = Paper,
+            topBar = {
+                TopAppBar(
+                    title = { Text("连接器", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+                    navigationIcon = {
+                        IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "关闭", tint = Ink) }
+                    },
+                    actions = {
+                        TextButton(onClick = onOpenMcpSettings) {
+                            Text("管理（${connected.size}）", fontSize = 12.sp, color = AccentInk)
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
+                )
+            },
+        ) { pad -> body(pad) }
+    }
+
+    // API Key 输入弹窗
+    pendingKeyConnector?.let { c ->
+        var key by remember(c.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pendingKeyConnector = null },
+            containerColor = Card,
+            title = { Text("连接 ${c.name}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column {
+                    Text(
+                        if (c.docDomain.isNotBlank()) "该服务需要 API Key（Bearer）。到 ${c.docDomain} 创建 Key 后粘贴："
+                        else "该服务需要 API Key（Bearer）。到其开放平台创建 Key 后粘贴：",
+                        fontSize = 12.sp, color = Ink2,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = key,
+                        onValueChange = { key = it },
+                        placeholder = { Text("粘贴 API Key", fontSize = 13.sp) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = key.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            busyId = c.id
+                            ConnectorRegistry.register(ctx, c, token = key.trim())
+                            ConnectorCatalog.setConnected(ctx, c.id, true)
+                            connected = ConnectorCatalog.connectedIds(ctx)
+                            busyId = null
+                            pendingKeyConnector = null
+                            Toast.makeText(ctx, "${c.name} 已连接", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) { Text("连接") }
+            },
+            dismissButton = { TextButton(onClick = { pendingKeyConnector = null }) { Text("取消") } },
+        )
+    }
+
+    // OAuth 第二阶段：浏览器授权后粘贴回调 URL → 兑换 token → 注册
+    oauthPending?.let { c ->
+        AlertDialog(
+            onDismissRequest = { if (!oauthBusy) { oauthPending = null; oauthCallback = "" } },
+            containerColor = Card,
+            title = { Text("授权 ${c.name}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column {
+                    Text(
+                        "浏览器登录成功后，即使页面报错也请复制地址栏完整 URL（以 localhost:41893 开头）粘贴到下面：",
+                        fontSize = 12.sp, color = Ink2,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = oauthCallback,
+                        onValueChange = { oauthCallback = it },
+                        placeholder = { Text("http://localhost:41893/callback?code=…", fontSize = 13.sp) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !oauthBusy && oauthCallback.isNotBlank(),
+                    onClick = {
+                        oauthBusy = true
+                        scope.launch(Dispatchers.IO) {
+                            runCatching {
+                                val access = McpOAuth.completeOAuth(ctx, oauthCallback)
+                                ConnectorRegistry.register(ctx, c, token = access)
+                                ConnectorCatalog.setConnected(ctx, c.id, true)
+                            }.fold({
+                                withContext(Dispatchers.Main) {
+                                    oauthBusy = false; oauthPending = null; oauthCallback = ""
+                                    connected = ConnectorCatalog.connectedIds(ctx)
+                                    Toast.makeText(ctx, "${c.name} 已授权连接", Toast.LENGTH_SHORT).show()
+                                }
+                            }, { e ->
+                                withContext(Dispatchers.Main) {
+                                    oauthBusy = false
+                                    Toast.makeText(ctx, "兑换失败：${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            })
+                        }
+                    },
+                ) { Text(if (oauthBusy) "兑换中…" else "完成授权") }
+            },
+            dismissButton = {
+                TextButton(onClick = { oauthPending = null; oauthCallback = "" }) { Text("取消") }
+            },
+        )
+    }
+}
+
+/** 单行连接器：首字图标 + 名称 + 说明 + 授权徽标 + 连接/断开按钮。 */
+@Composable
+private fun ConnectorRow(
+    connector: OfficialConnector,
+    connected: Boolean,
+    busy: Boolean,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
+    Surface(shape = RoundedCornerShape(14.dp), color = Card, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(40.dp).background(AccentSoft, RoundedCornerShape(10.dp))
+                    .border(1.dp, Line2, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(connector.name.firstOrNull()?.uppercase() ?: "?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = AccentInk)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(connector.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Ink)
+                    Spacer(Modifier.width(6.dp))
+                    val badgeColor = when (connector.signIn) {
+                        SignInType.OAUTH -> Color(0xFF8B5CF6)
+                        SignInType.API_KEY -> Color(0xFFF59E0B)
+                        SignInType.NONE -> Color(0xFF10B981)
+                    }
+                    Text(
+                        connector.signInLabel, fontSize = 9.sp, color = badgeColor, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.border(1.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
+                Text(connector.desc, fontSize = 11.sp, color = Ink3, lineHeight = 15.sp)
+            }
+            Spacer(Modifier.width(8.dp))
+            if (busy) {
+                Text("连接中…", fontSize = 12.sp, color = AccentInk)
+            } else if (connected) {
+                TextButton(onClick = onDisconnect) { Text("断开", fontSize = 12.sp, color = Err) }
+            } else {
+                TextButton(onClick = onConnect) {
+                    Text("连接", fontSize = 12.sp, color = AccentInk, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}

@@ -31,7 +31,9 @@ object AdbManager {
         val r = AdbPairClient.pair(host, pairPort, code)
         val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
         if (r.ok) {
-            p.putBoolean("paired", true); p.putString("host", host); p.putString("err", null)
+            // 配对端口与连接端口不同：配对成功后连接端口需用户从「无线调试」页读取并 connect，
+            // 这里只记 host + 配对标记；port 暂清，避免残留旧端口导致自动重连到已失效地址。
+            p.putBoolean("paired", true); p.putString("host", host); p.putInt("port", 0); p.putString("err", null)
         } else {
             p.putString("err", r.message)
         }
@@ -61,10 +63,13 @@ object AdbManager {
             val c = client ?: throw IllegalStateException("未连接")
             c.shell(cmd)
         }.getOrElse {
-            // 断线重连一次
+            // 断线重连一次（配对后若还没 connect 拿连接端口，明确提示，避免 NPE）
+            val host = st.host
+            if (host.isNullOrBlank() || st.port <= 0)
+                return@withContext "ERR: 已配对但尚未连接——请到 设置 › 无线调试 ADB 填入「无线调试」页显示的连接端口并连接"
             runCatching {
                 client?.close(); client = null
-                val c = AdbClient(); c.connect(st.host!!, st.port, AdbKeys.privateKey(ctx))
+                val c = AdbClient(); c.connect(host, st.port, AdbKeys.privateKey(ctx))
                 client = c
                 c.shell(cmd)
             }.getOrElse { "ERR: ADB 连接失败（设备无线调试端口可能已变，请到设置重连）：" + it.message }

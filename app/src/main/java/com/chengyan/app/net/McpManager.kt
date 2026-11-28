@@ -69,7 +69,16 @@ object McpManager {
 
     // ---------- JSON-RPC over Streamable HTTP ----------
 
-    private fun post(ctx: Context, c: Connector, body: JSONObject, sessionId: String?): Pair<Int, String> {
+    private fun post(ctx: Context, c0: Connector, body: JSONObject, sessionId: String?): Pair<Int, String> {
+        // 🔴 OAuth 连接器：鉴权头里的 token 可能已过期，调用前按 alias 动态取有效 Bearer
+        //    （McpOAuth.bearerFor 内部过期时自动 refresh 并落盘）。仅在本次请求替换，
+        //    避免每个 RPC 都读写 SharedPreferences。
+        val c = if (c0.headerName.equals("Authorization", true) && c0.headerValue.startsWith("Bearer ")) {
+            val live = runCatching {
+                com.chengyan.app.net.connector.McpOAuth.bearerFor(ctx, c0.id, c0.headerValue.removePrefix("Bearer "))
+            }.getOrNull()
+            if (!live.isNullOrBlank()) c0.copy(headerValue = "Bearer $live") else c0
+        } else c0
         val conn = (java.net.URL(c.url).openConnection() as java.net.HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000

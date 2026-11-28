@@ -119,7 +119,7 @@ fun AppSettingsSheet(
                         SystemCapabilitySection(context)
                         Spacer(Modifier.height(24.dp))
                     }
-                    "connectors" -> ConnectorContent(context) { stack.removeAt(stack.lastIndex) }
+                    "connectors" -> ConnectorHub(context, onClose = { stack.removeAt(stack.lastIndex) })
                     "mcp" -> McpContent(context)
                 }
             }
@@ -141,7 +141,41 @@ private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
     }
 }
 
-/* ==================== 连接器（对标 Dify：目录 → 详情，动态凭据表单 + 逐工具勾选） ==================== */
+/* ==================== 连接器（官方 MCP 商店 + 自定义 JSON 清单，分体不合并） ==================== */
+
+/** 连接器中心：官方 MCP 商店（完整移植 ZorvAI）为主 + 自定义 JSON 清单为辅。 */
+@Composable
+private fun ConnectorHub(context: android.content.Context, onClose: () -> Unit) {
+    var tab by remember { mutableStateOf(0) } // 0=官方商店 1=自定义清单
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.compose.material3.Button(
+                onClick = { tab = 0 },
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = if (tab == 0) Accent else Paper3,
+                    contentColor = if (tab == 0) Paper else Ink3,
+                ),
+                modifier = Modifier.height(34.dp),
+            ) { Text("官方 MCP 商店", fontSize = 12.sp) }
+            androidx.compose.material3.Button(
+                onClick = { tab = 1 },
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = if (tab == 1) Accent else Paper3,
+                    contentColor = if (tab == 1) Paper else Ink3,
+                ),
+                modifier = Modifier.height(34.dp),
+            ) { Text("自定义 JSON 清单", fontSize = 12.sp) }
+        }
+        if (tab == 0) {
+            ConnectorStoreScreen(onClose = onClose, embedded = true)
+        } else {
+            ConnectorContent(context, onClose)
+        }
+    }
+}
 
 @Composable
 private fun ConnectorContent(context: android.content.Context, onClose: () -> Unit) {

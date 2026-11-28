@@ -218,7 +218,7 @@ object PhoneTools {
         domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string") })
         })
-        domain("virtual_screen", "后台虚拟屏：在看不见的独立屏上操作应用，不干扰用户主屏。create 创建（可带 w/h/dpi）/ status 查询 / launch 启动应用（pkg 必需，activity 可选）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏 / destroy 销毁。需要 Shizuku 或无线调试 ADB 授权", listOf("create", "status", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
+        domain("virtual_screen", "后台虚拟屏：在看不见的独立屏上操作应用，不干扰用户主屏。create 创建（可带 w/h/dpi）/ status 查询 / top 查当前顶层 Activity / launch 启动应用（pkg 必需，activity 可选）/ tap 点击 / swipe 滑动 / type 输入 / key 按键（BACK/HOME…）/ screenshot 截屏 / destroy 销毁。需要 Shizuku 或无线调试 ADB 授权", listOf("create", "status", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.tencent.mm") })
             put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名") })
             put("x", buildJsonObject { put("type", "number") })
@@ -888,6 +888,10 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                 "status" -> {
                     val info = vsm.info(context)
                     if (info == null) "虚拟屏未运行（可 create 创建）" else "虚拟屏运行中：displayId=${info.id}（${info.w}x${info.h}@${info.dpi}）"
+                }
+                "top" -> {
+                    vsm.ensureDisplay(context)
+                    vsm.topActivity(context)?.let { "后台屏顶层 Activity：$it" } ?: "后台屏当前没有顶层 Activity（可能还没 launch 应用）"
                 }
                 "launch" -> {
                     val pkg = arg("pkg") ?: return@runBlocking "launch 需要 pkg"

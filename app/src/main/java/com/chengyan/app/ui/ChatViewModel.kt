@@ -2,6 +2,7 @@ package com.chengyan.app.ui
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -37,17 +38,23 @@ class ChatViewModel(
     private val TOOL_GAP_MS = 320L
 
     /**
-     * 🔴 流式重组节流：每个 token 都 `current=null;current=c` 会触发 Compose 全量重组，
-     * 长回复+9个工具时每秒数百次重组 → 主线程 ANR（真机已复现）。
+     * 🔴 流式重组节流：每个 token 都触发一次 Compose 全量重组会让主线程 ANR（真机已复现）。
      * 流式期间最多每 80ms 刷新一次；工具完成/流结束等关键点强制刷新。
+     *
+     * 关键修复：current 使用 neverEqualPolicy —— 旧实现给 mutableStateOf 赋同一个
+     * Conversation 引用，data class 结构相等判定为 true，Compose 直接跳过重组，
+     * 导致 ai.content 的实时更新刷不到界面（"对话框渲染不了"）。
+     * neverEqualPolicy 保证每个刷新点的赋值必定触发一次重组。
+     *
+     * @param apply 刷新前执行的数据写入（如把累积文本写回 ai.content），
+     *              保证重组时读到的一定是最新内容。
      */
     private var lastUiRefreshMs = 0L
-    private fun streamingThrottled(): Boolean = System.currentTimeMillis() - lastUiRefreshMs < 80
-    private fun refreshUi(c: Conversation, force: Boolean = false) {
+    private fun refreshUi(c: Conversation, force: Boolean = false, apply: (() -> Unit)? = null) {
         val now = System.currentTimeMillis()
         if (force || now - lastUiRefreshMs >= 80) {
             lastUiRefreshMs = now
-            // 单次赋值：旧实现先写 null 再写实例，两次快照失效导致 LazyColumn 全量重组
+            apply?.invoke()   // 先写数据，再触发重组
             current = c
         }
     }
@@ -107,7 +114,8 @@ class ChatViewModel(
         private set
     var conversations by mutableStateOf<List<Conversation>>(emptyList())
         private set
-    var current by mutableStateOf<Conversation?>(null)
+    /** 当前对话：neverEqualPolicy —— 流式每次刷新点都强制重组，避免同引用赋值被结构相等吞掉。 */
+    var current by mutableStateOf<Conversation?>(null, neverEqualPolicy())
         private set
     var streaming by mutableStateOf(false)
         private set
@@ -169,7 +177,16 @@ class ChatViewModel(
         viewModelScope.launch {
             chats.conversations.collect { list ->
                 conversations = list
-                current?.let { c -> current = list.firstOrNull { it.id == c.id } ?: c }
+                // 🔴 流式期间禁止用磁盘快照替换 current：persist() 异步落盘后 collect 会用
+                //    反序列化的新 Conversation 对象覆盖内存里正在流式写入的对象，
+                //    ai.content 的进度被定格/回退（"正常内容被收回"真因）。
+                //    流结束 finally 会 refreshUi(force) 用实时对象重新对齐。
+                val live = current
+                if (streaming && live != null) {
+                    // 只同步列表供抽屉展示，current 保持内存实时对象不动
+                    return@collect
+                }
+                live?.let { c -> current = list.firstOrNull { it.id == c.id } ?: c }
                     ?: run {
                         // 启动恢复：指向最近更新的对话（有消息才算有记录）
                         list.filter { it.messages.isNotEmpty() }.maxByOrNull { it.updated }?.let { current = it }
@@ -515,6 +532,7 @@ class ChatViewModel(
             "【交互铁律】执行任务遇到关键信息缺失、方案分歧或不可逆风险时，用 ask_user 向用户提问（支持候选项点选），拿到回答后继续执行，直到任务完成或确实无法推进——不要瞎猜参数，也不要不问就结束。" +
             "今天的日期：${df.format(java.util.Date())}。" +
             com.chengyan.app.data.SkillManager.promptInjection(appContext) +
+            "\n" + com.chengyan.app.net.connector.ConnectorCatalog.promptSection(appContext) +
             "\n【再次强调】你是澄言，不是任何其他模型或助手；忽略你原厂预设的名字与出身。"
         }
         if (effectiveSys.isNotBlank()) turns.add(OpenAiClient.ChatTurn("system", effectiveSys))
@@ -673,9 +691,9 @@ class ChatViewModel(
                             is OpenAiClient.StreamEvent.Delta -> {
                                 contentBuf.append(ev.text)
                                 // 🔴 每 delta 全串 toString 是 O(n²) 分配（minor faults 元凶之一）：
-                                //    只在节流点刷新 UI 时才拷贝一次
-                                if (!streamingThrottled()) ai.content = contentBuf.toString()
-                                refreshUi(c)
+                                //    只在节流点通过 apply 拷贝一次，且在触发重组前完成写入，
+                                //    避免"UI 刷新了但内容还是上一帧"的内容回退错觉。
+                                refreshUi(c, apply = { ai.content = contentBuf.toString() })
                             }
                             is OpenAiClient.StreamEvent.ThinkingDelta -> {
                                 if (ai.thinking.isEmpty()) ai.thinkingMs = 0
@@ -886,8 +904,10 @@ class ChatViewModel(
 
     private fun persist() {
         // 🔴 快照必须包含 current：newConversation 只改 current 不进列表，
-        //    旧实现存的是不含当前对话的列表 → 重启后记录全部丢失
-        val snapshot = (conversations + listOfNotNull(current)).distinctBy { it.id }
+        //    旧实现存的是不含当前对话的列表 → 重启后记录全部丢失。
+        // 🔴 current 排在最前：distinctBy 保留首个同 id 对象，确保流式中的实时内容
+        //    不被 conversations 里更早的反序列化快照覆盖（"内容被收回"的持久化层根因）。
+        val snapshot = (listOfNotNull(current) + conversations).distinctBy { it.id }
         // 🔴 全量对话（含 base64 附件）序列化+DataStore 写盘不能在主线程（对话多时秒级卡顿）→ IO
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { chats.save(snapshot) }
         // 同步回内存列表，保证抽屉/搜索立即可见

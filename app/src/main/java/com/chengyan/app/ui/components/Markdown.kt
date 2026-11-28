@@ -156,8 +156,12 @@ fun joinSpans(lines: List<String>): List<MdSpan> {
             t.startsWith("~~") -> MdSpan.Strike(t.trim('~'))
             t.startsWith("*") -> MdSpan.Italic(t.trim('*'))
             else -> {
-                val mm = Regex("\\[([^]]+)]\\((https?://[^)\\s]+)\\)").matchEntire(t)!!
-                MdSpan.Link(mm.groupValues[1], mm.groupValues[2])
+                // 🔴 防御性解析：极端畸形输入下 matchEntire 可能为 null，
+                //    旧代码 !! 直接抛 NPE 会让整条消息 Markdown 渲染崩溃（"渲染不了"）。
+                //    降级为纯文本 span，保证任何输入都能安全渲染。
+                val mm = Regex("\\[([^]]+)]\\((https?://[^)\\s]+)\\)").matchEntire(t)
+                if (mm != null) MdSpan.Link(mm.groupValues[1], mm.groupValues[2])
+                else MdSpan.Text(t)
             }
         }
         last = m.range.last + 1

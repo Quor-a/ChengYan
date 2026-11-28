@@ -98,6 +98,9 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    // JVM 单测里 android.jar 的 org.json 是 stub（抛 "not mocked"），
+    // UiCardParser 等用 org.json 的解析测试需要真实实现才能跑。
+    testImplementation("org.json:json:20231013")
 }
 
 android {

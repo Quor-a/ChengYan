@@ -4,7 +4,11 @@ import android.content.Context
 import com.chengyan.app.ChengYanApp
 import android.graphics.Bitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
 /**
@@ -17,11 +21,42 @@ object VirtualScreenManager {
 
     data class Info(val id: Int, val w: Int, val h: Int, val dpi: Int)
 
+    /**
+     * 管理界面需要的屏状态快照（移植自 ZorvAI QuroVirtualScreen.UiState，去品牌化）。
+     * UI 通过 [state] / [frames] 两个流观察后台屏，画中画/管理页据此显示。
+     */
+    data class UiState(
+        val ready: Boolean = false,
+        val displayId: Int = -1,
+        /** 当前最上层 Activity 完整类名（判断 AI 走到哪一步）。 */
+        val topActivity: String? = null,
+        /** 最近一次失败原因，非空时界面应显示。 */
+        val error: String? = null,
+    )
+
     @Volatile private var display: AgentDisplay? = null
     @Volatile private var awakeThread: Thread? = null
     @Volatile private var lastError: String? = null
+    // 帧收集用独立长期作用域：不能继承 withContext(IO) 的 Job（返回后即被取消，帧流收不到）
+    private val frameScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.Default
+    )
+    @Volatile private var frameJob: kotlinx.coroutines.Job? = null
+
+    private val _state = MutableStateFlow(UiState())
+    /** 屏状态（是否就绪、屏号、当前 Activity、错误），供 UI 观察。 */
+    val state: StateFlow<UiState> = _state.asStateFlow()
+    private val _frames = MutableStateFlow<Bitmap?>(null)
+    /** 后台屏实时画面（宽 ≤360 的缩略帧），供管理页/画中画显示。 */
+    val frames: StateFlow<Bitmap?> = _frames.asStateFlow()
 
     val lastErrorReason: String? get() = lastError
+    val isReady: Boolean get() = display != null
+    val displayId: Int get() = display?.displayId ?: -1
+
+    /** 真实渲染出来的帧尺寸（触摸坐标换算用）；无帧时退回屏记录值，都没有返回 0。 */
+    fun frameWidth(): Int = _frames.value?.width ?: display?.width ?: 0
+    fun frameHeight(): Int = _frames.value?.height ?: display?.height ?: 0
 
     fun frameBitmap(): Bitmap? = display?.latestFrameBitmap()
 
@@ -51,6 +86,13 @@ object VirtualScreenManager {
                 display = d
                 startAwake(shell, d.displayId)
                 lastError = null
+                // 帧流转发到 _frames（管理页/画中画只依赖本对象）；状态置就绪
+                frameJob?.cancel()
+                frameJob = frameScope.launch {
+                    d.frames.collect { bmp -> _frames.value = bmp }
+                }
+                _state.value = UiState(ready = true, displayId = d.displayId, error = null)
+                refreshTopActivity()
                 return@withContext Info(d.displayId, ww, hh, dd)
             } catch (t: Throwable) {
                 lastError = "特权建屏失败：${t.message}，尝试回退通道"
@@ -60,8 +102,51 @@ object VirtualScreenManager {
         }
         // 回退通道：app_process VdHelper
         val out = shellExec("app_process -Djava.class.path=${ctx.packageCodePath} /system/bin --nice-name=chengyan-vscreen com.chengyan.app.shell.VdHelper create $ww $hh $dd").trim()
-        val ok = Regex("^OK (\\d+)").find(out) ?: throw IllegalStateException("创建虚拟屏失败：${lastError ?: out}")
-        Info(id = ok.groupValues[1].toInt(), w = ww, h = hh, dpi = dd)
+        val ok = Regex("^OK (\\d+)").find(out).also {
+            if (it == null) _state.value = UiState(error = lastError ?: out)
+        } ?: throw IllegalStateException("创建虚拟屏失败：${lastError ?: out}")
+        val info = Info(id = ok.groupValues[1].toInt(), w = ww, h = hh, dpi = dd)
+        _state.value = UiState(ready = true, displayId = info.id)
+        info
+    }
+
+    /** 取（必要时创建）后台屏的幂等入口（对齐 ZorvAI ensureDisplay 语义）。 */
+    suspend fun ensureDisplay(ctx: Context): Info? = withContext(Dispatchers.IO) {
+        display?.let { return@withContext Info(it.displayId, it.width, it.height, 0) }
+        val existing = info(ctx)
+        existing ?: runCatching { create(ctx) }.getOrNull()
+    }
+
+    /** 刷新「当前最上层 Activity」（管理界面用，也用于判断 AI 走到哪一步）。 */
+    fun refreshTopActivity() {
+        val d = display ?: return
+        val shell = ShizukuUserService.service() ?: return
+        val top = runCatching { shell.topActivity(d.displayId) }.getOrNull()
+        _state.value = _state.value.copy(topActivity = top)
+    }
+
+    /** 后台屏当前最上层 Activity；无任务返回 null。 */
+    fun topActivity(ctx: Context): String? {
+        refreshTopActivity()
+        return _state.value.topActivity
+    }
+
+    /**
+     * 当前画面的粗签名（0=还没画面）。动作前后各取一次即可判断界面是否变化
+     * （移植自 ZorvAI frameSignature 语义）。
+     */
+    fun frameSignature(): Long {
+        val bmp = frameBitmap() ?: return 0L
+        return try {
+            var h = 0L
+            val step = maxOf(1, bmp.width / 32)
+            for (y in 0 until bmp.height step maxOf(1, bmp.height / 32)) {
+                for (x in 0 until bmp.width step step) {
+                    h = h * 31 + (bmp.getPixel(x, y).toLong() and 0xFFFFFF)
+                }
+            }
+            h
+        } finally { bmp.recycle() }
     }
 
     /** 主通道下这块屏自成显示组，不报用户活动会自己息屏（画面不再变化）。 */
@@ -90,8 +175,27 @@ object VirtualScreenManager {
 
     suspend fun destroy(ctx: Context): String = withContext(Dispatchers.IO) {
         display?.release(); display = null; stopAwake()
+        frameJob?.cancel(); frameJob = null
+        _frames.value = null
+        _state.value = UiState()
         runCatching { shellExec("app_process -Djava.class.path=${ctx.packageCodePath} /system/bin com.chengyan.app.shell.VdHelper destroy") }
         "虚拟屏已销毁"
+    }
+
+    /**
+     * 后台屏最新画面 PNG（字节）：优先 Shizuku ImageReader，失败退回 shell 的
+     * `screencap -d <displayId>`（Shizuku 特权进程或无线/USB ADB 均可，任一通道出图）。
+     * 移植自 ZorvAI captureDisplay 语义，去品牌化。
+     */
+    suspend fun screenshotBytes(ctx: Context): ByteArray? = withContext(Dispatchers.IO) {
+        display?.latestFramePng()?.let { return@withContext it }
+        val id = display?.displayId ?: info(ctx)?.id ?: return@withContext null
+        val path = "/sdcard/chengyan_vd_capture.png"
+        val ran = runCatching { shellExec("screencap -d $id -p $path") }.isSuccess
+        if (!ran) return@withContext null
+        val f = File(path)
+        if (!f.isFile || f.length() == 0L) return@withContext null
+        runCatching { f.readBytes().also { f.delete() } }.getOrNull()
     }
 
     // ---------- 虚拟屏上的操作 ----------
