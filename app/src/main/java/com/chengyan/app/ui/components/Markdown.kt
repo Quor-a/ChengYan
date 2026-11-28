@@ -69,12 +69,14 @@ fun parseMarkdown(src: String): List<MdNode> {
 
     while (i < lines.size) {
         val line = lines[i]
-        val fence = Regex("^```\\s*(\\w*)\\s*$").find(line)
+        // 🔴 开栏宽容：```html 后跟内容/AI 用 4+ 反引号 都要接住，否则整份 HTML 漏成正文（截图根因）
+        val fence = Regex("^(`{3,})\\s*([\\w+#.-]*).*$").find(line)
         if (fence != null) {
             flush()
-            val lang = fence.groupValues[1].ifBlank { "text" }
+            val lang = fence.groupValues[2].ifBlank { "text" }
+            val closer = Regex("^(`{${fence.groupValues[1].length},})")
             val code = StringBuilder(); i++
-            while (i < lines.size && !Regex("^```\\s*$").matches(lines[i])) {
+            while (i < lines.size && !closer.matches(lines[i])) {
                 code.appendLine(lines[i]); i++
             }
             i++
@@ -143,8 +145,14 @@ fun parseMarkdown(src: String): List<MdNode> {
 
 /** 行内解析：`code`、**bold**、*italic*、[text](url)。 */
 fun joinSpans(lines: List<String>): List<MdSpan> {
-    val text = lines.joinToString("\n")
     val spans = mutableListOf<MdSpan>()
+    // 🔴 先清行内裸 HTML 标签（<strong>x</strong>→x、<br>/<br/>→换行、<span style>→留文本），避免尖括号裸露
+    val text = lines.joinToString("\n")
+        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("</(?:strong|b|em|i|u|span|small|mark|code|sub|sup|a)>", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("<(?:strong|b)>([^<]*)</", RegexOption.IGNORE_CASE), "**$1**")
+        .replace(Regex("<(?:em|i)>([^<]*)</", RegexOption.IGNORE_CASE), "*$1*")
+        .replace(Regex("<(?:a|span|small|mark|u|sub|sup|font|div|p|center)[^>]*>", RegexOption.IGNORE_CASE), "")
     val regex = Regex("(`[^`]+`|\\*\\*[^*]+\\*\\*|~~[^~]+~~|\\*[^*\\n]+\\*|\\[[^]]+]\\(https?://[^)\\s]+\\))")
     var last = 0
     for (m in regex.findAll(text)) {
@@ -382,9 +390,8 @@ private fun CodeBlock(lang: String, code: String) {
         }
         if (inlinePreview && (isHtml || isCss)) {
             val html = if (isCss) cssHarness(code) else code
-            HtmlPreview(html, Modifier.fillMaxWidth().height(260.dp))
-            Spacer(Modifier.height(4.dp))
-        }
+            HtmlPreview(html, Modifier.fillMaxWidth().height(if (isLong) 340.dp else 260.dp))
+        } else {
         Text(
             code,
             fontFamily = monoSafe(code),
@@ -399,6 +406,7 @@ private fun CodeBlock(lang: String, code: String) {
                 .horizontalScroll(rememberScrollState())
                 .padding(14.dp)
         )
+        }
         if (isLong) {
             Box(Modifier.fillMaxWidth().background(CodeHead, RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).clickable { expanded = !expanded }.padding(vertical = 7.dp),
                 contentAlignment = Alignment.Center) {
@@ -478,9 +486,8 @@ private fun HtmlPreview(code: String, modifier: Modifier = Modifier) {
             }
         },
         update = { wv ->
-            val url = "file://" + file.absolutePath
-            // 🔴 等 LaunchedEffect 写完盘再 loadUrl，避免加载到旧缓存/不存在文件
-            if (htmlReady && wv.url != url) wv.loadUrl(url)
+            // 🔴 loadDataWithBaseURL 直接喂内容，不走 file://（部分 ROM 作用域限制会白屏）
+            if (htmlReady) wv.loadDataWithBaseURL("file:///android_asset/", code, "text/html", "utf-8", null)
         },
         modifier = modifier
     )
@@ -683,7 +690,7 @@ private fun mermaidHtml(code: String): String {
     return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{margin:0;background:transparent;display:flex;justify-content:center;overflow-x:auto}
 .mermaid{max-width:100%;font-family:sans-serif}</style>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script src="file:///android_asset/mermaid.min.js"></script>
 </head><body><div class="mermaid" id="m"></div>
 <script>
 var src = $esc;

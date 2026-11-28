@@ -69,7 +69,11 @@ object McpManager {
 
     // ---------- JSON-RPC over Streamable HTTP ----------
 
-    private fun post(ctx: Context, c0: Connector, body: JSONObject, sessionId: String?): Pair<Int, String> {
+    private fun post(ctx: Context, c0: Connector, body: JSONObject, sessionId: String?): Pair<Int, String> = runCatching {
+        postInner(ctx, c0, body, sessionId)
+    }.getOrElse { e -> -1 to "连接失败: ${e.message?.take(160) ?: e.javaClass.simpleName}" }
+
+    private fun postInner(ctx: Context, c0: Connector, body: JSONObject, sessionId: String?): Pair<Int, String> {
         // 🔴 OAuth 连接器：鉴权头里的 token 可能已过期，调用前按 alias 动态取有效 Bearer
         //    （McpOAuth.bearerFor 内部过期时自动 refresh 并落盘）。仅在本次请求替换，
         //    避免每个 RPC 都读写 SharedPreferences。
@@ -88,7 +92,14 @@ object McpManager {
             setRequestProperty("Accept", "application/json, text/event-stream")
             setRequestProperty("MCP-Protocol-Version", PROTOCOL)
             if (sessionId != null) setRequestProperty("Mcp-Session-Id", sessionId)
-            if (c.headerName.isNotBlank() && c.headerValue.isNotBlank()) setRequestProperty(c.headerName, c.headerValue)
+            // 连接器体系（zorv 移植）：OAuth token 优先（过期自动刷新），静态 Authorization 头兜底
+            if (c.headerName.equals("Authorization", true)) {
+                com.chengyan.app.net.connector.McpOAuth.bearerFor(ctx, c.id, c.headerValue)?.let {
+                    setRequestProperty("Authorization", if (it.startsWith("Bearer ")) it else "Bearer $it")
+                }
+            } else if (c.headerName.isNotBlank() && c.headerValue.isNotBlank()) {
+                setRequestProperty(c.headerName, c.headerValue)
+            }
         }
         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode

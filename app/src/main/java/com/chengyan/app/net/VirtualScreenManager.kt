@@ -289,3 +289,40 @@ object VirtualScreenManager {
         }
     }
 }
+
+private fun parseArrivals(b: android.os.Bundle): List<Arrival> {
+        val tasks = b.getIntArray("taskId") ?: return emptyList()
+        val pkgs = b.getStringArray("packageName")
+        return tasks.indices.map { i -> Arrival(tasks[i], pkgs?.getOrNull(i)) }
+    }
+
+const val RESCUE_WAIT_MS = 900L
+
+private data class Arrival(val taskId: Int, val packageName: String?)
+
+fun rescueIfOnMainScreen(
+        shell: com.chengyan.app.IChengyanShellService,
+        displayId: Int,
+        since: Long,
+        topBefore: Int,
+        packageName: String,
+        context: Context,
+    ): String? = runCatching {
+        val first = shell.mainArrivals(since) ?: return@runCatching null
+        val arrivals = parseArrivals(first)
+        if (arrivals.isEmpty()) return@runCatching null
+        val b = shell.mainArrivals(since) ?: return@runCatching null
+        val verdicts = parseArrivals(b)
+        if (verdicts.isEmpty()) return@runCatching null
+        val moved = mutableListOf<String>(); val failed = mutableListOf<String>()
+        for ((taskId, name) in verdicts) {
+            if (name == context.packageName) continue // 自己的界面不算外溢
+            if (shell.moveTaskTo(taskId, displayId)) moved += name ?: packageName
+            else failed += name ?: packageName
+        }
+        when {
+            moved.isNotEmpty() -> "⚠️ ${moved.joinToString()} 被系统放到了你的主屏上，已自动挪回虚拟屏"
+            failed.isNotEmpty() -> "${failed.joinToString()} 跑到了主屏且挪回失败（可能被系统锁定了任务）"
+            else -> null
+        }
+    }.getOrNull()

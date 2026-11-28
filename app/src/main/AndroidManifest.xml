@@ -82,6 +82,16 @@
                 android:value="AI 任务持续执行（息屏/后台保活）" />
         </service>
 
+        <!-- 无线调试 ADB 配对前台服务（通知栏内联输配对码，mDNS 找配对端口） -->
+        <service
+            android:name=".service.AdbPairingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="无线调试 ADB 配对（通知栏就地输入配对码）" />
+        </service>
+
         <!-- 自启动广播接收器：开机完成自动拉起保活服务 -->
         <receiver
             android:name=".service.BootReceiver"

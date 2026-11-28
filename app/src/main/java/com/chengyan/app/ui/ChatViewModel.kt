@@ -1,8 +1,8 @@
 package com.chengyan.app.ui
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -40,14 +40,6 @@ class ChatViewModel(
     /**
      * 🔴 流式重组节流：每个 token 都触发一次 Compose 全量重组会让主线程 ANR（真机已复现）。
      * 流式期间最多每 80ms 刷新一次；工具完成/流结束等关键点强制刷新。
-     *
-     * 关键修复：current 使用 neverEqualPolicy —— 旧实现给 mutableStateOf 赋同一个
-     * Conversation 引用，data class 结构相等判定为 true，Compose 直接跳过重组，
-     * 导致 ai.content 的实时更新刷不到界面（"对话框渲染不了"）。
-     * neverEqualPolicy 保证每个刷新点的赋值必定触发一次重组。
-     *
-     * @param apply 刷新前执行的数据写入（如把累积文本写回 ai.content），
-     *              保证重组时读到的一定是最新内容。
      */
     private var lastUiRefreshMs = 0L
     private fun refreshUi(c: Conversation, force: Boolean = false, apply: (() -> Unit)? = null) {
@@ -515,7 +507,7 @@ class ChatViewModel(
             "【富卡片】需要结构化展示时，可在回复里插 ```ui-card 围栏块，内容为 JSON。type 可选：" +
             "note（提示）/list（清单，items 可为 [\"...\"] 或 [{\"title\":\"...\",\"desc\":\"...\"}] 带编号）/kv（两列键值表，data）/stat（关键数据大字卡，data 值为数字或百分比）/" +
             "timeline（步骤时间线，steps:[{\"title\",\"desc\"}]）/quote（引用，body+author）/action（行动建议，actions:[...]）/code（代码块，lang）；" +
-            "公共字段 title/tone（accent|warn）。围栏名可用 ui-card / card / cards（cards 载体为 JSON 数组，多张逐张渲染）。另有结构化卡：metric（大数字指标，{type,title,value,unit}）、status（状态徽章，items:[{label,state}]，state 用 ok/warn/err/…）、button_group（按钮组，buttons:[{label,action}]，点击回传给你）、skeleton（加载占位，rows）、chart（条形图，series:[{label,value}]）。流程图/时序图等用 ```mermaid 围栏（Mermaid 语法）；网页演示用 ```html 围栏（客户端直接内联渲染可交互页面）。普通文字仍用 Markdown。" +
+            "公共字段 title/tone（accent|warn）。围栏名可用 ui-card / card / cards（cards 载体为 JSON 数组，多张逐张渲染）。另有结构化卡：metric（大数字指标，{type,title,value,unit}）、status（状态徽章，items:[{label,state}]，state 用 ok/warn/err/…）、button_group（按钮组，buttons:[{label,action}]，点击回传给你）、skeleton（加载占位，rows）、chart（条形图，series:[{label,value}]）。流程图/时序图等用 ```mermaid 围栏（Mermaid 语法）；网页演示用 ```html 围栏（客户端直接内联渲染可交互页面）。【硬性要求】HTML/SVG/mermaid/SQL 等所有代码必须放进对应语言的 ``` 围栏里输出，开栏行只写语言名（如 ```html），绝不允许把 HTML/代码直接贴在正文里；围栏必须用三个反引号闭合。普通文字仍用 Markdown。" +
             "【A2UI 富界面】需要交互式界面（信息面板/选项卡/流程展示）时，输出 ```a2ui 围栏 JSON，客户端会渲染成原生组件：{\"createSurface\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"Column\",\"children\":[\"t1\",\"b1\"]},{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"标题\",\"variant\":\"h2\"},{\"id\":\"b1\",\"component\":\"Button\",\"label\":\"确认执行\",\"action\":{\"name\":\"confirm\"}}]}}。可用组件：Text（variant h1/h2/h3/body/caption，weight bold）、Row（justify start/center/end/between，gap）、Column（align，gap）、Card（child）、Button（label+action{name,context}，用户点击后会作为消息回传给你继续编排）、Image（url）、Divider、TextField（label+placeholder，value 可 @path 绑定 dataModel）、CheckBox（label，value true/false 或 @path）、Tabs（tabs:[{label,child:组件id}]）、Progress（label，value/max 或 @path）、Select（label，options:[..]，value 选中下标）。动态绑定：{\"@path\":\"/path/in/dataModel\"} 从 createSurface.dataModel 取值。仅用于真正需要结构化界面的场景，普通回答不要用。" +
             "【工具使用】查资料/新闻/事实核实用 web_search（回复末尾会自动生成可点击来源胶囊）；跑命令/操作文件/数据处理用 linux 工具（不要假设发行版与已装软件，动手前先 uname -a / cat /etc/os-release / which 自检环境）；" +
             "AI 文件产出（报告/笔记/代码交付物）写到 workspace 工具（用户可在设置选择手机任意文件夹作为工作区，默认应用内；list/read/write/mkdir/delete）；" +
@@ -524,15 +516,18 @@ class ChatViewModel(
             "已安装的澄言插件 APK 用 plugin(list/launch) 列出并启动；" +
             "需要了解用户手机当前屏幕内容或替用户点返回/主页时用 phone_screen（需用户已在设置开启屏幕服务）；" +
             "短信/通话记录等权限被系统拒绝时，先让用户装好并启动 Shizuku，再用 phone_sys(shizuku_grant) 一键授权后重试；" +
-            "已连接的 MCP 服务器工具以 mcp_ 前缀出现；已启用的连接器工具（GitHub/高德等应用）以 conn_ 前缀出现，均可直接调用。" +
+            "已连接的 MCP 服务器 / 连接器（官方 MCP 端点）的工具统一以 mcp_ 前缀出现，均可直接调用。" +
             (if (current?.enabledTools.orEmpty().isNotEmpty())
                 "【本轮能力定向】用户为本对话只启用了这些能力来源：" + selectedSourcesDescribe(current!!.enabledTools) +
                     "。只能调用上面列出的这些工具，未列出的来源（包括其它 MCP/连接器、内置工具）一律不要尝试；若任务确实需要其它工具，用 ask_user 向用户说明。" + "\n"
             else "") +
             "【交互铁律】执行任务遇到关键信息缺失、方案分歧或不可逆风险时，用 ask_user 向用户提问（支持候选项点选），拿到回答后继续执行，直到任务完成或确实无法推进——不要瞎猜参数，也不要不问就结束。" +
             "今天的日期：${df.format(java.util.Date())}。" +
-            com.chengyan.app.data.SkillManager.promptInjection(appContext) +
-            "\n" + com.chengyan.app.net.connector.ConnectorCatalog.promptSection(appContext) +
+            // 旧版文件式 Skills：迁移进新技能库前照旧注入；迁移后走 Skills Catalog + skill 工具，避免正文重复
+            (if (com.chengyan.app.data.skills.SkillStore.legacyMigrated(appContext)) ""
+             else com.chengyan.app.data.SkillManager.promptInjection(appContext)) +
+            // zorv 架构的 Skills Catalog：内置/开源/自定义技能的元数据目录，AI 按需调 `skill` 工具加载全文
+            com.chengyan.app.data.skills.SkillStore.skillsCatalog(appContext, "") +
             "\n【再次强调】你是澄言，不是任何其他模型或助手；忽略你原厂预设的名字与出身。"
         }
         if (effectiveSys.isNotBlank()) turns.add(OpenAiClient.ChatTurn("system", effectiveSys))
@@ -745,11 +740,6 @@ class ChatViewModel(
                                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                 com.chengyan.app.net.PhoneTools.execute(appContext, tc.name, args)
                             }
-                        else if (tc.name.startsWith("conn_"))
-                            withContext(Dispatchers.Default) {
-                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                com.chengyan.app.net.ToolOutcome(com.chengyan.app.net.ConnectorManager.execute(appContext, tc.name, args))
-                            }
                         else if (tc.name.startsWith("mcp_"))
                             withContext(Dispatchers.Default) {
                                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -821,9 +811,6 @@ class ChatViewModel(
             com.chengyan.app.net.McpManager.loadAll(appContext)
                 .filter { it.enabled && com.chengyan.app.net.McpManager.toolNamesFor(appContext, it.id).isNotEmpty() }
                 .forEach { out.add(Triple("mcp_" + it.id, it.name, com.chengyan.app.net.McpManager.toolNamesFor(appContext, it.id).size)) }
-            com.chengyan.app.net.ConnectorManager.catalog(appContext)
-                .filter { com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, it.id).isNotEmpty() }
-                .forEach { out.add(Triple("conn_" + it.id, it.name, com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, it.id).size)) }
         }
         return out
     }
@@ -840,10 +827,6 @@ class ChatViewModel(
             mcpAll.forEach {
                 val n = com.chengyan.app.net.McpManager.toolNamesFor(appContext, it.id).size
                 out.add(Source("mcp_" + it.id, it.name, n, n > 0))
-            }
-            com.chengyan.app.net.ConnectorManager.catalog(appContext).forEach {
-                val n = com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, it.id).size
-                out.add(Source("conn_" + it.id, it.name, n, n > 0))
             }
         }
         return out
@@ -863,11 +846,6 @@ class ChatViewModel(
                         val srv = com.chengyan.app.net.McpManager.loadAll(appContext).find { it.id == id.removePrefix("mcp_") }
                         val tools = com.chengyan.app.net.McpManager.toolNamesFor(appContext, id.removePrefix("mcp_"))
                         parts.add("MCP 服务器「" + (srv?.name ?: id) + "」（工具: " + tools.joinToString(", ") + "）")
-                    }
-                    id.startsWith("conn_") -> {
-                        val p = com.chengyan.app.net.ConnectorManager.catalog(appContext).find { it.id == id.removePrefix("conn_") }
-                        val tools = com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, id.removePrefix("conn_"))
-                        parts.add("连接器「" + (p?.name ?: id) + "」（工具: " + tools.joinToString(", ") + "）")
                     }
                 }
             }
@@ -889,7 +867,6 @@ class ChatViewModel(
                     id == "builtin" -> out += com.chengyan.app.net.Tools.definitionsJson().mapNotNull { nameOf(it) }
                     id == "phone" -> out += com.chengyan.app.net.PhoneTools.definitionsJson().mapNotNull { nameOf(it) }
                     id.startsWith("mcp_") -> out += com.chengyan.app.net.McpManager.toolNamesFor(appContext, id.removePrefix("mcp_"))
-                    id.startsWith("conn_") -> out += com.chengyan.app.net.ConnectorManager.toolNamesFor(appContext, id.removePrefix("conn_"))
                 }
             }
         }
