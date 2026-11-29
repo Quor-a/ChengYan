@@ -19,7 +19,7 @@ import rikka.shizuku.Shizuku
 object ShizukuUserService {
 
     /** AIDL 或实现语义一改必须 +1，否则特权进程仍跑旧接口 → TransactionException。 */
-    private const val VERSION = 1
+    private const val VERSION = 2
     private const val TAG = "CY-ShizukuSvc"
 
     @Volatile private var shellService: IChengyanShellService? = null

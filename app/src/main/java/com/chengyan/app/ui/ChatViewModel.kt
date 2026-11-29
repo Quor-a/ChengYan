@@ -1,8 +1,8 @@
 package com.chengyan.app.ui
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -40,14 +40,6 @@ class ChatViewModel(
     /**
      * 🔴 流式重组节流：每个 token 都触发一次 Compose 全量重组会让主线程 ANR（真机已复现）。
      * 流式期间最多每 80ms 刷新一次；工具完成/流结束等关键点强制刷新。
-     *
-     * 关键修复：current 使用 neverEqualPolicy —— 旧实现给 mutableStateOf 赋同一个
-     * Conversation 引用，data class 结构相等判定为 true，Compose 直接跳过重组，
-     * 导致 ai.content 的实时更新刷不到界面（"对话框渲染不了"）。
-     * neverEqualPolicy 保证每个刷新点的赋值必定触发一次重组。
-     *
-     * @param apply 刷新前执行的数据写入（如把累积文本写回 ai.content），
-     *              保证重组时读到的一定是最新内容。
      */
     private var lastUiRefreshMs = 0L
     private fun refreshUi(c: Conversation, force: Boolean = false, apply: (() -> Unit)? = null) {
@@ -834,11 +826,6 @@ class ChatViewModel(
                             withContext(Dispatchers.Default) {
                                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                 com.chengyan.app.net.PhoneTools.execute(appContext, tc.name, args)
-                            }
-                        else if (tc.name.startsWith("conn_"))
-                            withContext(Dispatchers.Default) {
-                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                com.chengyan.app.net.ToolOutcome(com.chengyan.app.net.ConnectorManager.execute(appContext, tc.name, args))
                             }
                         else if (tc.name.startsWith("mcp_"))
                             withContext(Dispatchers.Default) {

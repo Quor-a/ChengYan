@@ -63,6 +63,54 @@ public interface IChengyanShellService extends android.os.IInterface
     {
       return false;
     }
+    @Override public int restartApp(int displayId, java.lang.String packageName) throws android.os.RemoteException
+    {
+      return 0;
+    }
+    @Override public boolean moveTaskTo(int taskId, int displayId) throws android.os.RemoteException
+    {
+      return false;
+    }
+    @Override public int displayOfTask(int taskId) throws android.os.RemoteException
+    {
+      return 0;
+    }
+    @Override public java.lang.String packageOfTask(int taskId) throws android.os.RemoteException
+    {
+      return null;
+    }
+    @Override public int userOfTask(int taskId) throws android.os.RemoteException
+    {
+      return 0;
+    }
+    @Override public int displayOfPackage(java.lang.String packageName) throws android.os.RemoteException
+    {
+      return 0;
+    }
+    @Override public android.os.Bundle appCopyUsers() throws android.os.RemoteException
+    {
+      return null;
+    }
+    @Override public int startAppInUser(int displayId, java.lang.String packageName, int userId, boolean cold) throws android.os.RemoteException
+    {
+      return 0;
+    }
+    @Override public java.lang.String listPackages(int userId) throws android.os.RemoteException
+    {
+      return null;
+    }
+    @Override public int watchMainScreen(int windowMs) throws android.os.RemoteException
+    {
+      return 0;
+    }
+    @Override public android.os.Bundle mainArrivals(long sinceUptimeMs) throws android.os.RemoteException
+    {
+      return null;
+    }
+    @Override public boolean wakeDevice() throws android.os.RemoteException
+    {
+      return false;
+    }
     @Override
     public android.os.IBinder asBinder() {
       return null;
@@ -233,6 +281,132 @@ public interface IChengyanShellService extends android.os.IInterface
           int _arg0;
           _arg0 = data.readInt();
           boolean _result = this.pokeUserActivity(_arg0);
+          reply.writeNoException();
+          reply.writeInt(((_result)?(1):(0)));
+          break;
+        }
+        case TRANSACTION_restartApp:
+        {
+          int _arg0;
+          _arg0 = data.readInt();
+          java.lang.String _arg1;
+          _arg1 = data.readString();
+          int _result = this.restartApp(_arg0, _arg1);
+          reply.writeNoException();
+          reply.writeInt(_result);
+          break;
+        }
+        case TRANSACTION_moveTaskTo:
+        {
+          int _arg0;
+          _arg0 = data.readInt();
+          int _arg1;
+          _arg1 = data.readInt();
+          boolean _result = this.moveTaskTo(_arg0, _arg1);
+          reply.writeNoException();
+          reply.writeInt(((_result)?(1):(0)));
+          break;
+        }
+        case TRANSACTION_displayOfTask:
+        {
+          int _arg0;
+          _arg0 = data.readInt();
+          int _result = this.displayOfTask(_arg0);
+          reply.writeNoException();
+          reply.writeInt(_result);
+          break;
+        }
+        case TRANSACTION_packageOfTask:
+        {
+          int _arg0;
+          _arg0 = data.readInt();
+          java.lang.String _result = this.packageOfTask(_arg0);
+          reply.writeNoException();
+          reply.writeString(_result);
+          break;
+        }
+        case TRANSACTION_userOfTask:
+        {
+          int _arg0;
+          _arg0 = data.readInt();
+          int _result = this.userOfTask(_arg0);
+          reply.writeNoException();
+          reply.writeInt(_result);
+          break;
+        }
+        case TRANSACTION_displayOfPackage:
+        {
+          java.lang.String _arg0;
+          _arg0 = data.readString();
+          int _result = this.displayOfPackage(_arg0);
+          reply.writeNoException();
+          reply.writeInt(_result);
+          break;
+        }
+        case TRANSACTION_appCopyUsers:
+        {
+          android.os.Bundle _result = this.appCopyUsers();
+          reply.writeNoException();
+          if ((_result!=null)) {
+            reply.writeInt(1);
+            _result.writeToParcel(reply, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
+          }
+          else {
+            reply.writeInt(0);
+          }
+          break;
+        }
+        case TRANSACTION_startAppInUser:
+        {
+          int _arg0;
+          _arg0 = data.readInt();
+          java.lang.String _arg1;
+          _arg1 = data.readString();
+          int _arg2;
+          _arg2 = data.readInt();
+          boolean _arg3;
+          _arg3 = (0!=data.readInt());
+          int _result = this.startAppInUser(_arg0, _arg1, _arg2, _arg3);
+          reply.writeNoException();
+          reply.writeInt(_result);
+          break;
+        }
+        case TRANSACTION_listPackages:
+        {
+          int _arg0;
+          _arg0 = data.readInt();
+          java.lang.String _result = this.listPackages(_arg0);
+          reply.writeNoException();
+          reply.writeString(_result);
+          break;
+        }
+        case TRANSACTION_watchMainScreen:
+        {
+          int _arg0;
+          _arg0 = data.readInt();
+          int _result = this.watchMainScreen(_arg0);
+          reply.writeNoException();
+          reply.writeInt(_result);
+          break;
+        }
+        case TRANSACTION_mainArrivals:
+        {
+          long _arg0;
+          _arg0 = data.readLong();
+          android.os.Bundle _result = this.mainArrivals(_arg0);
+          reply.writeNoException();
+          if ((_result!=null)) {
+            reply.writeInt(1);
+            _result.writeToParcel(reply, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
+          }
+          else {
+            reply.writeInt(0);
+          }
+          break;
+        }
+        case TRANSACTION_wakeDevice:
+        {
+          boolean _result = this.wakeDevice();
           reply.writeNoException();
           reply.writeInt(((_result)?(1):(0)));
           break;
@@ -479,6 +653,225 @@ public interface IChengyanShellService extends android.os.IInterface
         }
         return _result;
       }
+      @Override public int restartApp(int displayId, java.lang.String packageName) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        int _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeInt(displayId);
+          _data.writeString(packageName);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_restartApp, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readInt();
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public boolean moveTaskTo(int taskId, int displayId) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        boolean _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeInt(taskId);
+          _data.writeInt(displayId);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_moveTaskTo, _data, _reply, 0);
+          _reply.readException();
+          _result = (0!=_reply.readInt());
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public int displayOfTask(int taskId) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        int _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeInt(taskId);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_displayOfTask, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readInt();
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public java.lang.String packageOfTask(int taskId) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        java.lang.String _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeInt(taskId);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_packageOfTask, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readString();
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public int userOfTask(int taskId) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        int _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeInt(taskId);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_userOfTask, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readInt();
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public int displayOfPackage(java.lang.String packageName) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        int _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeString(packageName);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_displayOfPackage, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readInt();
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public android.os.Bundle appCopyUsers() throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        android.os.Bundle _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_appCopyUsers, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readInt() != 0 ? android.os.Bundle.CREATOR.createFromParcel(_reply) : null;
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public int startAppInUser(int displayId, java.lang.String packageName, int userId, boolean cold) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        int _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeInt(displayId);
+          _data.writeString(packageName);
+          _data.writeInt(userId);
+          _data.writeInt(((cold)?(1):(0)));
+          boolean _status = mRemote.transact(Stub.TRANSACTION_startAppInUser, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readInt();
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public java.lang.String listPackages(int userId) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        java.lang.String _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeInt(userId);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_listPackages, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readString();
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public int watchMainScreen(int windowMs) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        int _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeInt(windowMs);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_watchMainScreen, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readInt();
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public android.os.Bundle mainArrivals(long sinceUptimeMs) throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        android.os.Bundle _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          _data.writeLong(sinceUptimeMs);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_mainArrivals, _data, _reply, 0);
+          _reply.readException();
+          _result = _reply.readInt() != 0 ? android.os.Bundle.CREATOR.createFromParcel(_reply) : null;
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
+      @Override public boolean wakeDevice() throws android.os.RemoteException
+      {
+        android.os.Parcel _data = android.os.Parcel.obtain();
+        android.os.Parcel _reply = android.os.Parcel.obtain();
+        boolean _result;
+        try {
+          _data.writeInterfaceToken(DESCRIPTOR);
+          boolean _status = mRemote.transact(Stub.TRANSACTION_wakeDevice, _data, _reply, 0);
+          _reply.readException();
+          _result = (0!=_reply.readInt());
+        }
+        finally {
+          _reply.recycle();
+          _data.recycle();
+        }
+        return _result;
+      }
     }
     static final int TRANSACTION_destroy = (android.os.IBinder.FIRST_CALL_TRANSACTION + 16777114);
     static final int TRANSACTION_exec = (android.os.IBinder.FIRST_CALL_TRANSACTION + 1);
@@ -492,6 +885,18 @@ public interface IChengyanShellService extends android.os.IInterface
     static final int TRANSACTION_topTaskId = (android.os.IBinder.FIRST_CALL_TRANSACTION + 12);
     static final int TRANSACTION_topActivity = (android.os.IBinder.FIRST_CALL_TRANSACTION + 13);
     static final int TRANSACTION_pokeUserActivity = (android.os.IBinder.FIRST_CALL_TRANSACTION + 47);
+    static final int TRANSACTION_restartApp = (android.os.IBinder.FIRST_CALL_TRANSACTION + 60);
+    static final int TRANSACTION_moveTaskTo = (android.os.IBinder.FIRST_CALL_TRANSACTION + 61);
+    static final int TRANSACTION_displayOfTask = (android.os.IBinder.FIRST_CALL_TRANSACTION + 62);
+    static final int TRANSACTION_packageOfTask = (android.os.IBinder.FIRST_CALL_TRANSACTION + 63);
+    static final int TRANSACTION_userOfTask = (android.os.IBinder.FIRST_CALL_TRANSACTION + 64);
+    static final int TRANSACTION_displayOfPackage = (android.os.IBinder.FIRST_CALL_TRANSACTION + 65);
+    static final int TRANSACTION_appCopyUsers = (android.os.IBinder.FIRST_CALL_TRANSACTION + 66);
+    static final int TRANSACTION_startAppInUser = (android.os.IBinder.FIRST_CALL_TRANSACTION + 67);
+    static final int TRANSACTION_listPackages = (android.os.IBinder.FIRST_CALL_TRANSACTION + 68);
+    static final int TRANSACTION_watchMainScreen = (android.os.IBinder.FIRST_CALL_TRANSACTION + 69);
+    static final int TRANSACTION_mainArrivals = (android.os.IBinder.FIRST_CALL_TRANSACTION + 70);
+    static final int TRANSACTION_wakeDevice = (android.os.IBinder.FIRST_CALL_TRANSACTION + 71);
   }
   public static final java.lang.String DESCRIPTOR = "com.chengyan.app.IChengyanShellService";
   public void destroy() throws android.os.RemoteException;
@@ -506,6 +911,18 @@ public interface IChengyanShellService extends android.os.IInterface
   public int topTaskId(int displayId) throws android.os.RemoteException;
   public java.lang.String topActivity(int displayId) throws android.os.RemoteException;
   public boolean pokeUserActivity(int displayId) throws android.os.RemoteException;
+  public int restartApp(int displayId, java.lang.String packageName) throws android.os.RemoteException;
+  public boolean moveTaskTo(int taskId, int displayId) throws android.os.RemoteException;
+  public int displayOfTask(int taskId) throws android.os.RemoteException;
+  public java.lang.String packageOfTask(int taskId) throws android.os.RemoteException;
+  public int userOfTask(int taskId) throws android.os.RemoteException;
+  public int displayOfPackage(java.lang.String packageName) throws android.os.RemoteException;
+  public android.os.Bundle appCopyUsers() throws android.os.RemoteException;
+  public int startAppInUser(int displayId, java.lang.String packageName, int userId, boolean cold) throws android.os.RemoteException;
+  public java.lang.String listPackages(int userId) throws android.os.RemoteException;
+  public int watchMainScreen(int windowMs) throws android.os.RemoteException;
+  public android.os.Bundle mainArrivals(long sinceUptimeMs) throws android.os.RemoteException;
+  public boolean wakeDevice() throws android.os.RemoteException;
   /** @hide */
   static class _Parcel {
     static private <T> T readTypedObject(
