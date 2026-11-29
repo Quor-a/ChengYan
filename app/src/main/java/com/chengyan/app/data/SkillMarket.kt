@@ -30,11 +30,15 @@ object SkillMarket {
     data class Entry(
         val id: String,
         val name: String,
+        /** 中文名（已知技能才有；没有就显示 name）。 */
+        val zhName: String = "",
         val desc: String,
         val skillMdUrl: String = "",
         val zipUrl: String = "",
         val sourceId: String,
-    )
+    ) {
+        val displayName: String get() = zhName.ifBlank { name }
+    }
 
     private const val PREF = "chengyan_skill_market"
     private const val KEY_SOURCES = "sources"
@@ -46,9 +50,61 @@ object SkillMarket {
             "https://api.github.com/repos/anthropics/skills/contents/skills", true,
         ),
         Source(
-            "mirror", "社区镜像（jsDelivr）",
+            "mirror", "社区镜像（jsDelivr · anthropics/skills）",
             "https://data.jsdelivr.com/v1/packages/gh/anthropics/skills@main?structure=flat", true,
         ),
+        // 第二个真实仓库：obra/superpowers 的 skills/ 目录（工程流程类技能，长期维护）
+        Source(
+            "superpowers", "开源社区（GitHub · obra/superpowers）",
+            "https://api.github.com/repos/obra/superpowers/contents/skills", true,
+        ),
+        Source(
+            "superpowers_mirror", "社区镜像（jsDelivr · obra/superpowers）",
+            "https://data.jsdelivr.com/v1/packages/gh/obra/superpowers@main?structure=flat", true,
+        ),
+    )
+
+    /**
+     * 已知技能的中文名（slug → 中文名）。
+     *
+     * 只列能一眼对应的，**不猜**：猜错比没有更糟。简介一律从 SKILL.md 的 frontmatter 现取
+     * （见 [enrich]），这样任何自定义镜像里的陌生技能也能显示「这是什么」。
+     */
+    private val ZH_NAMES: Map<String, String> = mapOf(
+        "pdf" to "PDF 处理",
+        "docx" to "Word 文档",
+        "pptx" to "PPT 演示",
+        "xlsx" to "Excel 表格",
+        "frontend-design" to "前端设计",
+        "mcp-builder" to "MCP 服务开发",
+        "skill-creator" to "技能编写",
+        "webapp-testing" to "Web 应用测试",
+        "theme-factory" to "主题生成",
+        "algorithmic-art" to "算法艺术画",
+        "canvas-design" to "画布设计",
+        "brand-guidelines" to "品牌规范",
+        "doc-coauthoring" to "文档协作撰写",
+        "internal-comms" to "内部沟通文案",
+        "claude-api" to "Claude API 用法",
+        "slack-gif-creator" to "Slack GIF 制作",
+        "web-artifacts-builder" to "网页作品构建",
+        "academy-guide" to "教学指南",
+        "discernment-nudge" to "判断力提示",
+        "brainstorming" to "头脑风暴",
+        "writing-plans" to "写实施计划",
+        "executing-plans" to "执行实施计划",
+        "test-driven-development" to "测试驱动开发",
+        "systematic-debugging" to "系统化排障",
+        "requesting-code-review" to "发起代码评审",
+        "receiving-code-review" to "处理评审意见",
+        "verification-before-completion" to "完工前验证",
+        "using-git-worktrees" to "Git worktree 用法",
+        "subagent-driven-development" to "子代理驱动开发",
+        "dispatching-parallel-agents" to "并行代理调度",
+        "finishing-a-development-branch" to "收尾开发分支",
+        "writing-skills" to "编写技能",
+        "using-superpowers" to "超能力使用说明",
+        "diagnosing-superpowers" to "诊断超能力",
     )
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -138,6 +194,7 @@ object SkillMarket {
             Entry(
                 id = id,
                 name = o.optString("name", id),
+                zhName = o.optString("zhName", ZH_NAMES[id].orEmpty()),
                 desc = o.optString("desc", o.optString("description", "")),
                 skillMdUrl = o.optString("skillMdUrl", o.optString("url", "")),
                 zipUrl = o.optString("zipUrl", ""),
@@ -167,6 +224,7 @@ object SkillMarket {
             Entry(
                 id = name,
                 name = name,
+                zhName = ZH_NAMES[name].orEmpty(),
                 desc = "GitHub · $owner/$repo",
                 skillMdUrl = "$rawBase/$name/SKILL.md",
                 sourceId = sourceId,
@@ -193,12 +251,72 @@ object SkillMarket {
             out[id] = Entry(
                 id = id,
                 name = id,
+                zhName = ZH_NAMES[id].orEmpty(),
                 desc = "镜像 · $owner/$repo",
                 skillMdUrl = "https://cdn.jsdelivr.net/gh/$owner/$repo@$ref/$dir/SKILL.md",
                 sourceId = sourceId,
             )
         }
         return out.values.toList()
+    }
+
+    /**
+     * 给索引条目补「这是什么」：从各自 SKILL.md 的 YAML frontmatter 现取 name/description。
+     *
+     * 用户原话：「没有下载的 Skills 只有名字根本不知道是什么 Skills」。
+     * 索引本身（GitHub 目录 / jsDelivr 文件表）只给 slug，简介只能进 SKILL.md 里拿。
+     * 并发拉前 [limit] 条，失败就保留原样，不因个别失败整段失败。
+     */
+    fun enrich(ctx: Context, entries: List<Entry>, limit: Int = 40): List<Entry> {
+        val targets = entries.take(limit).filter {
+            it.desc.startsWith("GitHub ·") || it.desc.startsWith("镜像 ·") || it.desc.isBlank()
+        }
+        if (targets.isEmpty()) return entries
+        val filled = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        try {
+            targets.forEach { e ->
+                val url = e.skillMdUrl
+                if (url.isBlank()) return@forEach
+                pool.execute {
+                    runCatching {
+                        val head = httpGet(url).take(4000)
+                        frontmatterDescription(head)?.let { filled[e.id] = it }
+                    }
+                }
+            }
+            pool.shutdown()
+            pool.awaitTermination(25, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            runCatching { pool.shutdownNow() }
+        }
+        return entries.map { e ->
+            val d = filled[e.id] ?: return@map e
+            e.copy(desc = d)
+        }
+    }
+
+    /** 解析 SKILL.md frontmatter 的 description（没有就取第一段正文，最多 120 字）。 */
+    private fun frontmatterDescription(md: String): String? {
+        val text = md.replace("\r\n", "\n")
+        if (text.startsWith("---")) {
+            val end = text.indexOf("\n---", 3)
+            if (end > 0) {
+                val fm = text.substring(3, end)
+                Regex("(?m)^description\\s*:\\s*(.+)$").find(fm)?.let { m ->
+                    val v = m.groupValues[1].trim().trim('"').trim('\'')
+                    if (v.isNotBlank()) return v.take(120)
+                }
+                Regex("(?m)^name\\s*:\\s*(.+)$").find(fm)?.let { m ->
+                    val v = m.groupValues[1].trim()
+                    if (v.isNotBlank()) return v.take(60)
+                }
+            }
+        }
+        return text.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() && !it.startsWith("#") && !it.startsWith("---") && it.length > 6 }
+            ?.take(120)
     }
 
     /** 安装市场条目：下载 SKILL.md 或 ZIP，交给 SkillManager 原样导入。返回 skill id。 */

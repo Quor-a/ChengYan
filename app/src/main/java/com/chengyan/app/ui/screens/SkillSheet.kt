@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.chengyan.app.data.SkillManager
 import com.chengyan.app.data.SkillMarket
 import com.chengyan.app.ui.components.MarkdownText
+import com.chengyan.app.ui.components.SettingsSegTabs
 import com.chengyan.app.ui.theme.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,18 +72,10 @@ fun SkillSheet(onRegisterBack: ((() -> Boolean)?) -> Unit = {}) {
 
     Column(Modifier.fillMaxSize()) {
         if (reading == null && !editingSource) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("已安装", "市场", "导入").forEachIndexed { i, label ->
-                    androidx.compose.material3.Button(
-                        onClick = { tab = i },
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = if (tab == i) Accent else Paper3,
-                            contentColor = if (tab == i) Paper else Ink3,
-                        ),
-                        modifier = Modifier.height(34.dp).weight(1f),
-                    ) { Text(label, fontSize = 12.sp) }
-                }
-            }
+            SettingsSegTabs(
+                listOf("已安装", "市场", "导入"), tab,
+                Modifier.padding(bottom = 12.dp),
+            ) { tab = it }
         }
         when {
             reading != null -> SkillDetail(ctx, reading!!) { reading = null }
@@ -186,6 +179,12 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // 已安装集合：市场里装过的条目直接标「已安装」，不再重复按钮
+    val installedIds by produceState(initialValue = emptySet<String>(), entries, status) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { SkillManager.list(ctx).map { it.id }.toSet() }.getOrDefault(emptySet())
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -196,7 +195,7 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Text(
-                    "市场 = 一个返回 JSON 技能索引的地址。内置「开源社区」与「社区镜像」；也可添加自己的镜像（改 URL 即换源）。",
+                    "市场 = 一个返回 JSON 技能索引的地址。内置「开源社区」与「社区镜像」两套真实仓库（anthropics/skills、obra/superpowers）；也可添加自己的镜像。浏览时会逐个读取技能文档，把「这是什么」显示出来。",
                     fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
                 )
             }
@@ -215,9 +214,16 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
                                 Text(src.url, fontSize = 10.sp, color = Ink4, maxLines = 1)
                             }
                             TextButton(onClick = {
-                                busy = true; status = "正在拉取 ${src.name}…"
+                                busy = true
+                                status = "正在拉取 ${src.name}…"
                                 scope.launch {
-                                    val r = runCatching { withContext(Dispatchers.IO) { SkillMarket.fetch(ctx, src) } }
+                                    val r = runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            val base = SkillMarket.fetch(ctx, src)
+                                            // 索引只有 slug；简介要进 SKILL.md 里取，否则用户只看到一串英文名
+                                            if (base.isEmpty()) base else SkillMarket.enrich(ctx, base)
+                                        }
+                                    }
                                     entries = r.getOrDefault(emptyList())
                                     status = r.exceptionOrNull()?.let { "拉取失败：${it.message}" }
                                         ?: "「${src.name}」共 ${entries.size} 个能力"
@@ -240,14 +246,25 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(e.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Ink)
-                                if (e.desc.isNotBlank()) Text(e.desc, fontSize = 11.sp, color = Ink3, maxLines = 2)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(e.displayName, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Ink)
+                                    // 有中文名时把 slug 小字留在后面，方便对照仓库里的真实目录
+                                    if (e.zhName.isNotBlank()) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(e.id, fontSize = 10.sp, color = Ink4, maxLines = 1)
+                                    }
+                                }
+                                if (e.desc.isNotBlank()) Text(e.desc, fontSize = 11.sp, color = Ink3, maxLines = 3, lineHeight = 15.sp)
                             }
-                            TextButton(enabled = !busy, onClick = {
-                                busy = true; status = "安装 ${e.name}…"
+                            if (e.id in installedIds) {
+                                Text("已安装", fontSize = 11.sp, color = Ok, modifier = Modifier.padding(horizontal = 10.dp))
+                            } else TextButton(enabled = !busy, onClick = {
+                                busy = true; status = "安装 ${e.displayName}…"
                                 scope.launch {
                                     val r = runCatching { withContext(Dispatchers.IO) { SkillMarket.install(ctx, e) } }
-                                    status = r.fold({ "已安装「${e.name}」→ $it" }, { "安装失败：${it.message}" })
+                                    status = r.fold({
+                                        "已安装「${e.displayName}」→ $it"
+                                    }, { "安装失败：${it.message}" })
                                     busy = false
                                 }
                             }) { Text("安装", fontSize = 12.sp, color = AccentInk) }

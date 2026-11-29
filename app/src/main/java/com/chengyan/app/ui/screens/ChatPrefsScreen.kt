@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chengyan.app.data.ModelConfig
 import com.chengyan.app.net.OpenAiClient
+import com.chengyan.app.ui.components.SettingsGroupTitle
 import com.chengyan.app.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -67,12 +68,7 @@ fun ChatPrefsScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = {
-                    Column {
-                        Text("CHENGYAN · CHAT", fontSize = 11.sp, color = Ink4, letterSpacing = 0.5.sp)
-                        Text("对话设置", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
-                    }
-                },
+                title = { Text("外观与对话", fontWeight = FontWeight.SemiBold, fontSize = 19.sp) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) }
                 },
@@ -125,27 +121,8 @@ fun ChatPrefsScreen(
                     onDismiss = { showUserProfile = false },
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("思考强度", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("off" to "关", "default" to "默认", "low" to "低", "high" to "高").forEach { (v, label) ->
-                        Surface(
-                            shape = CircleShape,
-                            color = if (thinking == v) AccentSoft else MaterialTheme.colorScheme.surfaceVariant,
-                            onClick = { thinking = v }
-                        ) {
-                            Text(label, fontSize = 12.sp, color = if (thinking == v) AccentInk else Ink2,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-                        }
-                    }
-                }
-            }
-            Text(
-                "关闭：直接回答（需模型支持）· 默认：由模型决定 · 低/高：reasoning_effort",
-                style = MaterialTheme.typography.bodySmall, color = Ink4,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            Spacer(Modifier.height(18.dp))
+            // 思考强度已移到对话输入框（本轮行为，随发随改，不埋在设置里）
+            Spacer(Modifier.height(8.dp))
 
             // 保存（陶土色块）
             Box(
@@ -216,24 +193,11 @@ fun ChatPrefsScreen(
     }
 }
 
-/* ---------- 与 SettingsScreen 同款的编辑排版组件（视觉沿用 ZorvAI QuroSettingsComponents） ---------- */
+/* ---------- 分组标题：与设置其余页面同一套，无衬线、无序号、无装饰线 ---------- */
 
 @Composable
 private fun ChapterLabel(num: String, title: String, sub: String = "") {
-    val cs = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(num, fontSize = 18.sp, color = Accent, fontWeight = FontWeight.Normal, fontFamily = FontFamily.Serif)
-            Spacer(Modifier.width(8.dp))
-            Text(title, fontSize = 15.sp, color = cs.onSurface, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-            if (sub.isNotBlank()) {
-                Spacer(Modifier.width(8.dp))
-                Text("($sub)", fontSize = 12.sp, color = Ink4)
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-    }
+    SettingsGroupTitle(if (sub.isBlank()) title else "$title · $sub")
 }
 
 @Composable

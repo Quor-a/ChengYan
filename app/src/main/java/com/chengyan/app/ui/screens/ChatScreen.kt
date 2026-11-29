@@ -198,7 +198,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                                 leadingIcon = { Text("✦", fontSize = 15.sp, color = AccentInk) },
                             )
                             DropdownMenuItem(
-                                text = { Text("Linux 终端", fontSize = 14.sp) },
+                                text = { Text("终端", fontSize = 14.sp) },
                                 onClick = { menuOpen = false; onOpenTerminal() },
                                 leadingIcon = { Text("⌨", fontSize = 13.sp, color = Ink3) },
                             )
@@ -357,9 +357,8 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
     if (showAppSettings) {
         AppSettingsSheet(
             context = context,
-            onOpenModelConfig = { showAppSettings = false; onOpenSettings() },
-            onOpenChatPrefs = { showAppSettings = false; onOpenPrefs() },
-            onCompactConversation = { vm.current?.let { vm.compactConversation(it) } },
+            vm = vm,
+            config = vm.config,
             onClose = { showAppSettings = false },
         )
     }
@@ -886,6 +885,61 @@ private fun ComposerBar(vm: ChatViewModel) {
                         modifier = Modifier.clickable { vm.setEnabledTools(emptyList()) })
                 }
             }
+            // 本轮行为：思考强度 + 压缩上下文（用户要求放在输入框，不埋在设置里）
+            var thinkingMenu by remember { mutableStateOf(false) }
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box {
+                    val thinkingLabel = when (vm.config.thinking) {
+                        "off" -> "不思考"
+                        "low" -> "思考·低"
+                        "high" -> "思考·高"
+                        else -> "思考·默认"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50), color = Paper3,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                        modifier = Modifier.clickable { thinkingMenu = true },
+                    ) {
+                        Text(
+                            thinkingLabel, fontSize = 11.sp, color = Ink2,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                    DropdownMenu(expanded = thinkingMenu, onDismissRequest = { thinkingMenu = false }) {
+                        listOf(
+                            "default" to "默认（由模型决定）",
+                            "off" to "不思考（直接回答）",
+                            "low" to "低强度",
+                            "high" to "高强度",
+                        ).forEach { (v, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label, fontSize = 13.sp) },
+                                onClick = {
+                                    thinkingMenu = false
+                                    vm.saveConfig(vm.config.copy(thinking = v))
+                                },
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(50), color = Paper3,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                    modifier = Modifier.clickable {
+                        vm.current?.let { vm.compactConversation(it) }
+                    },
+                ) {
+                    Text(
+                        "压缩上下文", fontSize = 11.sp, color = Ink2,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+            }
             Surface(
                 shape = RoundedCornerShape(18.dp), color = Card,
                 border = androidx.compose.foundation.BorderStroke(1.5.dp, Line)
@@ -1004,10 +1058,10 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
 
     androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
-            Text("能力来源", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            Text("可选来源", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
             Text(
-                if (selList.isEmpty()) "当前：全部来源可用（下发 ${preview.size} 个工具）"
-                else "当前：仅所选来源（下发 ${preview.size} 个工具，ask_user 始终保留）",
+                "内置工具、手机能力、视觉与生成 是基础能力，始终可用，不在这里选。" +
+                    "下面勾了哪个来源，就把该来源的工具一并给 AI。当前下发 ${preview.size} 个工具。",
                 fontSize = 12.sp,
                 color = if (preview.isEmpty()) Color(0xFFD9534F) else Ink3,
                 lineHeight = 16.sp,
@@ -1023,8 +1077,18 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
             )
             Spacer(Modifier.height(8.dp))
 
-            val groups = listOf("内置能力", "MCP 服务器", "连接器")
+            // 只列可选来源：基础能力（内置/手机/视觉与生成）恒开启，不进选择器
+            val groups = listOf("MCP 服务器", "连接器")
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (all.isEmpty()) {
+                    item {
+                        Text(
+                            "还没有可选的来源。要接外部服务，去 设置 › 连接器 / MCP 服务。",
+                            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                }
                 groups.forEach { g ->
                     val kw = q.lowercase()
                     val list = all.filter {

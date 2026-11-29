@@ -68,6 +68,19 @@ object ToolCatalog {
      */
     private val ALWAYS_ALLOWED = setOf("ask_user")
 
+    /**
+     * **基础来源**：不进功能选择器、不可取消、始终下发。
+     *
+     * 用户裁定（截图反馈）：内置工具 / 手机能力 这两组曾经被明确删掉，我又在 v1.9.40 把它们
+     * 列回选择器里 —— 它们是这个 App 的基础能力（时间、计算、搜索、提问、短信、日历、文件、
+     * 设备控制、截图、看图、生图），不是"可选插件"。所以：选择器只列**可选来源**
+     * （MCP 服务器 / 连接器），基础能力不出现、也不需要勾。
+     *
+     * `media` 是新增的「视觉与生成」组（screenshot / vision / image_gen / video_gen），
+     * 同样属于基础能力。
+     */
+    val BASE_SOURCES: Set<String> = setOf("builtin", "phone", "media")
+
     /** 版本号：任何存储写入都会 ++，缓存据此失效（比比对时间戳可靠）。 */
     @Volatile
     private var generation: Long = 0L
@@ -102,6 +115,11 @@ object ToolCatalog {
                 val d = asObj(e) ?: return@forEach
                 val n = nameOf(d) ?: return@forEach
                 out += Def(n, "phone", d)
+            }
+            MediaTools.definitionsJson().forEach { e ->
+                val d = asObj(e) ?: return@forEach
+                val n = nameOf(d) ?: return@forEach
+                out += Def(n, "media", d)
             }
         }
         if (ctx != null) {
@@ -138,37 +156,39 @@ object ToolCatalog {
     /** 下发给端点的完整 tools 数组（已按白名单过滤）。 */
     fun toolDefsJson(ctx: Context?, selected: List<String>): List<JsonObject> {
         val all = defs(ctx)
-        val allowed = allowedNames(ctx, selected) ?: return all.map { it.json }
+        val allowed = allowedNames(ctx, selected)
         return all.filter { it.name in allowed }.map { it.json }
     }
 
     /**
      * 来源 id 列表 → 工具全名白名单。
      *
-     * - `selected` 为空 → **null**（全量，符合"不选=全部可用"）。
-     * - 非空 → 精确集合；**选了个没连上的来源就返回空集**，让上层如实告知
-     *   "该来源没有可用工具"，而不是静默退回全量（旧 bug #3）。
+     * 语义（用户裁定后）：
+     * - **基础能力恒在**（[BASE_SOURCES]：内置 / 手机 / 视觉与生成），不受勾选影响；
+     * - `selected` 只影响**可选来源**（MCP 服务器 / 连接器）；
+     * - 因此返回值**永不为 null**：不勾任何来源 = 只有基础能力，不会"全量下发"。
+     *   这一点和旧实现相反 —— 旧实现空选=全量，用户看到「明明没勾，29 个工具全在」。
      */
-    fun allowedNames(ctx: Context?, selected: List<String>): Set<String>? {
-        if (selected.isEmpty()) return null
+    fun allowedNames(ctx: Context?, selected: List<String>): Set<String> {
         val sel = selected.toSet()
-        val names = defs(ctx).filter { it.source in sel }.map { it.name }.toMutableSet()
+        val names = defs(ctx)
+            .filter { it.source in BASE_SOURCES || it.source in sel }
+            .map { it.name }
+            .toMutableSet()
         names += ALWAYS_ALLOWED
         return names
     }
 
+    /** 基础能力工具名（恒下发，供 UI 说明用）。 */
+    fun baseToolNames(ctx: Context?): List<String> =
+        defs(ctx).filter { it.source in BASE_SOURCES }.map { it.name }
+
     /** 选择器数据源：四个分组，未连接的也列出来（灰显 + 引导）。 */
-    fun sources(ctx: Context): List<SourceInfo> {
+    fun sources(ctx: Context?): List<SourceInfo> {
         val out = mutableListOf<SourceInfo>()
         runCatching {
-            val builtin = Tools.definitionsJson().mapNotNull { nameOf(it) }
-            out += SourceInfo("builtin", "内置工具", "内置能力", builtin, builtin.isNotEmpty(),
-                if (builtin.isEmpty()) "无内置工具" else "时间/计算/联网搜索/提问通道")
-            val phone = PhoneTools.definitionsJson().mapNotNull { nameOf(it) }
-            out += SourceInfo("phone", "手机能力", "内置能力", phone, phone.isNotEmpty(),
-                if (phone.isEmpty()) "无手机工具" else "短信/联系人/日历/文件/设备控制")
 
-            McpManager.loadAll(ctx).forEach { s ->
+            McpManager.loadAll(ctx!!).forEach { s ->
                 val names = McpManager.toolNamesFor(ctx, s.id)
                 // 从「连接器」页连的官方服务共用 McpManager 存储，id 与 ConnectorCatalog 一致。
                 // 这类条目应该回显在「连接器」分组里并用官方展示名 —— 用户在连接器页连的 Exa，

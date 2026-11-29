@@ -822,7 +822,13 @@ class ChatViewModel(
                         //    旧判据让 virtual_screen / adb_shell / root_shell / plugin / workspace
                         //    这五个不以 phone_ 开头的工具全部掉进内置工具分支，直接回
                         //    「未知工具：virtual_screen」—— 模型收到定义却永远调不动。
-                        val outcome = if (com.chengyan.app.net.PhoneTools.owns(tc.name))
+                        val outcome = if (com.chengyan.app.net.MediaTools.owns(tc.name))
+                            // 截图/看图/生图/生视频：走功能模型配置里的独立模型，必须离开主线程
+                            withContext(Dispatchers.Default) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                com.chengyan.app.net.MediaTools.execute(appContext, tc.name, args, config)
+                            }
+                        else if (com.chengyan.app.net.PhoneTools.owns(tc.name))
                             // 🔴 工具可能同步磁盘 IO/长轮询（linux wait 最长 600s sleep），必须在后台线程跑，
                             //    否则 Main dispatcher 直接 ANR（真机已复现）。ensureActive() 让 stop() 立即生效。
                             withContext(Dispatchers.Default) {
@@ -933,9 +939,9 @@ class ChatViewModel(
      * 存在的意义是让"AI 到底知不知道"变成可见事实 —— 用户勾完能立刻看到
      * 「将下发 7 个工具」，勾到没连接的来源会看到 0，而不是发出去才发现 AI 什么都不会。
      */
+    /** 「将下发」预览：与真正下发的白名单同一个函数，绝不各算一套。 */
     fun previewToolNames(ids: List<String>): List<String> =
-        com.chengyan.app.net.ToolCatalog.allowedNames(appContext, ids)?.sorted()
-            ?: com.chengyan.app.net.ToolCatalog.defs(appContext).map { it.name }.sorted()
+        com.chengyan.app.net.ToolCatalog.allowedNames(appContext, ids).sorted()
 
 
     /** 设置当前对话的能力来源集（空=全部可用）。 */

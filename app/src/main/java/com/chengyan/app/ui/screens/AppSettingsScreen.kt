@@ -29,6 +29,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chengyan.app.ui.components.SettingActionRow
+import com.chengyan.app.ui.components.SettingDivider
+import com.chengyan.app.ui.components.SettingNavRow
+import com.chengyan.app.ui.components.SettingSwitchRow
+import com.chengyan.app.ui.components.SettingsCard
+import com.chengyan.app.ui.components.SettingsGroupTitle
+import com.chengyan.app.ui.components.SettingsHint
+import com.chengyan.app.ui.components.SettingsPrimaryButton
+import com.chengyan.app.ui.components.SettingsSegTabs
 import com.chengyan.app.ui.theme.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,9 +50,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AppSettingsSheet(
     context: android.content.Context,
-    onOpenModelConfig: () -> Unit,
-    onOpenChatPrefs: () -> Unit,
-    onCompactConversation: () -> Unit,
+    vm: com.chengyan.app.ui.ChatViewModel,
+    config: com.chengyan.app.data.ModelConfig,
     onClose: () -> Unit,
 ) {
     // 返回栈：main → 各子页（← 逐层返回；系统返回键/返回手势同样逐层返回）
@@ -61,6 +69,7 @@ fun AppSettingsSheet(
         if (!goBackOnce()) onClose()
     }
     val title = when (layer) {
+        "funcmodel" -> "功能模型配置"
         "syscap" -> "系统能力与权限"
         "connectors" -> "连接器"
         "mcp" -> "MCP 服务"
@@ -81,43 +90,78 @@ fun AppSettingsSheet(
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 8.dp)) {
                 // 顶栏：非主页时 ← 返回上一层
+                // 模型配置 / 外观与对话 是自带顶栏的整页，外壳不再叠一层（否则返回层级会乱）
+                if (layer != "model" && layer != "prefs") {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    if (layer != "main") {
-                        androidx.compose.material3.IconButton(onClick = { goBackOnce() }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(20.dp), tint = Ink2)
+                        if (layer != "main") {
+                            androidx.compose.material3.IconButton(onClick = { goBackOnce() }) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(20.dp), tint = Ink2)
+                            }
+                            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Ink, modifier = Modifier.weight(1f))
+                        } else {
+                            Text(
+                                "设置", fontWeight = FontWeight.SemiBold, fontSize = 19.sp, color = Ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onClose) { Text("完成", color = AccentInk) }
                         }
-                        Text(title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = Ink, modifier = Modifier.weight(1f))
-                    } else {
-                        Column(Modifier.weight(1f)) {
-                            Text("CHENGYAN · SETTINGS", fontSize = 11.sp, color = Ink4, letterSpacing = 0.5.sp)
-                            Text("设置", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, color = Ink)
-                        }
-                        TextButton(onClick = onClose) { Text("完成", color = AccentInk) }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
 
                 when (layer) {
                     "main" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                        SettingsRow("模型配置", "服务商 / 密钥 / 模型档案 / 参数") { onOpenModelConfig() }
-                        SettingsRow("对话设置", "系统提示词 / 思考模式 / 温度") { onOpenChatPrefs() }
-                        SettingsRow("压缩上下文", "把当前对话旧消息摘要成笔记") { onCompactConversation() }
-                        SettingsRow("系统能力与权限", "手机权限 / 无障碍屏幕服务 / Shizuku") { stack.add("syscap") }
-                        Spacer(Modifier.height(6.dp))
-                        HorizontalDivider(color = Line2)
-                        Spacer(Modifier.height(6.dp))
-                        SettingsRow("连接器", "GitHub 授权登录 / 粘贴 JSON 清单添加，零代码") { stack.add("connectors") }
-                        SettingsRow("MCP 服务", "接入 MCP 服务器，勾选暴露给 AI 的工具") { stack.add("mcp") }
-                        SettingsRow("Skills", "能力导入 / 开源社区与镜像市场 / SKILL.md 完整文档渲染") { stack.add("skills") }
-                        SettingsRow("ADB 调试", "无线配对码 + USB 直连，两种方式同一套 adb 能力") { stack.add("adb") }
-                        SettingsRow("后台虚拟屏", "AI 在独立屏上操作应用，退到后台浮在桌面（悬浮窗）") { stack.add("vscreen") }
-                        SettingsRow("插件", "安装澄言插件 APK，扩展 AI 能力") { stack.add("plugins") }
-                        Spacer(Modifier.height(6.dp))
-                        HorizontalDivider(color = Line2)
-                        Spacer(Modifier.height(6.dp))
-                        SettingsRow("关于与开源许可", "版本信息 · 开源组件与许可证") { stack.add("about") }
+                        SettingsGroupTitle("对话")
+                        SettingsCard {
+                            SettingNavRow("模型配置", "服务商、密钥、模型与参数") { stack.add("model") }
+                            SettingDivider()
+                            SettingNavRow("功能模型配置", "视觉 / 图片生成 / 视频生成各用哪个模型") { stack.add("funcmodel") }
+                            SettingDivider()
+                            SettingNavRow("外观与对话", "人格、字号主题、测试连接、备份与恢复") { stack.add("prefs") }
+                        }
+
+                        SettingsGroupTitle("能力")
+                        SettingsCard {
+                            SettingNavRow("系统能力与权限", "权限、无障碍、Shizuku") { stack.add("syscap") }
+                            SettingDivider()
+                            SettingNavRow("Skills", "已装技能、市场安装、SKILL.md 全文") { stack.add("skills") }
+                            SettingDivider()
+                            SettingNavRow("连接器", "账号授权接入") { stack.add("connectors") }
+                            SettingDivider()
+                            SettingNavRow("MCP 服务", "接入 MCP 服务器，选择暴露给 AI 的工具") { stack.add("mcp") }
+                            SettingDivider()
+                            SettingNavRow("插件", "安装澄言插件 APK") { stack.add("plugins") }
+                        }
+
+                        SettingsGroupTitle("控制与调试")
+                        SettingsCard {
+                            SettingNavRow("ADB 调试", "无线配对码 + USB 直连") { stack.add("adb") }
+                            SettingDivider()
+                            SettingNavRow("后台虚拟屏", "AI 在独立屏上操作真实应用") { stack.add("vscreen") }
+                        }
+
+                        SettingsGroupTitle("其他")
+                        SettingsCard {
+                            SettingNavRow("关于与开源许可", "版本信息、开源组件") { stack.add("about") }
+                        }
                         Spacer(Modifier.height(24.dp))
                     }
+                    // 模型配置 / 外观与对话：整页自带顶栏，返回逐层退回设置列表
+                    "model" -> SettingsScreen(
+                        config = config, vm = vm,
+                        onSave = { vm.saveConfig(it) },
+                        onBack = { goBackOnce() },
+                        onOpenPrefs = { stack.add("prefs") },
+                    )
+                    "prefs" -> ChatPrefsScreen(
+                        config = config, vm = vm,
+                        onSave = { vm.saveConfig(it) },
+                        onBack = { goBackOnce() },
+                    )
+                    "funcmodel" -> FunctionalModelScreen(
+                        onBack = { goBackOnce() },
+                        onOpenModelConfig = { stack.add("model") },
+                    )
                     "skills" -> SkillsContent(context, innerBack)
                     "adb" -> AdbContent(context)
                     "vscreen" -> VirtualScreenSection()
@@ -135,18 +179,16 @@ fun AppSettingsSheet(
     }
 }
 
+/** 分组标题：直接用统一组件，改样式只改 SettingsKit。 */
+@Composable
+private fun GroupLabel(text: String) {
+    SettingsGroupTitle(text)
+}
+
+/** 列表行：统一走 SettingNavRow，保证设置内所有可点行长相一致。 */
 @Composable
 private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, color = Ink, fontWeight = FontWeight.Medium)
-            Text(subtitle, fontSize = 12.sp, color = Ink3, lineHeight = 16.sp)
-        }
-        Text("›", fontSize = 18.sp, color = Ink4)
-    }
+    SettingNavRow(title = title, subtitle = subtitle, onClick = onClick)
 }
 
 /* ==================== 连接器（官方 MCP 商店 + 自定义 JSON 清单，分体不合并） ==================== */
@@ -156,27 +198,7 @@ private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
 private fun ConnectorHub(context: android.content.Context, onClose: () -> Unit) {
     var tab by remember { mutableStateOf(0) } // 0=官方商店 1=自定义清单
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            androidx.compose.material3.Button(
-                onClick = { tab = 0 },
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                    containerColor = if (tab == 0) Accent else Paper3,
-                    contentColor = if (tab == 0) Paper else Ink3,
-                ),
-                modifier = Modifier.height(34.dp),
-            ) { Text("官方 MCP 商店", fontSize = 12.sp) }
-            androidx.compose.material3.Button(
-                onClick = { tab = 1 },
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                    containerColor = if (tab == 1) Accent else Paper3,
-                    contentColor = if (tab == 1) Paper else Ink3,
-                ),
-                modifier = Modifier.height(34.dp),
-            ) { Text("自定义 JSON 清单", fontSize = 12.sp) }
-        }
+        SettingsSegTabs(listOf("官方商店", "自定义清单"), tab, Modifier.padding(bottom = 10.dp)) { tab = it }
         if (tab == 0) {
             ConnectorStoreScreen(onClose = onClose, embedded = true)
         } else {
@@ -472,11 +494,8 @@ private fun McpContent(context: android.content.Context) {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text(
-            "接入 MCP 服务器（Streamable HTTP JSON-RPC）。支持可选 API Key（Bearer）或自定义鉴权头；连接后勾选暴露给 AI 的工具。",
-            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
-        )
-        Spacer(Modifier.height(12.dp))
+        SettingsHint("Streamable HTTP JSON-RPC。连接后勾选要暴露给 AI 的工具。")
+        Spacer(Modifier.height(4.dp))
         val connectors = remember(tick) { com.chengyan.app.net.McpManager.loadAll(context) }
         connectors.forEach { c ->
             val toolCount = runCatching { org.json.JSONArray(c.toolsJson).length() }.getOrDefault(0)
@@ -562,11 +581,9 @@ private fun McpContent(context: android.content.Context) {
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         var showAdd by remember { mutableStateOf(false) }
-        OutlinedButton(onClick = { showAdd = true }, modifier = Modifier.fillMaxWidth().height(44.dp)) {
-            Text("添加 MCP 服务器", fontSize = 14.sp, color = AccentInk)
-        }
+        SettingsPrimaryButton("添加 MCP 服务器") { showAdd = true }
         toast?.let { Text(it, fontSize = 12.sp, color = AccentInk, modifier = Modifier.padding(top = 8.dp)) }
 
         if (showAdd) {
@@ -660,25 +677,11 @@ private fun AdbContent(context: android.content.Context) {
     // 两种物理链路（无线 / USB），同一套 adb 能力。合并为一个「ADB 调试」页，内部分两个 Tab。
     var mode by remember { mutableStateOf(0) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("无线调试", "USB 直连").forEachIndexed { i, label ->
-                androidx.compose.material3.Button(
-                    onClick = { mode = i },
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = if (mode == i) Accent else Paper3,
-                        contentColor = if (mode == i) Paper else Ink3,
-                    ),
-                    modifier = Modifier.height(36.dp).weight(1f),
-                ) { Text(label, fontSize = 13.sp) }
-            }
-        }
-        Text(
-            if (mode == 0) "无线：开发者选项 → 无线调试 → 点「使用配对码配对设备」，本页点「自动扫描」把地址与端口填好，只需敲 6 位码。" +
-                "配对成功后自动连接并**固化常驻权限** —— 之后关 Wi-Fi、关无线调试、拔线都还有权限，直到手机重启。"
-            else "USB：用数据线把本机连到另一台开了 USB 调试的设备（手机/平板/电视/盒子/模拟器）。授权后可以在**那台设备**上执行 shell、启应用、查电量与型号。",
-            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
+        SettingsSegTabs(listOf("无线调试", "USB 直连"), mode, Modifier.padding(bottom = 10.dp)) { mode = it }
+        SettingsHint(
+            if (mode == 0) "开发者选项 → 无线调试 →「使用配对码配对设备」，本页扫描后填 6 位码；配对成功即固化权限，重启前一直有效。"
+            else "用数据线连另一台设备，授权后可在那台设备上执行 shell、启应用、查电量与型号。"
         )
-        Spacer(Modifier.height(10.dp))
         when (mode) {
             0 -> WirelessAdbSection(context)
             else -> UsbAdbSection(context)

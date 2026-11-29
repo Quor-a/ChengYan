@@ -63,6 +63,8 @@ import com.chengyan.app.core.model.QuroModelConfig
 import com.chengyan.app.core.network.QuroModelListResult
 import com.chengyan.app.data.ModelConfig
 import com.chengyan.app.net.OpenAiClient
+import com.chengyan.app.ui.components.SettingNavRow
+import com.chengyan.app.ui.components.SettingsGroupTitle
 import com.chengyan.app.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -468,7 +470,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
             // ---- 无障碍屏幕服务（真实能力：屏幕读取 + 全局动作） ----
             var a11yOn by remember { mutableStateOf(com.chengyan.app.service.ChengYanAccessibilityService.instance != null) }
             CapabilityRow(
-                icon = "♿", name = "屏幕服务（无障碍）",
+                name = "屏幕服务（无障碍）",
                 desc = if (a11yOn) "已启用 · AI 可读取屏幕文本并执行返回/主页"
                        else "未启用 · 启用后 AI 的 phone_screen 工具可读屏与执行全局动作",
                 on = a11yOn,
@@ -487,7 +489,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
             var shizukuOk by remember { mutableStateOf(ShizukuBridge.granted()) }
             var shizukuAvail by remember { mutableStateOf(ShizukuBridge.available()) }
             CapabilityRow(
-                icon = "⚙", name = "Shizuku",
+                name = "Shizuku",
                 desc = when {
                     shizukuOk -> "已授权 · 可一键授予短信/通话记录等受限权限"
                     shizukuAvail -> "已运行 · 待授权本应用"
@@ -525,7 +527,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
             }
             androidx.compose.material3.HorizontalDivider(color = Line)
             CapabilityRow(
-                icon = "⚙", name = "权限设置",
+                name = "权限设置",
                 desc = "前往系统设置手动管理本应用的全部权限",
                 on = true,
                 actionLabel = "去设置",
@@ -546,12 +548,10 @@ fun SystemCapabilitySection(context: android.content.Context) {
 
 @Composable
 private fun CapabilityRow(
-    icon: String, name: String, desc: String, on: Boolean,
+    name: String, desc: String, on: Boolean,
     actionLabel: String, onAction: () -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(icon, fontSize = 20.sp)
-        Spacer(Modifier.width(12.dp))
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(name, style = MaterialTheme.typography.bodyLarge, color = Ink)
@@ -560,30 +560,23 @@ private fun CapabilityRow(
             }
             Text(desc, style = MaterialTheme.typography.bodySmall, color = Ink3)
         }
-        TextButton(onClick = onAction) { Text(actionLabel, color = AccentInk) }
+        TextButton(onClick = onAction) { Text(actionLabel, color = AccentInk, fontSize = 13.sp) }
     }
 }
 
-/** 章节小标题（编辑排版风）：陶土色衬线序号 + 衬线标题 + 分隔线 */
+/**
+ * 章节小标题。原来是「衬线序号 + 衬线标题」，AI 味重；现在统一成设置内的分组标题：
+ * 小号无衬线、灰、无装饰线、无序号。
+ */
 @Composable
 private fun ChapterLabel(num: String, title: String, sub: String = "") {
-    val cs = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(num, fontSize = 18.sp, color = Accent, fontWeight = FontWeight.Normal, fontFamily = FontFamily.Serif)
-            Spacer(Modifier.width(8.dp))
-            Text(title, fontSize = 15.sp, color = cs.onSurface, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
-            if (sub.isNotBlank()) {
-                Spacer(Modifier.width(8.dp))
-                Text("($sub)", fontSize = 12.sp, color = Ink4)
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-    }
+    SettingsGroupTitle(if (sub.isBlank()) title else "$title · $sub")
 }
 
-/** 选择入口行：AccentSoft 图标盒 + 标题/副标题 + 值 + 箭头（模型配置同款） */
+/**
+ * 选择入口行：统一成设置内的扁平行，不再用彩色图标盒 + 高亮描边（生成式 UI 的套路）。
+ * 保留原签名，所有调用点无需改动。
+ */
 @Composable
 private fun SettingsSelectorRow(
     title: String,
@@ -591,26 +584,7 @@ private fun SettingsSelectorRow(
     value: String,
     onClick: () -> Unit,
 ) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cs.surface)
-            .border(1.dp, if (value.isNotBlank()) Accent else Line, RoundedCornerShape(14.dp))
-            .clickable { onClick() }.padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(AccentSoft), contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Public, null, Modifier.size(20.dp), tint = Accent)
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 14.sp, color = cs.onSurface, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, fontSize = 11.sp, color = Ink4, modifier = Modifier.padding(top = 2.dp))
-        }
-        if (value.isNotBlank()) {
-            Text(value, fontSize = 14.sp, color = AccentInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 8.dp))
-        }
-        Icon(Icons.Filled.ChevronRight, null, Modifier.size(16.dp), tint = Ink4)
-    }
+    SettingNavRow(title = title, subtitle = subtitle, value = value, onClick = onClick)
 }
 
 /** 下划线输入框（编辑排版风，QuroSettingsComponents 同款） */
