@@ -7,17 +7,25 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chengyan.app.data.SkillManager
 import com.chengyan.app.net.ToolCatalog
 import com.chengyan.app.ui.ChatViewModel
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.filled.PlayArrow
 import com.chengyan.app.ui.components.hapticTick
 import com.chengyan.app.ui.components.pressable
 import com.chengyan.app.ui.theme.*
@@ -165,3 +173,62 @@ private fun tokens(s: String): Int {
 }
 
 private fun fmt(n: Int): String = if (n >= 1000) "${n / 1000}K" else n.toString()
+
+/** 给输入栏用的上下文占用百分比（与面板同一套估算口径）。 */
+fun contextUsagePercent(context: Context, vm: ChatViewModel): Int {
+    val cfg = vm.config
+    val defs = runCatching { ToolCatalog.defs(context) }.getOrDefault(emptyList())
+    val total = cfg.contextWindow.coerceAtLeast(1)
+    val used = tokens(defs.joinToString(" ") { it.json.toString() }) +
+        tokens(cfg.sysPrompt) + 1200 +
+        tokens(vm.current?.messages?.joinToString(" ") { it.content + it.thinking }.orEmpty())
+    return (used * 100 / total).coerceIn(0, 100)
+}
+
+/** 输入栏里的思考控件：图标 + 强度，按强度变色，不再是纯文字胶囊。 */
+@Composable
+fun ThinkingChip(value: String, onClick: () -> Unit, context: Context) {
+    val active = value != "off"
+    val tint = when (value) {
+        "high" -> Color(0xFFB25A29)
+        "low" -> Color(0xFFC58A4B)
+        "off" -> Ink3
+        else -> AccentInk
+    }
+    Surface(
+        shape = RoundedCornerShape(11.dp), color = if (active) AccentSoft else Paper3,
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (active) Accent.copy(alpha = 0.35f) else Line),
+        modifier = Modifier.pressable(onClick, context),
+    ) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = tint)
+            Spacer(Modifier.width(4.dp))
+            Text(
+                when (value) { "off" -> "直答"; "low" -> "低"; "high" -> "高"; else -> "思考" },
+                fontSize = 11.sp, color = tint, fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+/** 输入栏里的上下文控件：环形占用表，一眼看出还剩多少，点开进详细面板。 */
+@Composable
+fun ContextMeterChip(percent: Int, onClick: () -> Unit, context: Context) {
+    val ring = Accent
+    val track = Paper3
+    Surface(
+        shape = RoundedCornerShape(11.dp), color = Paper3,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+        modifier = Modifier.pressable(onClick, context),
+    ) {
+        Row(Modifier.padding(horizontal = 7.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Canvas(Modifier.size(16.dp)) {
+                drawArc(track, 0f, 360f, false, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
+                drawArc(ring, -90f, 360f * (percent / 100f), false,
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
+            }
+            Spacer(Modifier.width(4.dp))
+            Text("上下文", fontSize = 11.sp, color = Ink2)
+        }
+    }
+}

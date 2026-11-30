@@ -923,44 +923,6 @@ private fun ComposerBar(vm: ChatViewModel) {
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // 🔴 底部这一行元素多（图片/视频/文件/工作区/工具/发送），IconButton 默认 48dp
-                        //    触达尺寸会把工作区胶囊和发送键挤出屏幕 → 统一收到 38dp（仍 ≥ 舒适点击下限）。
-                        // 思考强度：直接嵌在输入框底栏，点开有回弹与震动
-                        Box {
-                            val thinkingLabel = when (vm.config.thinking) {
-                                "off" -> "不思考"
-                                "low" -> "思考·低"
-                                "high" -> "思考·高"
-                                else -> "思考·默认"
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(50), color = Paper3,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                                modifier = Modifier.pressable({ thinkingMenu = true }, context),
-                            ) {
-                                Text(thinkingLabel, fontSize = 10.sp, color = Ink2,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
-                            }
-                            DropdownMenu(expanded = thinkingMenu, onDismissRequest = { thinkingMenu = false }) {
-                                listOf("default" to "默认（由模型决定）", "off" to "不思考（直接回答）",
-                                    "low" to "低强度", "high" to "高强度").forEach { (v, label) ->
-                                    DropdownMenuItem(text = { Text(label, fontSize = 13.sp) }, onClick = {
-                                        thinkingMenu = false
-                                        vm.saveConfig(vm.config.copy(thinking = v))
-                                        com.chengyan.app.ui.components.hapticTick(context, strong = true)
-                                    })
-                                }
-                            }
-                        }
-                        // 上下文窗口：点开是可视化占比面板，不是直接闷头压缩
-                        Surface(
-                            shape = RoundedCornerShape(50), color = Paper3,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                            modifier = Modifier.pressable({ showContextSheet = true }, context),
-                        ) {
-                            Text("上下文", fontSize = 10.sp, color = Ink2,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
-                        }
                         // 三个上传入口合成一个「+」：点开小卡片，选图片 / 视频 / 文件
                         Box {
                             IconButton(onClick = { showAttachMenu = true; com.chengyan.app.ui.components.hapticTick(context) }, modifier = Modifier.size(32.dp)) {
@@ -988,6 +950,29 @@ private fun ComposerBar(vm: ChatViewModel) {
                                 )
                             }
                         }
+                        // 🔴 底部这一行元素多（图片/视频/文件/工作区/工具/发送），IconButton 默认 48dp
+                        //    触达尺寸会把工作区胶囊和发送键挤出屏幕 → 统一收到 38dp（仍 ≥ 舒适点击下限）。
+                        // 思考强度：直接嵌在输入框底栏，点开有回弹与震动
+                        Box {
+                            ThinkingChip(vm.config.thinking, { thinkingMenu = true }, context)
+                            DropdownMenu(expanded = thinkingMenu, onDismissRequest = { thinkingMenu = false }) {
+                                listOf("default" to "默认（由模型决定）", "off" to "不思考（直接回答）",
+                                    "low" to "低强度", "high" to "高强度").forEach { (v, label) ->
+                                    DropdownMenuItem(text = { Text(label, fontSize = 13.sp) }, onClick = {
+                                        thinkingMenu = false
+                                        vm.saveConfig(vm.config.copy(thinking = v))
+                                        com.chengyan.app.ui.components.hapticTick(context, strong = true)
+                                    })
+                                }
+                            }
+                        }
+                        // 上下文窗口：环形占用表 + 详细面板
+                        ContextMeterChip(
+                            remember(vm.current?.id, vm.current?.messages?.size) {
+                                com.chengyan.app.ui.screens.contextUsagePercent(context, vm)
+                            },
+                            { showContextSheet = true }, context,
+                        )
                         // 工作区：直接放在输入框（默认应用内，可选手机任意文件夹）
                         Surface(
                             shape = RoundedCornerShape(50), color = Paper3,
