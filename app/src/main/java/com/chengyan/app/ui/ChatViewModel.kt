@@ -514,7 +514,7 @@ class ChatViewModel(
             append("查资料/新闻/事实核实用 web_search（回复末尾自动生成可点击来源胶囊）；")
             append("跑命令/操作文件/数据处理用 linux 工具（动手前先自检：uname -a、cat /etc/os-release）；")
             append("AI 文件产出（报告/笔记/代码交付物）写进 workspace 工具（list/read/write/mkdir/delete，用户可在输入框选手机任意文件夹）；")
-            append("需要在用户看不见的后台屏上操作手机应用时用 virtual_screen —— 这块屏是给**真实应用**用的：create 建屏 → apps 看能拉哪个 → launch 把应用拉进屏（pkg 传包名）→ screenshot 看清界面 → tap/swipe/type/key 操作，坐标按该屏自身像素（先 status 看宽高）。🔴 建完屏后画面里是**桌面/启动器**，这是正常的，绝不能当成应用已打开；必须以 launch 返回的「成功/未成功 + 顶层 Activity」为准，launch 会强制全屏并回读落点。若返回未成功，说明应用还在主屏或只开了小窗，先 key HOME 再 launch 重试，然后 screenshot 核对；没确认落点前不要说「已经打开」；")
+            append("需要在用户看不见的后台屏上操作手机应用时用 virtual_screen —— 这块屏是给**真实应用**用的：create 建屏 → apps 看能拉哪个 → launch 把应用拉进屏（pkg 传包名）→ screenshot 看清界面 → tap/swipe/type/key 操作，坐标按该屏自身像素（先 status 看宽高）。🔴 这块屏**不是手机投屏电脑的桌面模式**：create 会临时关掉开发者选项「强制使用桌面模式」，正确形态是应用铺满整块屏。若建完仍是壁纸+自由小窗，说明该 ROM 要重启才生效，要提示用户手动关掉该开发者选项并重启，不要自己瞎操作。必须以 launch 返回的「成功/未成功 + 顶层 Activity」为准，launch 会强制全屏并回读落点。若返回未成功，说明应用还在主屏或只开了小窗，先 key HOME 再 launch 重试，然后 screenshot 核对；没确认落点前不要说「已经打开」；")
             append("特权通道只需 Shizuku / 无线调试 ADB / USB 调试 / Root **任意一个**，不需要同时开、也不需要无障碍；")
             append("screenshot 会把画面直接返回给你看，**动手前先截图确认再点**；它优先按 displayId 抓原尺寸画面，若结果里写 overlay-preview 则是悬浮窗缩略图，点击坐标必须先乘返回的比例换算成虚拟屏像素；tap/swipe/key 优先走 input -d，结果里会写明注入方式；通道状态不明先调 virtual_screen(channels) 自查；virtual_screen(status/top) 能看到该屏顶层 Activity，用来判断屏里到底是桌面还是应用；")
             append("控制别的设备（手机/平板/电视/模拟器）：对方开 USB 调试用数据线直连则 adb_shell(devices/usb_connect/usb_shell)；")

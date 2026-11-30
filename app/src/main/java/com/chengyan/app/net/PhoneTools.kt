@@ -256,7 +256,7 @@ object PhoneTools {
         domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string") })
         })
-        domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。正确用法是「create 建屏 → apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」。🔴 新屏里看到的是**桌面/启动器，这是正常的**，不代表应用已打开；必须 launch 后看返回的「成功/未成功 + 顶层 Activity」再下结论。launch 会用 am start --display N --window-mode fullscreen 强制全屏并回读落点；如果返回未成功，说明应用仍在主屏或只开了小窗，先 key HOME 再 launch 重试，别假装已打开。screenshot 优先 screencap -d <displayId> 按屏抓原尺寸；若返回写 overlay-preview，说明只拿到悬浮窗缩略图，**点击坐标必须先乘返回比例换算成虚拟屏像素**。tap/swipe/key 优先 input -d <displayId>，结果里会写明注入方式。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
+        domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。正确用法是「create 建屏 → apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」。🔴 这块屏不是「手机投屏电脑」的桌面模式：create 会临时关掉开发者选项的强制桌面模式，正确形态是应用铺满整块屏，不是壁纸+自由小窗；如果建完仍是桌面/壁纸，说明 ROM 需要重启才生效，请让用户关掉开发者选项「强制使用桌面模式」后重启。必须 launch 后看返回的「成功/未成功 + 顶层 Activity」再下结论。launch 会用 am start --display N --window-mode fullscreen 强制全屏并回读落点；如果返回未成功，说明应用仍在主屏或只开了小窗，先 key HOME 再 launch 重试，别假装已打开。screenshot 优先 screencap -d <displayId> 按屏抓原尺寸；若返回写 overlay-preview，说明只拿到悬浮窗缩略图，**点击坐标必须先乘返回比例换算成虚拟屏像素**。tap/swipe/key 优先 input -d <displayId>，结果里会写明注入方式。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.android.settings；不知道包名先调 apps") })
             put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名（省略则自动解析 launcher 组件）") })
             put("x", buildJsonObject { put("type", "number") })
@@ -1080,8 +1080,8 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                     val size = com.chengyan.app.shower.ShowerScreen.videoSize(agent)
                     val sizeText = if (size != null) "（" + size.first + "x" + size.second + "）" else ""
                     "虚拟屏已创建：displayId=" + id + sizeText + "。\n" +
-                        "已经浮到桌面上了（贴边把手，点一下展开）。**新屏里看到的是桌面/启动器，这是正常的** —— " +
-                        "它还没被当成「空屏」；必须 launch 把目标应用拉进去，screenshot 才会变成应用界面。\n" +
+                        "已经浮到桌面上了（贴边把手，点一下展开）。新建屏时会临时关掉开发者选项「强制使用桌面模式」，" +
+                        "所以这块屏**不是 PC 投屏桌面**：正确形态是应用铺满整块屏，不是壁纸+小窗。\n" +
                         "用 apps 看能拉哪个应用，再 launch(pkg) 拉进去；launch 会回读真实落点与全屏状态。\n" +
                         "特权通道：" + com.chengyan.app.net.PrivilegedShell.describe()
                 }
@@ -1110,6 +1110,11 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                             append(topActivityOnDisplay(context, id) ?: "无（屏里可能只有桌面，需 launch 应用）")
                         }
                         append("\n特权通道：" + com.chengyan.app.net.PrivilegedShell.describe())
+                        append("\n强制桌面模式(全局开关)：" + runCatching {
+                            com.chengyan.app.net.PrivilegedShell.exec(
+                                "settings get global force_desktop_mode_on_external_displays", 10_000,
+                            ).trim()
+                        }.getOrDefault("读取失败"))
                     }
                 }
                 "channels" -> {

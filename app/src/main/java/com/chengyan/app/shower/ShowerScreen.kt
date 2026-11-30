@@ -50,6 +50,13 @@ object ShowerScreen {
 
     private const val TAG = "ShowerScreen"
 
+    /** 开发者选项「强制使用桌面模式」的全局键。开着时副屏会变成 PC 桌面 + 自由小窗，
+     *  与 ZorvAI 后台虚拟屏（应用铺满整块屏）完全不同，建屏期间必须临时关掉。 */
+    private const val FORCE_DESKTOP_MODE = "force_desktop_mode_on_external_displays"
+
+    @Volatile
+    private var savedDesktopMode: String? = null
+
     /** 与 ZorvAI PhoneAgent 一致：一个任务一块屏。 */
     private const val DEFAULT_AGENT = "default"
 
@@ -65,6 +72,11 @@ object ShowerScreen {
         height: Int = 0,
         dpi: Int = 0,
     ): Int {
+        // ⓪ 关键：开发者选项「强制使用桌面模式」开着时，副屏会变成 PC 桌面 + 自由小窗，
+        //    ZorvAI 的后台虚拟屏不是这个形态（应用应该铺满整块屏）。建屏期间临时关掉，
+        //    并销毁已按桌面模式建出来的旧屏；destroy() 时把用户原设置还原。
+        prepareNonDesktopDisplay(agentId)
+
         // ① 起服务进程（shower-server.jar / app_process）。已活着时直接复用缓存的 Binder。
         //    第一次可能因为服务进程刚被杀而超时，重试一次（服务端会自己 15 秒无客户端退出）。
         var started = ShowerServerManager.ensureServerStarted(context)
@@ -111,8 +123,41 @@ object ShowerScreen {
 
     fun videoSize(agentId: String = DEFAULT_AGENT): Pair<Int, Int>? = ShowerController.getVideoSize(agentId)
 
-    /**
-     * 把虚拟屏的逻辑尺寸/密度钉成实际编码尺寸。
+    /** 临时关掉全局「强制使用桌面模式」；返回是否成功关闭。 */
+    private suspend fun prepareNonDesktopDisplay(agentId: String) {
+        val read = runCatching {
+            com.chengyan.app.net.PrivilegedShell.exec(
+                "settings get global $FORCE_DESKTOP_MODE", 10_000,
+            ).trim()
+        }.getOrNull()
+        if (!read.isNullOrBlank() && read != "null") savedDesktopMode = read
+        runCatching {
+            com.chengyan.app.net.PrivilegedShell.exec(
+                "settings put global $FORCE_DESKTOP_MODE 0", 10_000,
+            )
+        }.onFailure { Log.w(TAG, "关闭桌面模式失败：${it.message}") }
+
+        // 旧屏是按桌面模式建的，必须销毁后重建，否则开关改了它还是 PC 桌面
+        if (ShowerController.getDisplayId(agentId) != null) {
+            ShowerController.shutdown(agentId)
+            delay(300)
+        }
+    }
+
+    /** 把用户的「强制使用桌面模式」设置还原。 */
+    fun restoreDesktopMode() {
+        val v = savedDesktopMode ?: return
+        savedDesktopMode = null
+        runCatching {
+            kotlinx.coroutines.runBlocking {
+                com.chengyan.app.net.PrivilegedShell.exec(
+                    "settings put global $FORCE_DESKTOP_MODE $v", 10_000,
+                )
+            }
+        }.onFailure { Log.w(TAG, "还原桌面模式失败：${it.message}") }
+    }
+
+    /** 把虚拟屏的逻辑尺寸/密度钉成实际编码尺寸。
      * 只在 shell 通道可用时生效；失败不抛（不同 ROM 的 wm 语法不一致，试两种即可）。
      */
     private suspend fun applyDisplayCompat(displayId: Int, dpi: Int, agentId: String) {
@@ -384,6 +429,7 @@ object ShowerScreen {
         }
         runCatching { VirtualDisplayOverlay.hide(agentId) }
         runCatching { ShowerController.shutdown(agentId) }
+        restoreDesktopMode()
     }
 
     fun hideAll() {
