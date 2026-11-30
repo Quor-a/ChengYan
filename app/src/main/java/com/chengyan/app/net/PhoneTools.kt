@@ -256,7 +256,7 @@ object PhoneTools {
         domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string") })
         })
-        domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。正确用法是「create 建屏 → apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」。🔴 新屏里看到的是**桌面/启动器，这是正常的**，不代表应用已打开；必须 launch 后看返回的「成功/未成功 + 顶层 Activity」再下结论。launch 会用 am start --display N --window-mode fullscreen 强制全屏并回读落点；如果返回未成功，说明应用仍在主屏或只开了小窗，先 key HOME 再 launch 重试，别假装已打开。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
+        domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。正确用法是「create 建屏 → apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」。🔴 新屏里看到的是**桌面/启动器，这是正常的**，不代表应用已打开；必须 launch 后看返回的「成功/未成功 + 顶层 Activity」再下结论。launch 会用 am start --display N --window-mode fullscreen 强制全屏并回读落点；如果返回未成功，说明应用仍在主屏或只开了小窗，先 key HOME 再 launch 重试，别假装已打开。screenshot 优先 screencap -d <displayId> 按屏抓原尺寸；若返回写 overlay-preview，说明只拿到悬浮窗缩略图，**点击坐标必须先乘返回比例换算成虚拟屏像素**。tap/swipe/key 优先 input -d <displayId>，结果里会写明注入方式。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.android.settings；不知道包名先调 apps") })
             put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名（省略则自动解析 launcher 组件）") })
             put("x", buildJsonObject { put("type", "number") })
@@ -1042,12 +1042,10 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
 
     // 截图单独走：要把画面（base64）一并交给模型，而不是只给路径
     if (action == "screenshot") {
-        val bytes = kotlinx.coroutines.runBlocking { com.chengyan.app.shower.ShowerScreen.screenshot(agent) }
-            ?: return ToolOutcome(
-                "截图失败：虚拟屏没有画面。先 create，再 launch 把应用拉进去；" +
-                    "服务日志 /data/local/tmp/shower.log。通道状态：" +
-                    com.chengyan.app.net.PrivilegedShell.describe()
-            )
+        val st = kotlinx.coroutines.runBlocking {
+            com.chengyan.app.shower.ShowerScreen.screenshotDetailed(context, agent)
+        }
+        val bytes = st.bytes ?: return ToolOutcome("虚拟屏截图失败：" + st.detail)
         val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
         val saved = runCatching {
             com.chengyan.app.data.WorkspaceManager.writeBytes(
@@ -1058,8 +1056,14 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
             buildString {
                 append("已截取后台虚拟屏（")
                 append(bytes.size / 1024)
-                append(" KB）")
+                append(" KB，")
+                append(st.width).append("x").append(st.height)
+                append("，来源：").append(st.source).append("）")
                 if (saved != null) append("\n已存到 " + saved)
+                append("\n").append(st.detail)
+                if (st.source == "overlay-preview") {
+                    append("\n**注意画面是缩略预览**：点按坐标必须按上面比例换算成虚拟屏像素，不能直接照截图坐标点。")
+                }
                 append("\n画面见附图。")
             },
             b64,
@@ -1148,14 +1152,15 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                 "tap" -> {
                     val x = num("x", 0)
                     val y = num("y", 0)
-                    if (com.chengyan.app.shower.ShowerScreen.tap(agent, x, y)) "已点击 (" + x + ", " + y + ")"
-                    else "点击失败（屏未就绪）"
+                    val r = com.chengyan.app.shower.ShowerScreen.tapDetailed(agent, x, y)
+                    if (r.first) "已点击 (" + x + ", " + y + ")；注入方式：" + r.second
+                    else "点击失败：" + r.second + "。坐标必须是虚拟屏自身像素（先 status 看宽高 / screenshot 看比例）"
                 }
                 "swipe" -> {
-                    if (com.chengyan.app.shower.ShowerScreen.swipe(
-                            agent, num("x", 0), num("y", 0), num("x2", 0), num("y2", 0),
-                        )
-                    ) "已滑动" else "滑动失败（屏未就绪）"
+                    val r = com.chengyan.app.shower.ShowerScreen.swipeDetailed(
+                        agent, num("x", 0), num("y", 0), num("x2", 0), num("y2", 0),
+                    )
+                    if (r.first) "已滑动；注入方式：" + r.second else "滑动失败：" + r.second
                 }
                 "type" -> {
                     val text = arg("text")
@@ -1172,8 +1177,11 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                             android.view.KeyEvent::class.java.getField(kc.uppercase()).getInt(null)
                         }.getOrNull()
                         if (code == null) "未知 keycode：" + kc
-                        else if (com.chengyan.app.shower.ShowerScreen.key(agent, code)) "已发送按键 " + kc
-                        else "按键发送失败（屏未就绪）"
+                        else {
+                            val r = com.chengyan.app.shower.ShowerScreen.keyDetailed(agent, code)
+                            if (r.first) "已发送按键 " + kc + "；注入方式：" + r.second
+                            else "按键发送失败：" + r.second
+                        }
                     }
                 }
                 "destroy" -> {

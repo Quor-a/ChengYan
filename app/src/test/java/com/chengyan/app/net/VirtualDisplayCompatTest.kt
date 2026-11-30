@@ -58,4 +58,19 @@ class VirtualDisplayCompatTest {
         assertFalse(VirtualDisplayCompat.isLanded("com.android.launcher3/.Launcher", "com.tencent.mm"))
         assertFalse(VirtualDisplayCompat.isLanded(null, "com.tencent.mm"))
     }
+
+    @Test
+    fun pngValidationRejectsShellErrorText() {
+        assertFalse(VirtualDisplayCompat.isPng("screencap: unknown option -d".toByteArray()))
+        assertNull(VirtualDisplayCompat.pngSize(null))
+    }
+
+    @Test
+    fun pngSizeReadsIhdr() {
+        val b = ByteArray(33)
+        b[0] = 0x89.toByte(); b[1] = 0x50.toByte(); b[2] = 0x4E.toByte(); b[3] = 0x47.toByte()
+        b[16] = 0; b[17] = 0; b[18] = 4; b[19] = 0x40  // 1088
+        b[20] = 0; b[21] = 0; b[22] = 8; b[23] = 0xC0.toByte()  // 2240
+        assertEquals(1088 to 2240, VirtualDisplayCompat.pngSize(b))
+    }
 }

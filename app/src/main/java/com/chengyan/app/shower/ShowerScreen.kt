@@ -39,6 +39,15 @@ object ShowerScreen {
         val detail: String,
     )
 
+    /** 截图结果：source 说明画面来自哪条路，width/height 用于坐标换算。 */
+    data class ScreenshotState(
+        val bytes: ByteArray?,
+        val source: String,
+        val width: Int,
+        val height: Int,
+        val detail: String,
+    )
+
     private const val TAG = "ShowerScreen"
 
     /** 与 ZorvAI PhoneAgent 一致：一个任务一块屏。 */
@@ -212,16 +221,54 @@ object ShowerScreen {
     suspend fun launch(context: Context, pkg: String, agentId: String = DEFAULT_AGENT): Boolean =
         launchDetailed(context, pkg, agentId).landed
 
-    suspend fun tap(agentId: String, x: Int, y: Int): Boolean = ShowerController.tap(agentId, x, y)
+    /**
+     * shell 输入：`input -d <displayId> ...` 是 Android 官方按屏注入，
+     * 比服务端反射 InputManager 更可靠（后者在部分 ROM 上 key 能用、touch 完全无效）。
+     */
+    private suspend fun shellInput(cmd: String): Boolean {
+        val out = runCatching {
+            com.chengyan.app.net.PrivilegedShell.exec(cmd, 15_000)
+        }.getOrNull() ?: return false
+        return !com.chengyan.app.net.VirtualDisplayCompat.isLaunchFailure(out)
+    }
+
+    /** 返回 (是否成功, 实际走的路径)。 */
+    suspend fun tapDetailed(agentId: String, x: Int, y: Int): Pair<Boolean, String> {
+        val id = ShowerController.getDisplayId(agentId)
+            ?: return false to "虚拟屏未创建"
+        if (shellInput("input -d $id tap $x $y")) return true to "input -d $id tap $x $y"
+        val ok = ShowerController.tap(agentId, x, y)
+        return ok to if (ok) "服务端 AIDL 注入" else "shell 与 AIDL 注入都失败"
+    }
+
+    suspend fun swipeDetailed(
+        agentId: String, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int = 400,
+    ): Pair<Boolean, String> {
+        val id = ShowerController.getDisplayId(agentId)
+            ?: return false to "虚拟屏未创建"
+        if (shellInput("input -d $id swipe $x1 $y1 $x2 $y2 $durationMs")) {
+            return true to "input -d $id swipe"
+        }
+        val ok = ShowerController.swipe(agentId, x1, y1, x2, y2)
+        return ok to if (ok) "服务端 AIDL 注入" else "shell 与 AIDL 注入都失败"
+    }
+
+    suspend fun tap(agentId: String, x: Int, y: Int): Boolean = tapDetailed(agentId, x, y).first
 
     suspend fun swipe(agentId: String, x1: Int, y1: Int, x2: Int, y2: Int): Boolean =
-        ShowerController.swipe(agentId, x1, y1, x2, y2)
+        swipeDetailed(agentId, x1, y1, x2, y2).first
 
-    suspend fun key(agentId: String, keyCode: Int): Boolean = when (keyCode) {
-        KeyEvent.KEYCODE_BACK -> ShowerController.key(agentId, KeyEvent.KEYCODE_BACK)
-        KeyEvent.KEYCODE_HOME -> ShowerController.key(agentId, KeyEvent.KEYCODE_HOME)
-        else -> ShowerController.key(agentId, keyCode)
+    suspend fun keyDetailed(agentId: String, keyCode: Int): Pair<Boolean, String> {
+        val id = ShowerController.getDisplayId(agentId)
+            ?: return false to "虚拟屏未创建"
+        if (shellInput("input -d $id keyevent $keyCode")) {
+            return true to "input -d $id keyevent $keyCode"
+        }
+        val ok = ShowerController.key(agentId, keyCode)
+        return ok to if (ok) "服务端 AIDL 注入" else "shell 与 AIDL 注入都失败"
     }
+
+    suspend fun key(agentId: String, keyCode: Int): Boolean = keyDetailed(agentId, keyCode).first
 
     /**
      * 往虚拟屏里的输入框写文本。
@@ -259,12 +306,76 @@ object ShowerScreen {
         }
         set.await(2, java.util.concurrent.TimeUnit.SECONDS)
         delay(100)
-        return ShowerController.key(agentId, KeyEvent.KEYCODE_PASTE)
+        return keyDetailed(agentId, KeyEvent.KEYCODE_PASTE).first
     }
 
-    /** 直接从服务端取一帧 PNG（不需要悬浮窗存在）。 */
+    /**
+     * 截「这块虚拟屏」，不是主屏。三条路依次尝试：
+     *  1. `screencap -p -d <displayId>`（Android 官方按 display 抓图，最可靠、原尺寸）；
+     *  2. Shower 服务端 requestScreenshot（它自己建临时 mirroring display，部分 ROM 上拿不到帧）；
+     *  3. 悬浮窗 SurfaceView 的 PixelCopy（只有预览尺寸，需要按比例换算坐标）。
+     * 每条路都校验 PNG 文件头，绝不把错误文本当图片返回。
+     */
+    suspend fun screenshotDetailed(
+        context: Context,
+        agentId: String = DEFAULT_AGENT,
+    ): ScreenshotState {
+        val id = ShowerController.getDisplayId(agentId)
+            ?: return ScreenshotState(null, "none", 0, 0, "虚拟屏未创建，先 create")
+        val notes = mutableListOf<String>()
+
+        // ① 官方按 display 截图（base64 穿过 shell 文本通道，避免二进制被吃掉）
+        runCatching {
+            val out = com.chengyan.app.net.PrivilegedShell.exec(
+                "screencap -p -d $id | base64", 20_000,
+            )
+            val clean = out.filter { !it.isWhitespace() }
+            if (clean.length > 100) {
+                val bytes = android.util.Base64.decode(clean, android.util.Base64.NO_WRAP)
+                if (com.chengyan.app.net.VirtualDisplayCompat.isPng(bytes)) {
+                    val (w, h) = com.chengyan.app.net.VirtualDisplayCompat.pngSize(bytes)!!
+                    return ScreenshotState(bytes, "screencap -d $id", w, h, "按 displayId=$id 直接截取，原尺寸")
+                }
+            }
+            notes += "screencap -d：无有效 PNG 输出"
+        }.onFailure { notes += "screencap -d：${it.message?.take(80)}" }
+
+        // ② 服务端截图
+        runCatching {
+            val bytes = ShowerController.requestScreenshot(agentId, 8_000L)
+            if (bytes != null && com.chengyan.app.net.VirtualDisplayCompat.isPng(bytes)) {
+                val (w, h) = com.chengyan.app.net.VirtualDisplayCompat.pngSize(bytes)!!
+                return ScreenshotState(bytes, "shower-server", w, h, "服务端截图成功")
+            }
+            notes += "服务端截图：无画面或超时"
+        }.onFailure { notes += "服务端截图：${it.message?.take(80)}" }
+
+        // ③ 悬浮窗预览抓帧（尺寸可能与虚拟屏不同，必须回报比例）
+        runCatching {
+            val bytes = VirtualDisplayOverlay.getInstance(context, agentId).captureCurrentFramePng()
+            if (bytes != null && com.chengyan.app.net.VirtualDisplayCompat.isPng(bytes)) {
+                val (w, h) = com.chengyan.app.net.VirtualDisplayCompat.pngSize(bytes)!!
+                val vw = ShowerController.getVideoSize(agentId)?.first ?: 0
+                val vh = ShowerController.getVideoSize(agentId)?.second ?: 0
+                val ratio = if (vw > 0 && w > 0) "%.3f".format(vw.toFloat() / w) else "?"
+                return ScreenshotState(
+                    bytes, "overlay-preview", w, h,
+                    "截图来自悬浮窗预览 ${w}x${h}，虚拟屏 ${vw}x${vh}，坐标换算比例约 $ratio（截图坐标 × 比例 = 虚拟屏坐标）",
+                )
+            }
+            notes += "悬浮窗抓帧：无画面"
+        }.onFailure { notes += "悬浮窗抓帧：${it.message?.take(80)}" }
+
+        val log = logTail(10).take(400)
+        return ScreenshotState(
+            null, "none", 0, 0,
+            "三条截图路都失败（${notes.joinToString("；")}）。服务日志尾部：$log",
+        )
+    }
+
     suspend fun screenshot(agentId: String = DEFAULT_AGENT): ByteArray? =
-        ShowerController.requestScreenshot(agentId, 3000L)
+        screenshotDetailed(com.chengyan.app.ChengYanApp.instance, agentId).bytes
+
 
     /** 销毁虚拟屏 + 摘掉悬浮窗（ZorvAI 的关闭语义）。 */
     fun destroy(context: Context, agentId: String = DEFAULT_AGENT, cancelJob: Boolean = true) {

@@ -76,4 +76,20 @@ object VirtualDisplayCompat {
         val p = topActivity.substringBefore('/').substringBefore(' ')
         return p.equals(pkg, ignoreCase = true) || p.startsWith("$pkg.")
     }
+
+    /** 必须是真 PNG，绝不能把 shell 的错误文本当图片回给模型。 */
+    fun isPng(bytes: ByteArray?): Boolean =
+        bytes != null && bytes.size > 24 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+
+    /** PNG IHDR 宽高（大端，偏移 16/20）。非 PNG 返回 null。 */
+    fun pngSize(bytes: ByteArray?): Pair<Int, Int>? {
+        if (!isPng(bytes)) return null
+        fun be(i: Int) = ((bytes!![i].toInt() and 0xFF) shl 24) or
+            ((bytes[i + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[i + 2].toInt() and 0xFF) shl 8) or
+            (bytes[i + 3].toInt() and 0xFF)
+        return be(16) to be(20)
+    }
 }
