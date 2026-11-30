@@ -29,6 +29,7 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
     var status by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     var running by remember { mutableStateOf(McpHttpServerService.running) }
+    var lastMapping by remember { mutableStateOf<com.chengyan.app.net.NatTraversal.Mapping?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         SettingsGroupTitle("服务")
@@ -81,6 +82,41 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
             }
             SettingDivider()
             SettingsHint("澄言负责监听与协议，公网入口需要你自己的 Cloudflare Tunnel / ngrok / 反向代理域名；填好上面即可在 APK 内用 https 域名访问。")
+        }
+
+        SettingsGroupTitle("内网穿透（纯 Kotlin，零二进制）")
+        SettingsCard {
+            SettingActionRow("自动映射端口", "公网 IPv6 → UPnP → NAT-PMP，成功即给出公网地址") {
+                scope.launch {
+                    status = "正在探测 IPv6 / 网关…"
+                    val m = withContext(Dispatchers.IO) {
+                        com.chengyan.app.net.NatTraversal.map(context, cfg.port)
+                    }
+                    lastMapping = m
+                    status = "${m.method}：${m.detail}" + if (m.method == "NONE") "" else "\n公网地址：${m.reachableUrl}"
+                }
+            }
+            SettingDivider()
+            SettingActionRow("入站探测", "本机连回公网地址，粗测端口是否可达") {
+                val m = lastMapping
+                if (m == null || m.method == "NONE") status = "还没有成功映射，先点「自动映射端口」"
+                else scope.launch {
+                    status = withContext(Dispatchers.IO) {
+                        com.chengyan.app.net.NatTraversal.inboundProbe(m.publicAddress, m.externalPort)
+                    }
+                }
+            }
+            SettingDivider()
+            SettingActionRow("撤销映射", "删除刚才创建的 UPnP / NAT-PMP 映射") {
+                scope.launch {
+                    status = withContext(Dispatchers.IO) {
+                        com.chengyan.app.net.NatTraversal.unmap(context, cfg.port)
+                    }
+                    lastMapping = null
+                }
+            }
+            SettingDivider()
+            SettingsHint("不打包 cloudflared/ngrok。运营商级 NAT（CGNAT）下纯本机映射做不到，只能配外部公网中继；这里会如实回报，不会假装成功。")
         }
 
         SettingsGroupTitle("检测与自测")
