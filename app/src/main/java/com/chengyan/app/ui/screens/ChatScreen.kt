@@ -69,6 +69,8 @@ import com.chengyan.app.data.Message
 import com.chengyan.app.data.SUGGESTIONS
 import com.chengyan.app.ui.ChatViewModel
 import com.chengyan.app.ui.components.MessageBubble
+import com.chengyan.app.ui.components.hapticTick
+import com.chengyan.app.ui.components.pressable
 import com.chengyan.app.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -108,7 +110,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
     // 抽屉全屏高、遮罩盖住顶栏；放 Scaffold 内部会被顶栏裁剪（已踩坑）。
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = drawerState.isOpen,
+        gesturesEnabled = true,
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = Paper2,
@@ -151,7 +153,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = { openDrawer() }) {
+                    IconButton(onClick = { hapticTick(context); openDrawer() }) {
                         Icon(Icons.Rounded.Menu, "对话列表", tint = Ink2)
                     }
                 },
@@ -839,6 +841,8 @@ private fun ComposerBar(vm: ChatViewModel) {
     var showToolPicker by remember { mutableStateOf(false) }
     // 图片/视频/文件统一收进一个「+」，点开小卡片三选一
     var showAttachMenu by remember { mutableStateOf(false) }
+    var showContextSheet by remember { mutableStateOf(false) }
+    var thinkingMenu by remember { mutableStateOf(false) }
     // 工作区入口放在输入框（用户要求：不要再放设置里）
     var showWorkspace by remember { mutableStateOf(false) }
     var wsTick by remember { mutableStateOf(0) }
@@ -847,6 +851,9 @@ private fun ComposerBar(vm: ChatViewModel) {
     }
     if (showWorkspace) {
         WorkspaceSheet(context, onDismiss = { showWorkspace = false }, onChanged = { wsTick++ })
+    }
+    if (showContextSheet) {
+        ContextWindowSheet(vm, context, onDismiss = { showContextSheet = false })
     }
 
     fun doSend() {
@@ -887,61 +894,6 @@ private fun ComposerBar(vm: ChatViewModel) {
                         modifier = Modifier.clickable { vm.setEnabledTools(emptyList()) })
                 }
             }
-            // 本轮行为：思考强度 + 压缩上下文（用户要求放在输入框，不埋在设置里）
-            var thinkingMenu by remember { mutableStateOf(false) }
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box {
-                    val thinkingLabel = when (vm.config.thinking) {
-                        "off" -> "不思考"
-                        "low" -> "思考·低"
-                        "high" -> "思考·高"
-                        else -> "思考·默认"
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(50), color = Paper3,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                        modifier = Modifier.clickable { thinkingMenu = true },
-                    ) {
-                        Text(
-                            thinkingLabel, fontSize = 11.sp, color = Ink2,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
-                    DropdownMenu(expanded = thinkingMenu, onDismissRequest = { thinkingMenu = false }) {
-                        listOf(
-                            "default" to "默认（由模型决定）",
-                            "off" to "不思考（直接回答）",
-                            "low" to "低强度",
-                            "high" to "高强度",
-                        ).forEach { (v, label) ->
-                            DropdownMenuItem(
-                                text = { Text(label, fontSize = 13.sp) },
-                                onClick = {
-                                    thinkingMenu = false
-                                    vm.saveConfig(vm.config.copy(thinking = v))
-                                },
-                            )
-                        }
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(50), color = Paper3,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                    modifier = Modifier.clickable {
-                        vm.current?.let { vm.compactConversation(it) }
-                    },
-                ) {
-                    Text(
-                        "压缩上下文", fontSize = 11.sp, color = Ink2,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-            }
             Surface(
                 shape = RoundedCornerShape(18.dp), color = Card,
                 border = androidx.compose.foundation.BorderStroke(1.5.dp, Line)
@@ -974,9 +926,45 @@ private fun ComposerBar(vm: ChatViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // 🔴 底部这一行元素多（图片/视频/文件/工作区/工具/发送），IconButton 默认 48dp
                         //    触达尺寸会把工作区胶囊和发送键挤出屏幕 → 统一收到 38dp（仍 ≥ 舒适点击下限）。
+                        // 思考强度：直接嵌在输入框底栏，点开有回弹与震动
+                        Box {
+                            val thinkingLabel = when (vm.config.thinking) {
+                                "off" -> "不思考"
+                                "low" -> "思考·低"
+                                "high" -> "思考·高"
+                                else -> "思考·默认"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50), color = Paper3,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                                modifier = Modifier.pressable({ thinkingMenu = true }, context),
+                            ) {
+                                Text(thinkingLabel, fontSize = 10.sp, color = Ink2,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                            }
+                            DropdownMenu(expanded = thinkingMenu, onDismissRequest = { thinkingMenu = false }) {
+                                listOf("default" to "默认（由模型决定）", "off" to "不思考（直接回答）",
+                                    "low" to "低强度", "high" to "高强度").forEach { (v, label) ->
+                                    DropdownMenuItem(text = { Text(label, fontSize = 13.sp) }, onClick = {
+                                        thinkingMenu = false
+                                        vm.saveConfig(vm.config.copy(thinking = v))
+                                        com.chengyan.app.ui.components.hapticTick(context, strong = true)
+                                    })
+                                }
+                            }
+                        }
+                        // 上下文窗口：点开是可视化占比面板，不是直接闷头压缩
+                        Surface(
+                            shape = RoundedCornerShape(50), color = Paper3,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                            modifier = Modifier.pressable({ showContextSheet = true }, context),
+                        ) {
+                            Text("上下文", fontSize = 10.sp, color = Ink2,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                        }
                         // 三个上传入口合成一个「+」：点开小卡片，选图片 / 视频 / 文件
                         Box {
-                            IconButton(onClick = { showAttachMenu = true }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { showAttachMenu = true; com.chengyan.app.ui.components.hapticTick(context) }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Rounded.Add, "添加附件", tint = Ink3, modifier = Modifier.size(19.dp))
                             }
                             androidx.compose.material3.DropdownMenu(
@@ -1005,7 +993,7 @@ private fun ComposerBar(vm: ChatViewModel) {
                         Surface(
                             shape = RoundedCornerShape(50), color = Paper3,
                             border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                            modifier = Modifier.clickable { showWorkspace = true },
+                            modifier = Modifier.pressable({ showWorkspace = true }, context),
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -1023,7 +1011,7 @@ private fun ComposerBar(vm: ChatViewModel) {
                         }
                         // 工具选择器：勾选本对话暴露给 AI 的工具（内置/手机/MCP/连接器）
                         val toolsOn = vm.current?.enabledTools.orEmpty().isNotEmpty()
-                        IconButton(onClick = { showToolPicker = true }, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = { showToolPicker = true; com.chengyan.app.ui.components.hapticTick(context) }, modifier = Modifier.size(38.dp)) {
                             Icon(
                                 Icons.Rounded.Handyman, "选择工具", tint = if (toolsOn) Accent else Ink3,
                                 modifier = Modifier.size(21.dp)

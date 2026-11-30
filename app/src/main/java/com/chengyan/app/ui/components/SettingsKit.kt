@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chengyan.app.ui.theme.*
+import com.chengyan.app.ui.components.pressable
 
 /**
  * 设置板块的统一视觉组件（澄言自研）。
@@ -75,7 +76,7 @@ fun SettingNavRow(
     onClick: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().pressable(onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -107,7 +108,7 @@ fun SettingSwitchRow(
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .then(if (enabled) Modifier.clickable { onCheckedChange(!checked) } else Modifier)
+            .then(if (enabled) Modifier.pressable({ onCheckedChange(!checked) }, scale = 0.985f) else Modifier)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -140,7 +141,7 @@ fun SettingActionRow(
     onClick: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 13.dp),
+        Modifier.fillMaxWidth().pressable(onClick).padding(horizontal = 14.dp, vertical = 13.dp),
     ) {
         Text(title, fontSize = 15.sp, color = if (destructive) Err else Ink)
         if (!subtitle.isNullOrBlank()) {
@@ -169,7 +170,7 @@ fun SettingsSegTabs(
             Box(
                 Modifier.weight(1f).height(30.dp)
                     .background(if (on) Card else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(8.dp))
-                    .clickable { onChange(i) },
+                    .pressable({ onChange(i) }, scale = 0.96f),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -203,7 +204,7 @@ fun SettingsPrimaryButton(text: String, modifier: Modifier = Modifier, onClick: 
     Box(
         modifier.fillMaxWidth().height(42.dp)
             .background(Accent, RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick),
+            .pressable(onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Paper)
