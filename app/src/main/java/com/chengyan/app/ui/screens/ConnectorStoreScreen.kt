@@ -30,7 +30,6 @@ import com.chengyan.app.net.connector.ConnectorRegistry
 import com.chengyan.app.net.connector.McpOAuth
 import com.chengyan.app.net.connector.OfficialConnector
 import com.chengyan.app.net.connector.SignInType
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import com.chengyan.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -351,25 +350,24 @@ fun ConnectorStoreScreen(
     }
 }
 
-/** 内置连接器官方图标：从官方文档域名取 favicon，失败才回退首字母。 */
+/** 内置连接器官方图标：构建期已下载到 assets/connector_icons/<id>.png，离线可用。 */
 private object ConnectorIconCache {
     private val cache = ConcurrentHashMap<String, android.graphics.Bitmap?>()
-    fun get(domain: String): android.graphics.Bitmap? {
-        if (domain.isBlank()) return null
-        if (cache.containsKey(domain)) return cache[domain]
+    fun get(ctx: android.content.Context, id: String): android.graphics.Bitmap? {
+        if (cache.containsKey(id)) return cache[id]
         val bmp = runCatching {
-            val url = URL("https://icons.duckduckgo.com/ip3/$domain.ico")
-            url.openStream().use { android.graphics.BitmapFactory.decodeStream(it) }
+            ctx.assets.open("connector_icons/$id.png").use { android.graphics.BitmapFactory.decodeStream(it) }
         }.getOrNull()
-        cache[domain] = bmp
+        cache[id] = bmp
         return bmp
     }
 }
 
 @Composable
-private fun ConnectorIcon(domain: String, name: String) {
-    val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, domain) {
-        value = withContext(Dispatchers.IO) { ConnectorIconCache.get(domain) }
+private fun ConnectorIcon(id: String, name: String) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, id) {
+        value = withContext(Dispatchers.IO) { ConnectorIconCache.get(ctx, id) }
     }
     Box(
         Modifier.size(40.dp).background(Card, RoundedCornerShape(10.dp))
@@ -395,7 +393,7 @@ private fun ConnectorRow(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ConnectorIcon(connector.docDomain, connector.name)
+            ConnectorIcon(connector.id, connector.name)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

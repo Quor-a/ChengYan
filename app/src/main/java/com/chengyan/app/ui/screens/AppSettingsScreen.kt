@@ -479,6 +479,7 @@ private fun KeyForm(context: android.content.Context, p: com.chengyan.app.net.Co
 private fun McpContent(context: android.content.Context) {
     var tick by remember { mutableStateOf(0) }
     var toast by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<com.chengyan.app.net.McpManager.Connector?>(null) }
     val scope = rememberCoroutineScope()
 
     fun refresh(c: com.chengyan.app.net.McpManager.Connector) {
@@ -569,6 +570,7 @@ private fun McpContent(context: android.content.Context) {
                             )
                         }
                         TextButton(onClick = { refresh(c) }) { Text("连接", fontSize = 13.sp, color = AccentInk) }
+                        TextButton(onClick = { editing = c }) { Text("编辑", fontSize = 13.sp, color = AccentInk) }
                         TextButton(onClick = { com.chengyan.app.net.McpManager.delete(context, c.id); tick++ }) {
                             Text("删除", fontSize = 13.sp, color = Err)
                         }
@@ -619,62 +621,30 @@ private fun McpContent(context: android.content.Context) {
         toast?.let { Text(it, fontSize = 12.sp, color = AccentInk, modifier = Modifier.padding(top = 8.dp)) }
 
         if (showAdd) {
-            var name by remember { mutableStateOf("") }
-            var url by remember { mutableStateOf("") }
-            var apiKey by remember { mutableStateOf("") }
-            var hName by remember { mutableStateOf("") }
-            var hValue by remember { mutableStateOf("") }
-            var avatarPath by remember { mutableStateOf("") }
-            val pickAvatar = androidx.activity.compose.rememberLauncherForActivityResult(
-                androidx.activity.result.contract.ActivityResultContracts.GetContent()
-            ) { uri: android.net.Uri? ->
-                if (uri != null) scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    val path = runCatching {
-                        val dir = java.io.File(context.filesDir, "mcp_avatars").apply { mkdirs() }
-                        val dst = java.io.File(dir, "mcp_${System.currentTimeMillis()}.png")
-                        context.contentResolver.openInputStream(uri)?.use { input -> dst.outputStream().use { input.copyTo(it) } }
-                        dst.absolutePath
-                    }.getOrNull()
-                    if (path != null) avatarPath = path
-                }
-            }
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { showAdd = false },
-                confirmButton = {
-                    TextButton(onClick = {
-                        if (name.isNotBlank() && url.isNotBlank()) {
-                            // API Key → 默认 Bearer 到 Authorization；自定义头优先
-                            var hn = hName.trim(); var hv = hValue.trim()
-                            if (apiKey.isNotBlank()) {
-                                if (hn.isBlank()) hn = "Authorization"
-                                if (hv.isBlank()) hv = "Bearer ${apiKey.trim()}"
-                            }
-                            val nc = com.chengyan.app.net.McpManager.Connector(
-                                id = java.util.UUID.randomUUID().toString(),
-                                name = name.trim(), url = url.trim(),
-                                headerName = hn, headerValue = hv, avatarPath = avatarPath,
-                            )
-                            com.chengyan.app.net.McpManager.upsert(context, nc); tick++
-                            refresh(nc)
-                            showAdd = false
-                        }
-                    }) { Text("保存并连接", color = AccentInk) }
+            McpServerFormDialog(
+                context = context, initial = null,
+                onDismiss = { showAdd = false },
+                onSave = { n, u, hn, hv, av ->
+                    val nc = com.chengyan.app.net.McpManager.Connector(
+                        id = java.util.UUID.randomUUID().toString(),
+                        name = n, url = u, headerName = hn, headerValue = hv, avatarPath = av,
+                    )
+                    com.chengyan.app.net.McpManager.upsert(context, nc); tick++
+                    refresh(nc); showAdd = false
                 },
-                dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消", color = Ink3) } },
-                title = { Text("添加 MCP 服务器", fontSize = 16.sp) },
-                text = {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("头像（选填）", fontSize = 12.sp, color = Ink3, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { pickAvatar.launch("image/*") }) { Text("选择图片", fontSize = 12.sp, color = AccentInk) }
-                            if (avatarPath.isNotBlank()) TextButton(onClick = { avatarPath = "" }) { Text("清除", fontSize = 12.sp, color = Ink3) }
-                        }
-                        McpField("名称", name) { name = it }
-                        McpField("URL（如 https://…/mcp）", url) { url = it }
-                        McpField("API Key（可选，自动作 Bearer）", apiKey) { apiKey = it }
-                        McpField("自定义鉴权头名（可选，优先于 API Key）", hName) { hName = it }
-                        McpField("自定义鉴权头值（可选）", hValue) { hValue = it }
-                    }
+            )
+        }
+        editing?.let { cur ->
+            McpServerFormDialog(
+                context = context, initial = cur,
+                onDismiss = { editing = null },
+                onSave = { n, u, hn, hv, av ->
+                    com.chengyan.app.net.McpManager.upsert(
+                        context,
+                        cur.copy(name = n, url = u, headerName = hn, headerValue = hv, avatarPath = av),
+                    )
+                    tick++; editing = null
+                    toast = "已保存「$n」"
                 },
             )
         }
@@ -683,7 +653,7 @@ private fun McpContent(context: android.content.Context) {
 }
 
 @Composable
-private fun McpField(label: String, value: String, onChange: (String) -> Unit) {
+internal fun McpField(label: String, value: String, onChange: (String) -> Unit) {
     Text(label, fontSize = 12.sp, color = Ink3, modifier = Modifier.padding(top = 8.dp))
     androidx.compose.foundation.text.BasicTextField(
         value = value,
