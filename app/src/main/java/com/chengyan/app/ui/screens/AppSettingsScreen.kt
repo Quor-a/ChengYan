@@ -70,7 +70,7 @@ fun AppSettingsSheet(
     }
     val title = when (layer) {
         "funcmodel" -> "功能模型配置"
-        "syscap" -> "系统能力与权限"
+        "syscap" -> "权限"
         "connectors" -> "连接器"
         "mcp" -> "MCP 服务"
         "skills" -> "Skills"
@@ -122,7 +122,7 @@ fun AppSettingsSheet(
 
                         SettingsGroupTitle("能力")
                         SettingsCard {
-                            SettingNavRow("系统能力与权限", "权限、无障碍、Shizuku") { stack.add("syscap") }
+                            SettingNavRow("权限", "权限、无障碍、Shizuku") { stack.add("syscap") }
                             SettingDivider()
                             SettingNavRow("Skills", "已装技能、市场安装、SKILL.md 全文") { stack.add("skills") }
                             SettingDivider()
@@ -496,6 +496,29 @@ private fun McpContent(context: android.content.Context) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         SettingsHint("Streamable HTTP JSON-RPC。连接后勾选要暴露给 AI 的工具。")
         Spacer(Modifier.height(4.dp))
+
+        // 澄言自身也是一套完整 MCP 能力源：这里按 tools/list 同款口径列出本机全部工具，
+        // 不只是「连别人」，也看清自己暴露给 AI 的能力。
+        var showSelfTools by remember { mutableStateOf(false) }
+        val selfTools = remember(tick) {
+            runCatching { com.chengyan.app.net.ToolCatalog.defs(context) }.getOrDefault(emptyList())
+        }
+        SettingsCard {
+            SettingNavRow(
+                "澄言自身能力（MCP tools/list）",
+                "本机 ${selfTools.size} 个工具，AI 可直接调用；不只是连接外部 MCP",
+                value = if (showSelfTools) "收起" else "展开",
+            ) { showSelfTools = !showSelfTools }
+            if (showSelfTools) {
+                SettingDivider()
+                val grouped = selfTools.groupBy { it.source }.toSortedMap()
+                grouped.forEach { (source, defs) ->
+                    SettingNavRow(source, defs.joinToString("、") { it.name }) {}
+                    SettingDivider()
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         val connectors = remember(tick) { com.chengyan.app.net.McpManager.loadAll(context) }
         connectors.forEach { c ->
             val toolCount = runCatching { org.json.JSONArray(c.toolsJson).length() }.getOrDefault(0)
@@ -512,7 +535,12 @@ private fun McpContent(context: android.content.Context) {
                             Modifier.size(40.dp).background(if (toolCount > 0 && c.enabled) AccentSoft else Ink.copy(alpha = 0.06f), RoundedCornerShape(10.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(c.name.firstOrNull()?.uppercase() ?: "M", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (toolCount > 0 && c.enabled) AccentInk else Ink3)
+                            val av = remember(c.avatarPath) {
+                                if (c.avatarPath.isBlank()) null
+                                else runCatching { android.graphics.BitmapFactory.decodeFile(c.avatarPath) }.getOrNull()
+                            }
+                            if (av != null) androidx.compose.foundation.Image(remember(av) { av.asImageBitmap() }, c.name, Modifier.fillMaxSize())
+                            else Text(c.name.firstOrNull()?.uppercase() ?: "M", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (toolCount > 0 && c.enabled) AccentInk else Ink3)
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -592,6 +620,20 @@ private fun McpContent(context: android.content.Context) {
             var apiKey by remember { mutableStateOf("") }
             var hName by remember { mutableStateOf("") }
             var hValue by remember { mutableStateOf("") }
+            var avatarPath by remember { mutableStateOf("") }
+            val pickAvatar = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.GetContent()
+            ) { uri: android.net.Uri? ->
+                if (uri != null) scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val path = runCatching {
+                        val dir = java.io.File(context.filesDir, "mcp_avatars").apply { mkdirs() }
+                        val dst = java.io.File(dir, "mcp_${System.currentTimeMillis()}.png")
+                        context.contentResolver.openInputStream(uri)?.use { input -> dst.outputStream().use { input.copyTo(it) } }
+                        dst.absolutePath
+                    }.getOrNull()
+                    if (path != null) avatarPath = path
+                }
+            }
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { showAdd = false },
                 confirmButton = {
@@ -606,7 +648,7 @@ private fun McpContent(context: android.content.Context) {
                             val nc = com.chengyan.app.net.McpManager.Connector(
                                 id = java.util.UUID.randomUUID().toString(),
                                 name = name.trim(), url = url.trim(),
-                                headerName = hn, headerValue = hv,
+                                headerName = hn, headerValue = hv, avatarPath = avatarPath,
                             )
                             com.chengyan.app.net.McpManager.upsert(context, nc); tick++
                             refresh(nc)
@@ -618,6 +660,11 @@ private fun McpContent(context: android.content.Context) {
                 title = { Text("添加 MCP 服务器", fontSize = 16.sp) },
                 text = {
                     Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("头像（选填）", fontSize = 12.sp, color = Ink3, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { pickAvatar.launch("image/*") }) { Text("选择图片", fontSize = 12.sp, color = AccentInk) }
+                            if (avatarPath.isNotBlank()) TextButton(onClick = { avatarPath = "" }) { Text("清除", fontSize = 12.sp, color = Ink3) }
+                        }
                         McpField("名称", name) { name = it }
                         McpField("URL（如 https://…/mcp）", url) { url = it }
                         McpField("API Key（可选，自动作 Bearer）", apiKey) { apiKey = it }
@@ -1435,35 +1482,50 @@ private fun AboutContent(context: android.content.Context) {
     val pm = context.packageManager
     val ver = runCatching { pm.getPackageInfo(context.packageName, 0) }.getOrNull()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("澄言 ChengYan", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, color = Ink)
-        Text("版本 ${ver?.versionName ?: "?"}（${ver?.longVersionCode ?: 0}）", fontSize = 12.sp, color = Ink3)
-        Text("原生 Android AI 伴侣 · Kotlin/Compose 构建", fontSize = 12.sp, color = Ink3)
-        Spacer(Modifier.height(14.dp))
-        HorizontalDivider(color = Line2)
-        Spacer(Modifier.height(14.dp))
-        Text("开源组件与许可证", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        Spacer(Modifier.height(6.dp))
-        val licenses = listOf(
-            "Kotlin / kotlinx-serialization-json 1.6.3" to "Apache License 2.0",
-            "Jetpack Compose（BOM 2024.05）· material3 · material-icons-extended" to "Apache License 2.0",
-            "AndroidX：core-ktx 1.13.1 · lifecycle 2.7.0 · activity-compose 1.9.0 · datastore-preferences 1.1.1 · documentfile 1.0.1" to "Apache License 2.0",
-            "OkHttp / okhttp-sse 4.12.0（Square）" to "Apache License 2.0",
-            "Conscrypt 2.5.2（Google）" to "Apache License 2.0",
-            "Shizuku API/Provider/AIDL 13.1.5（RikkaApps）" to "Apache License 2.0",
-            "Bouncy Castle bcprov/bcpkix 1.70" to "Bouncy Castle License（MIT 风格）",
-            "tananaev/adblib（ADB 协议参考）" to "Apache License 2.0",
-            "xswl369/android-wireless-debug（无线配对 SPAKE2 参考）" to "Apache License 2.0",
-            "JUnit 4.13.2" to "Eclipse Public License 1.0",
-        )
-        licenses.forEach { (name, lic) ->
-            Text(name, fontSize = 13.sp, color = Ink)
-            Text(lic, fontSize = 11.sp, color = Ink4)
-            Spacer(Modifier.height(6.dp))
+        SettingsGroupTitle("应用")
+        SettingsCard {
+            SettingNavRow("澄言 ChengYan", "原生 Android AI 伴侣 · Kotlin / Compose", value = ver?.versionName ?: "?") {}
+            SettingDivider()
+            SettingNavRow("版本代码", "用于区分构建", value = (ver?.longVersionCode ?: 0).toString()) {}
+            SettingDivider()
+            SettingNavRow("构建指纹", "终端与自检里可见", value = runCatching { com.chengyan.app.BuildConfig.BUILD_STAMP }.getOrDefault("")) {}
         }
-        Text(
-            "以上组件版权属其各自作者，依其许可证条款使用；完整许可证文本可在各项目仓库查阅。",
-            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
-        )
+
+        SettingsGroupTitle("开源组件")
+        SettingsHint("按 app/build.gradle.kts 实际依赖逐条列出；点击行可复制名称与许可证。")
+        SettingsCard {
+            val licenses = listOf(
+                "Kotlin 标准库 / kotlinx-serialization-json 1.6.3" to "Apache-2.0",
+                "Jetpack Compose BOM 2024.05 / material3 / ui / graphics" to "Apache-2.0",
+                "androidx.activity:activity-compose 1.9.0" to "Apache-2.0",
+                "androidx.lifecycle:runtime / viewmodel-compose 2.7.0" to "Apache-2.0",
+                "androidx.datastore:datastore-preferences 1.1.1" to "Apache-2.0",
+                "androidx.documentfile:documentfile 1.0.1" to "Apache-2.0",
+                "material-icons-extended" to "Apache-2.0",
+                "tabler-icons-android 1.1.1" to "MIT",
+                "OkHttp / okhttp-sse 4.12.0 (Square)" to "Apache-2.0",
+                "Conscrypt Android 2.5.2 (Google)" to "Apache-2.0",
+                "Bouncy Castle bcprov / bcpkix 1.70" to "Bouncy Castle License (MIT 风格)",
+                "Shizuku API / Provider / AIDL 13.1.5 (RikkaApps)" to "Apache-2.0",
+                "org.json:json 20231013（仅 JVM 单测）" to "JSON License (MIT 风格)",
+                "JUnit 4.13.2（仅 JVM 单测）" to "EPL-1.0",
+                "Shower 客户端 / 服务端（ZorvAI 原样复制）" to "见上游项目许可证",
+            )
+            licenses.forEachIndexed { i, (name, lic) ->
+                if (i > 0) SettingDivider()
+                SettingNavRow(name, lic, onClick = {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("license", "$name — $lic"))
+                })
+            }
+        }
+
+        SettingsGroupTitle("说明")
+        SettingsCard {
+            SettingNavRow("许可证条款", "各组件版权归其作者所有，按其许可证使用") {}
+            SettingDivider()
+            SettingNavRow("自研部分", "澄言原创代码与界面不继承上游品牌；移植模块按上游许可证保留署名") {}
+        }
         Spacer(Modifier.height(24.dp))
     }
 }

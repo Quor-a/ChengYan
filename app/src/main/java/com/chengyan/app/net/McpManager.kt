@@ -38,6 +38,7 @@ object McpManager {
         val toolsJson: String = "[]",  // 上次 tools/list 缓存：[{name,description,schemaJson}]
         val lastError: String = "",
         val disabledTools: List<String> = emptyList(), // 用户勾掉、不暴露给 AI 的工具（含前缀全名）
+        val avatarPath: String = "",  // 可选头像：应用私有目录绝对路径，空 = 首字母徽标
     )
 
     private const val PREF = "chengyan_mcp"
@@ -54,6 +55,7 @@ object McpManager {
                 headerName = o.optString("headerName"), headerValue = o.optString("headerValue"),
                 enabled = o.optBoolean("enabled", true),
                 toolsJson = o.optString("toolsJson", "[]"), lastError = o.optString("lastError"),
+                avatarPath = o.optString("avatarPath"),
                 disabledTools = runCatching { o.optJSONArray("disabledTools")?.let { a -> (0 until a.length()).map { a.optString(it) } } }.getOrNull() ?: emptyList(),
             )
         }
@@ -66,7 +68,7 @@ object McpManager {
                 put("id", c.id); put("name", c.name); put("url", c.url)
                 put("headerName", c.headerName); put("headerValue", c.headerValue)
                 put("enabled", c.enabled); put("toolsJson", c.toolsJson); put("lastError", c.lastError)
-                put("disabledTools", JSONArray(c.disabledTools))
+                put("disabledTools", JSONArray(c.disabledTools)); put("avatarPath", c.avatarPath)
             })
         }
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()

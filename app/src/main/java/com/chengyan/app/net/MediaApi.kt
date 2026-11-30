@@ -33,6 +33,10 @@ import java.util.concurrent.TimeUnit
  *  - 图片：`POST {base}/v1/images/generations`（b64_json 或 url 两种返回都吃）
  *  - 视频：`POST {base}/v1/videos` → 轮询 `GET {base}/v1/videos/{id}` → 取 `.../content`
  */
+/** 1x1 PNG（红色），用于视觉模型连通性实测，不依赖任何外部文件。 */
+private const val TINY_PNG =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
+
 object MediaApi {
 
     private const val TAG = "MediaApi"
@@ -218,6 +222,22 @@ object MediaApi {
             QuroFunctionType.IMAGE_GEN -> {
                 val (bytes, _) = imageGen(ep, "a small red dot on white background", "1024x1024")
                 "图片生成可用（返回 ${bytes.size / 1024} KB）"
+            }
+            QuroFunctionType.IMAGE_RECOGNITION -> {
+                // 真发一张 1x1 图，验证「这个模型确实带视觉能力」，不只是文本通道通
+                val bytes = Base64.decode(TINY_PNG, Base64.NO_WRAP)
+                val out = vision(ep, "只回答你看到的颜色，不要解释", bytes, "image/png")
+                if (out.isBlank()) throw IllegalStateException("视觉模型返回空内容")
+                "视觉理解可用（模型 ${ep.model} 返回 ${out.length} 字）"
+            }
+            QuroFunctionType.AUDIO_RECOGNITION, QuroFunctionType.VIDEO_RECOGNITION -> {
+                // 没有内置音频/视频样本，只验证该端点文本通道与鉴权，并如实说明未验证多媒体能力
+                val body = buildJsonObject {
+                    put("model", ep.model); put("stream", false); put("max_tokens", 8)
+                    put("messages", buildJsonArray { add(buildJsonObject { put("role", "user"); put("content", "ping，只回 ok") }) })
+                }
+                val text = postJson(ep.url("/chat/completions"), ep, body.toString())
+                "文本通道可用（模型 ${ep.model}）；该端点未内置音视频样本，**音视频识别能力尚未实测**"
             }
             QuroFunctionType.VIDEO_GEN -> {
                 // 视频任务要花钱且耗时数分钟，测试只验证接口可达 + 鉴权通过

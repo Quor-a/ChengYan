@@ -136,7 +136,7 @@ object PhoneTools {
         "phone_media", "phone_location", "phone_alarm", "phone_apps", "phone_device",
         "phone_files", "phone_screen", "phone_sys",
         "workspace", "adb_shell", "root_shell", "plugin", "virtual_screen",
-        "virtual_screen_capture",
+        "virtual_screen_capture", "user_profile",
     )
 
     /** 该工具名是否由本模块负责执行（分发前必须调这个）。 */
@@ -275,6 +275,13 @@ object PhoneTools {
             "【后台虚拟屏专用截图】只截后台虚拟屏当前画面并把图直接返回给你，绝不截手机主屏。先 virtual_screen(create) 再 launch(pkg)。无额外参数，action 填 capture。结果会写明截图来源和真实宽高；若来源是 overlay-preview，点击坐标必须按返回比例换算。画面是 PNG，客户端会按真实格式发给模型。",
             listOf("capture"), buildJsonObject {},
         )
+        domain(
+            "user_profile",
+            "用户画像：read 读取用户自己填写的资料与 AI 已记住的事实；remember 记住一条关于用户的新事实（fact 必填，如「用户在杭州工作」「喜欢深色主题」）；forget 删除一条已记住的事实。用户没填名字时绝不要臆造称呼。",
+            listOf("read", "remember", "forget"), buildJsonObject {
+                put("fact", buildJsonObject { put("type", "string"); put("description", "要记住/删除的事实，一句话") })
+            },
+        )
     }
 
     /* ---------- 执行入口 ---------- */
@@ -307,6 +314,7 @@ object PhoneTools {
                 "plugin" -> plugin(context, action, args)
                 "virtual_screen" -> virtualScreen(context, action, args)
                 "virtual_screen_capture" -> virtualScreenCapture(context)
+                "user_profile" -> userProfileTool(context, action, args)
                 else -> ToolOutcome("未知手机工具：$name")
             }
         }.getOrElse { ToolOutcome("执行失败：${it.message}") }
@@ -1040,6 +1048,44 @@ private fun plugin(context: Context, action: String, args: JsonObject): ToolOutc
         "launch" -> ToolOutcome(com.chengyan.app.data.PluginManager.launch(context, arg("pkg") ?: ""))
         else -> ToolOutcome("未知 action：$action")
     }
+}
+
+/** 用户画像：AI 在对话里自动记事实；用户自己填的字段只有用户能改。 */
+private fun userProfileTool(context: Context, action: String, args: JsonObject): ToolOutcome {
+    val repo = com.chengyan.app.data.UserProfileRepository(context)
+    return runCatching {
+        kotlinx.coroutines.runBlocking {
+            val p = repo.load()
+            when (action) {
+                "read" -> ToolOutcome(buildString {
+                    append("用户画像（用户自己填写）：\\n")
+                    append("称呼：").append(p.addressName.ifBlank { "（用户没填，不要臆造称呼）" }).append("\\n")
+                    append("城市：").append(p.city.ifBlank { "（未填）" }).append("\\n")
+                    append("职业：").append(p.occupation.ifBlank { "（未填）" }).append("\\n")
+                    append("生日：").append(p.birthday.ifBlank { "（未填）" }).append("\\n")
+                    append("偏好：").append(if (p.preferences.isEmpty()) "（未填）" else p.preferences.joinToString("、"))
+                    append("\\nAI 已记住的事实（").append(p.facts.size).append("）：")
+                    append(if (p.facts.isEmpty()) "（空）" else p.facts.joinToString("；"))
+                })
+                "remember" -> {
+                    val fact = args["fact"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (fact.isBlank()) ToolOutcome("remember 需要 fact（一句话事实）")
+                    else {
+                        val next = p.withFact(fact)
+                        repo.save(next)
+                        ToolOutcome("已记住：$fact（共 ${next.facts.size} 条）")
+                    }
+                }
+                "forget" -> {
+                    val fact = args["fact"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val next = p.copy(facts = p.facts.filterNot { it == fact })
+                    repo.save(next)
+                    ToolOutcome(if (next.facts.size == p.facts.size) "没有这条记录" else "已忘记：$fact")
+                }
+                else -> ToolOutcome("未知 action：$action")
+            }
+        }
+    }.getOrElse { ToolOutcome("用户画像操作失败：${it.message}") }
 }
 
 /**

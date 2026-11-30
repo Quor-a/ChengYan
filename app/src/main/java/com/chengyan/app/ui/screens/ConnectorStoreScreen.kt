@@ -1,6 +1,7 @@
 package com.chengyan.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -28,6 +30,8 @@ import com.chengyan.app.net.connector.ConnectorRegistry
 import com.chengyan.app.net.connector.McpOAuth
 import com.chengyan.app.net.connector.OfficialConnector
 import com.chengyan.app.net.connector.SignInType
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import com.chengyan.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -347,6 +351,36 @@ fun ConnectorStoreScreen(
     }
 }
 
+/** 内置连接器官方图标：从官方文档域名取 favicon，失败才回退首字母。 */
+private object ConnectorIconCache {
+    private val cache = ConcurrentHashMap<String, android.graphics.Bitmap?>()
+    fun get(domain: String): android.graphics.Bitmap? {
+        if (domain.isBlank()) return null
+        if (cache.containsKey(domain)) return cache[domain]
+        val bmp = runCatching {
+            val url = URL("https://icons.duckduckgo.com/ip3/$domain.ico")
+            url.openStream().use { android.graphics.BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+        cache[domain] = bmp
+        return bmp
+    }
+}
+
+@Composable
+private fun ConnectorIcon(domain: String, name: String) {
+    val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, domain) {
+        value = withContext(Dispatchers.IO) { ConnectorIconCache.get(domain) }
+    }
+    Box(
+        Modifier.size(40.dp).background(Card, RoundedCornerShape(10.dp))
+            .border(1.dp, Line2, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bmp != null) Image(bmp!!.asImageBitmap(), name, Modifier.fillMaxSize())
+        else Text(name.firstOrNull()?.uppercase() ?: "?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = AccentInk)
+    }
+}
+
 /** 单行连接器：首字图标 + 名称 + 说明 + 授权徽标 + 连接/断开按钮。 */
 @Composable
 private fun ConnectorRow(
@@ -361,13 +395,7 @@ private fun ConnectorRow(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                Modifier.size(40.dp).background(AccentSoft, RoundedCornerShape(10.dp))
-                    .border(1.dp, Line2, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(connector.name.firstOrNull()?.uppercase() ?: "?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = AccentInk)
-            }
+            ConnectorIcon(connector.docDomain, connector.name)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

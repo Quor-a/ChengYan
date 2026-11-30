@@ -497,6 +497,27 @@ class ChatViewModel(
         val df = java.text.SimpleDateFormat("yyyy年M月d日 EEEE", java.util.Locale.CHINESE)
         return buildString {
             append("【回答风格】直接、诚实、专业：先给结论再给理由；结构清晰；不确定的内容明确说明；不要编造。\n")
+            // 用户画像：完全来自用户在「外观与对话 → 用户资料」里自己填的内容 + AI 用 user_profile 记住的事实。
+            // 默认全空时明确禁止臆造称呼，避免模型自己编一个名字出来。
+            run {
+                val p = userProfile
+                val filled = p.addressName.isNotBlank() || p.city.isNotBlank() ||
+                    p.occupation.isNotBlank() || p.birthday.isNotBlank() ||
+                    p.preferences.isNotEmpty() || p.facts.isNotEmpty()
+                if (filled) {
+                    append("【用户画像（真实资料，别外推）】")
+                    append("称呼：").append(p.addressName.ifBlank { "用户没填，不要自己称呼" }).append("；")
+                    if (p.city.isNotBlank()) append("城市：").append(p.city).append("；")
+                    if (p.occupation.isNotBlank()) append("职业：").append(p.occupation).append("；")
+                    if (p.birthday.isNotBlank()) append("生日/纪念日：").append(p.birthday).append("；")
+                    if (p.preferences.isNotEmpty()) append("偏好：").append(p.preferences.joinToString("、")).append("；")
+                    if (p.facts.isNotEmpty()) append("AI 已记住：").append(p.facts.joinToString("；")).append("；")
+                    append("用上面的称呼自然会用到回复里；用户没填的字段不要猜。\n")
+                } else {
+                    append("【用户画像】用户没有填写任何资料，不要臆造名字、城市或身份，也不要擅自起称呼。\n")
+                }
+            }
+            append("【记住用户】用户明确说出自己的名字/偏好/长期事实时，调 user_profile(remember, fact=一句话) 记下；需要确认已知信息时调 user_profile(read)。\n")
             append("【富卡片能力】需要结构化展示时，在回复里插 ```ui-card 围栏块（内容为 JSON）。type 可选：")
             append("note（提示，body）/list（清单，items 为 [\"…\"] 或 [{\"title\",\"desc\"}]）/kv（两列键值，data）")
             append("/stat（关键数据大字卡，data）/metric（大数字，{title,value,unit}）/status（状态徽章，items:[{label,state}]，state=ok|warn|err）")

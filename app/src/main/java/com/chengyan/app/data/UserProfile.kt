@@ -21,9 +21,24 @@ private val USER_KEY = stringPreferencesKey("profile")
 
 @Serializable
 data class UserProfile(
-    val name: String = "",               // 空 = 显示「你」
+    val name: String = "",               // 用户自己填的名字；空 = 显示「你」，AI 不得臆造称呼
+    val nickname: String = "",           // 希望 AI 怎么称呼（可空）
     val avatarUri: String = "",          // 应用私有目录里的头像绝对路径；空 = 「你」字圆标
-)
+    val city: String = "",               // 城市（可空）
+    val occupation: String = "",         // 职业（可空）
+    val birthday: String = "",           // 生日/纪念日（可空）
+    val preferences: List<String> = emptyList(), // 偏好/习惯，AI 可记录
+    val facts: List<String> = emptyList(),       // AI 在对话中自动记住的事实（最多 40 条）
+) {
+    /** AI 应使用的称呼：用户没填就空，绝不能自己起名字。 */
+    val addressName: String get() = name.ifBlank { nickname }
+
+    fun withFact(fact: String): UserProfile {
+        val v = fact.trim().take(120)
+        if (v.isBlank() || v in facts) return this
+        return copy(facts = (facts + v).takeLast(40))
+    }
+}
 
 class UserProfileRepository(private val context: Context) {
     suspend fun load(): UserProfile =
