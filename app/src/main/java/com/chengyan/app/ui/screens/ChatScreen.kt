@@ -837,6 +837,8 @@ private fun ComposerBar(vm: ChatViewModel) {
         androidx.activity.result.contract.ActivityResultContracts.GetContent()
     ) { uri -> if (uri != null) addUri(uri) }
     var showToolPicker by remember { mutableStateOf(false) }
+    // 图片/视频/文件统一收进一个「+」，点开小卡片三选一
+    var showAttachMenu by remember { mutableStateOf(false) }
     // 工作区入口放在输入框（用户要求：不要再放设置里）
     var showWorkspace by remember { mutableStateOf(false) }
     var wsTick by remember { mutableStateOf(0) }
@@ -972,18 +974,32 @@ private fun ComposerBar(vm: ChatViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // 🔴 底部这一行元素多（图片/视频/文件/工作区/工具/发送），IconButton 默认 48dp
                         //    触达尺寸会把工作区胶囊和发送键挤出屏幕 → 统一收到 38dp（仍 ≥ 舒适点击下限）。
-                        IconButton(
-                            onClick = {
-                                pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
-                                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            modifier = Modifier.size(38.dp),
-                        ) { Icon(Icons.Rounded.AddPhotoAlternate, "添加图片", tint = Ink3, modifier = Modifier.size(21.dp)) }
-                        IconButton(onClick = { pickVideo.launch("video/*") }, modifier = Modifier.size(38.dp)) {
-                            Text("▶", fontSize = 18.sp, color = Ink3)
-                        }
-                        IconButton(onClick = { pickFile.launch("*/*") }, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Rounded.AttachFile, "添加文档/文件", tint = Ink3, modifier = Modifier.size(21.dp))
+                        // 三个上传入口合成一个「+」：点开小卡片，选图片 / 视频 / 文件
+                        Box {
+                            IconButton(onClick = { showAttachMenu = true }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Add, "添加附件", tint = Ink3, modifier = Modifier.size(19.dp))
+                            }
+                            androidx.compose.material3.DropdownMenu(
+                                expanded = showAttachMenu,
+                                onDismissRequest = { showAttachMenu = false },
+                            ) {
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("图片", fontSize = 13.sp) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
+                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                )
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("视频", fontSize = 13.sp) },
+                                    onClick = { showAttachMenu = false; pickVideo.launch("video/*") },
+                                )
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("文件", fontSize = 13.sp) },
+                                    onClick = { showAttachMenu = false; pickFile.launch("*/*") },
+                                )
+                            }
                         }
                         // 工作区：直接放在输入框（默认应用内，可选手机任意文件夹）
                         Surface(
@@ -992,16 +1008,16 @@ private fun ComposerBar(vm: ChatViewModel) {
                             modifier = Modifier.clickable { showWorkspace = true },
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("📁", fontSize = 11.sp)
-                                Spacer(Modifier.width(4.dp))
+                                Text("📁", fontSize = 10.sp)
+                                Spacer(Modifier.width(3.dp))
                                 Text(
                                     remember(wsTick) { com.chengyan.app.data.WorkspaceManager.displayName(context) },
-                                    fontSize = 11.sp, color = Ink2, maxLines = 1,
+                                    fontSize = 10.sp, color = Ink2, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 68.dp),
+                                    modifier = Modifier.widthIn(max = 48.dp),
                                 )
                             }
                         }
@@ -1018,8 +1034,6 @@ private fun ComposerBar(vm: ChatViewModel) {
                         //    右侧留一大块空白），是输入框 UI 最刺眼的一处。手机上发送本来就有软键盘的
                         //    Send 键 + 右侧发送按钮，这行提示纯属占位，直接去掉。
                         if (vm.streaming) {
-                            Text("生成中…", style = MaterialTheme.typography.labelSmall, color = Ink3)
-                            Spacer(Modifier.width(8.dp))
                             FilledTonalIconButton(
                                 onClick = { vm.stop() },
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = Ink2, contentColor = Paper)

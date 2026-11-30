@@ -17,7 +17,7 @@ object WorkspaceManager {
     /** 当前工作区展示名（app 内 / SAF 目录名）。 */
     fun displayName(ctx: Context): String {
         val uri = treeUri(ctx)
-        return if (uri == null) "应用内工作区" else {
+        return if (uri == null) "工作区" else {
             DocumentFile.fromTreeUri(ctx, uri)?.name ?: uri.lastPathSegment ?: "已选目录"
         }
     }
