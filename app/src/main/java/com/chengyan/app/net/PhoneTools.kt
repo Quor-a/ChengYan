@@ -256,7 +256,7 @@ object PhoneTools {
         domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string") })
         })
-        domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。正确用法是「create 建屏 → apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」——屏里只有拉了应用才有内容，不拉就是空的。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。launch 会回读落点，若回「没落在虚拟屏」说明该应用在主屏已有实例被带到前台，先 key HOME 再重试。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
+        domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。正确用法是「create 建屏 → apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」。🔴 新屏里看到的是**桌面/启动器，这是正常的**，不代表应用已打开；必须 launch 后看返回的「成功/未成功 + 顶层 Activity」再下结论。launch 会用 am start --display N --window-mode fullscreen 强制全屏并回读落点；如果返回未成功，说明应用仍在主屏或只开了小窗，先 key HOME 再 launch 重试，别假装已打开。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.android.settings；不知道包名先调 apps") })
             put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名（省略则自动解析 launcher 组件）") })
             put("x", buildJsonObject { put("type", "number") })
@@ -1076,8 +1076,9 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                     val size = com.chengyan.app.shower.ShowerScreen.videoSize(agent)
                     val sizeText = if (size != null) "（" + size.first + "x" + size.second + "）" else ""
                     "虚拟屏已创建：displayId=" + id + sizeText + "。\n" +
-                        "已经浮到桌面上了（贴边把手，点一下展开）。屏里现在是空的 —— " +
-                        "用 apps 看能拉哪个应用，再 launch 把它拉进去。\n" +
+                        "已经浮到桌面上了（贴边把手，点一下展开）。**新屏里看到的是桌面/启动器，这是正常的** —— " +
+                        "它还没被当成「空屏」；必须 launch 把目标应用拉进去，screenshot 才会变成应用界面。\n" +
+                        "用 apps 看能拉哪个应用，再 launch(pkg) 拉进去；launch 会回读真实落点与全屏状态。\n" +
                         "特权通道：" + com.chengyan.app.net.PrivilegedShell.describe()
                 }
                 "status" -> {
@@ -1101,6 +1102,8 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                             append("，y 0~")
                             append((size?.second ?: 1) - 1)
                             append("（基于这块屏自身像素）")
+                            append("\n顶层 Activity：")
+                            append(topActivityOnDisplay(context, id) ?: "无（屏里可能只有桌面，需 launch 应用）")
                         }
                         append("\n特权通道：" + com.chengyan.app.net.PrivilegedShell.describe())
                     }
@@ -1125,10 +1128,22 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
                 "launch" -> {
                     val pkg = arg("pkg")
                     if (pkg == null) "launch 需要 pkg（不知道包名先调 apps）"
-                    else if (com.chengyan.app.shower.ShowerScreen.launch(context, pkg, agent))
-                        "已把 " + pkg + " 拉到虚拟屏。用 screenshot 看画面确认。"
-                    else
-                        "launch 失败：Shower 服务没接受这个包名（应用未安装 / 服务已退出）。详见 /data/local/tmp/shower.log"
+                    else {
+                        val st = com.chengyan.app.shower.ShowerScreen.launchDetailed(context, pkg, agent)
+                        buildString {
+                            append("launch(").append(pkg).append(")：")
+                            append(if (st.landed) "成功" else "未成功")
+                            append("；").append(st.detail)
+                            if (st.component != null) append("\n解析到的启动组件：").append(st.component)
+                            if (st.top != null) append("\n该屏顶层 Activity：").append(st.top)
+                            if (st.landed) {
+                                append("\n现在可以 screenshot 看界面；坐标按该屏自身像素（先 status 看宽高）。")
+                            } else {
+                                append("\n**不要把这次当成已打开**：当前屏里很可能仍是桌面/别的页面。" +
+                                    "可先 key HOME 清掉主屏实例再 launch 重试，或 screenshot 自己核对。")
+                            }
+                        }
+                    }
                 }
                 "tap" -> {
                     val x = num("x", 0)

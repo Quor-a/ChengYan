@@ -29,6 +29,16 @@ import kotlinx.coroutines.delay
  */
 object ShowerScreen {
 
+    /** 一次 launch 的真实结果。**不能只看 AIDL 返回 true 就说应用打开了。** */
+    data class LaunchState(
+        val accepted: Boolean,
+        val landed: Boolean,
+        val fullscreen: Boolean,
+        val component: String?,
+        val top: String?,
+        val detail: String,
+    )
+
     private const val TAG = "ShowerScreen"
 
     /** 与 ZorvAI PhoneAgent 一致：一个任务一块屏。 */
@@ -77,6 +87,11 @@ object ShowerScreen {
         val displayId = ShowerController.getDisplayId(agentId)
             ?: throw IllegalStateException("Shower 建屏后拿不到 displayId")
 
+        // ②-b 尺寸兼容：服务端建屏时把宽高按 16 对齐（H.264 宏块要求），
+        //     逻辑尺寸如果不跟实际画面一致，应用会按错误 dp 布局 → 打开后不是全屏/留黑边。
+        //     用 wm 把这块屏的 size/density 钉成实际编码尺寸，两种语法都试（不同 ROM 支持不同）。
+        applyDisplayCompat(displayId, d, agentId)
+
         // ③ 把画面浮到桌面上（ZorvAI 的 VirtualDisplayOverlay，原样）
         VirtualDisplayOverlay.getInstance(context, agentId).show(displayId)
         Log.d(TAG, "create: displayId=$displayId size=${w}x$h dpi=$d agentId=$agentId")
@@ -87,21 +102,115 @@ object ShowerScreen {
 
     fun videoSize(agentId: String = DEFAULT_AGENT): Pair<Int, Int>? = ShowerController.getVideoSize(agentId)
 
+    /**
+     * 把虚拟屏的逻辑尺寸/密度钉成实际编码尺寸。
+     * 只在 shell 通道可用时生效；失败不抛（不同 ROM 的 wm 语法不一致，试两种即可）。
+     */
+    private suspend fun applyDisplayCompat(displayId: Int, dpi: Int, agentId: String) {
+        val size = ShowerController.getVideoSize(agentId) ?: return
+        if (size.first <= 0 || size.second <= 0) return
+        val wh = "${size.first}x${size.second}"
+        listOf(
+            "wm size -d $displayId $wh",
+            "wm size $displayId:$wh",
+            "wm density -d $displayId $dpi",
+            "wm density $displayId:$dpi",
+        ).forEach { cmd ->
+            runCatching { com.chengyan.app.net.PrivilegedShell.exec(cmd, 10_000) }
+        }
+    }
+
+    /** 这块屏真正的顶层 Activity（不是全局第一个）。 */
+    suspend fun topOnDisplay(displayId: Int): String? = runCatching {
+        val dump = com.chengyan.app.net.PrivilegedShell.exec("dumpsys activity activities", 20_000)
+        com.chengyan.app.net.VirtualDisplayCompat.parseTopActivity(dump, displayId)
+    }.getOrNull()
+
     fun overlayVisible(agentId: String = DEFAULT_AGENT): Boolean =
         VirtualDisplayOverlay.getInstance(
             com.chengyan.app.ChengYanApp.instance, agentId,
         ).let { true }
 
-    /** 拉真实应用进这块屏。 */
-    suspend fun launch(context: Context, pkg: String, agentId: String = DEFAULT_AGENT): Boolean {
-        val ok = ShowerController.launchApp(agentId, pkg)
-        if (ok) {
+    /**
+     * 拉真实应用进这块屏，**并回读落点与全屏状态**。
+     *
+     * 服务端自己的 launchApp 只调 ActivityOptions.setLaunchDisplayId，不保证全屏，
+     * 也不回读结果 —— 这正是「AI 以为打开了、截图却是桌面/小窗」的根源。
+     * 这里优先用 shell 的 `am start --display N --window-mode fullscreen -n <组件>`，
+     * 失败再退回服务端 AIDL；无论哪条路，最后都用 dumpsys 核对顶层 Activity。
+     */
+    suspend fun launchDetailed(
+        context: Context,
+        pkg: String,
+        agentId: String = DEFAULT_AGENT,
+    ): LaunchState {
+        val displayId = ShowerController.getDisplayId(agentId)
+            ?: return LaunchState(false, false, false, null, null, "虚拟屏未创建，先 create")
+        val compat = com.chengyan.app.net.VirtualDisplayCompat
+
+        // ① 解析真实启动组件（resolve-activity 比 getLaunchIntentForPackage 更准：
+        //    后者返回的 intent 有时不带显式组件，落到 display 上会开成桌面）
+        var component: String? = null
+        var resolveOut = ""
+        val resolve = listOf(
+            "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $pkg",
+            "cmd package resolve-activity --brief $pkg",
+        )
+        for (cmd in resolve) {
+            val out = runCatching { com.chengyan.app.net.PrivilegedShell.exec(cmd, 15_000) }.getOrNull()
+            if (out.isNullOrBlank()) continue
+            resolveOut = out
+            component = compat.parseLauncherComponent(out, pkg)
+            if (component != null) break
+        }
+
+        // ② 启动：优先全屏，命令不被支持时退回不带 window-mode 的形式
+        var accepted = false
+        var fullscreen = false
+        var lastOut = resolveOut
+        if (component != null) {
+            for ((cmd, fs) in listOf(
+                "am start --display $displayId --window-mode fullscreen -n $component" to true,
+                "am start --display $displayId -n $component" to false,
+            )) {
+                val out = runCatching { com.chengyan.app.net.PrivilegedShell.exec(cmd, 20_000) }.getOrNull()
+                lastOut = out.orEmpty()
+                if (out != null && !compat.isLaunchFailure(out)) {
+                    accepted = true
+                    fullscreen = fs
+                    break
+                }
+            }
+        }
+        // ③ shell 不通就退回服务端通道（此时无法保证全屏，要如实告诉模型）
+        if (!accepted) {
+            accepted = runCatching { ShowerController.launchApp(agentId, pkg) }.getOrDefault(false)
+        }
+
+        delay(800)
+        val top = topOnDisplay(displayId)
+        val landed = accepted && compat.isLanded(top, pkg)
+        if (landed && accepted) {
             runCatching {
                 VirtualDisplayOverlay.getInstance(context, agentId).updateCurrentAppPackageName(pkg)
             }
         }
-        return ok
+        val detail = buildString {
+            if (!accepted) append("启动命令未被接受。")
+            else if (!landed) append("命令已发出，但虚拟屏顶层不是目标应用。")
+            else append("已落在虚拟屏 displayId=$displayId。")
+            if (!fullscreen) append("未能确认全屏窗口模式。")
+            if (!landed) {
+                append(" 顶层=").append(top ?: "空（屏幕里可能只有桌面）")
+                append("。启动输出：").append(lastOut.take(200))
+            }
+        }
+        return LaunchState(accepted, landed, fullscreen, component, top, detail)
     }
+
+    /** 兼容旧调用：只要布尔结果时用。 */
+    suspend fun launch(context: Context, pkg: String, agentId: String = DEFAULT_AGENT): Boolean =
+        launchDetailed(context, pkg, agentId).landed
 
     suspend fun tap(agentId: String, x: Int, y: Int): Boolean = ShowerController.tap(agentId, x, y)
 
