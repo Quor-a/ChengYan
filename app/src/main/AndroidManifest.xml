@@ -109,6 +109,12 @@
                 android:value="AI 任务持续执行（息屏/后台保活）" />
         </service>
 
+        <!-- 对外 MCP HTTP 服务端：把本机工具表以标准 MCP 协议暴露出去 -->
+        <service
+            android:name=".service.McpHttpServerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- 无线调试配对前台服务：把「输入 6 位配对码」搬到通知栏（对齐 Shizuku AdbPairingService）。
              系统那个配对码弹窗 App 读不到，所以反过来由通知栏收码。 -->
         <service

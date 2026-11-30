@@ -473,8 +473,7 @@ private fun ConversationDrawer(
             Modifier.fillMaxWidth().padding(16.dp, 16.dp, 16.dp, 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("对话", fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-                color = Ink, fontFamily = FontFamily.Serif)
+            Text("对话", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { showDeleteAllConfirm = true }, Modifier.size(36.dp)) {
                 Icon(Icons.Filled.Delete, "清空全部", Modifier.size(20.dp), tint = Err)
@@ -504,7 +503,7 @@ private fun ConversationDrawer(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(AccentSoft)
-                        .clickable(onClick = onNew).padding(12.dp),
+                        .pressable(onNew).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Filled.Edit, null, Modifier.size(18.dp), tint = Accent)
@@ -513,7 +512,7 @@ private fun ConversationDrawer(
                 }
                 Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                        .background(Ink.copy(alpha = 0.06f)).clickable(onClick = onSoul).padding(horizontal = 12.dp, vertical = 12.dp),
+                        .background(Ink.copy(alpha = 0.06f)).pressable(onSoul).padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = Ink2)
@@ -561,7 +560,7 @@ private fun ConversationDrawer(
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .background(if (active) AccentSoft else Paper2)
-                        .clickable(onClick = { onPick(c.id) })
+                        .pressable({ onPick(c.id) }, scale = 0.98f)
                         .padding(12.dp, 10.dp)
                 ) {
                     Column(Modifier.weight(1f)) {

@@ -518,6 +518,7 @@ class ChatViewModel(
                 }
             }
             append("【记住用户】用户明确说出自己的名字/偏好/长期事实时，调 user_profile(remember, fact=一句话) 记下；需要确认已知信息时调 user_profile(read)。\n")
+            append("【对外 MCP】澄言可把自身工具表作为标准 MCP HTTP 服务暴露；地址与端口在「设置 › 域名与远程访问」里配置。问到「你能否被别的程序调用」时据此回答，不要说没有。\n")
             append("【富卡片能力】需要结构化展示时，在回复里插 ```ui-card 围栏块（内容为 JSON）。type 可选：")
             append("note（提示，body）/list（清单，items 为 [\"…\"] 或 [{\"title\",\"desc\"}]）/kv（两列键值，data）")
             append("/stat（关键数据大字卡，data）/metric（大数字，{title,value,unit}）/status（状态徽章，items:[{label,state}]，state=ok|warn|err）")

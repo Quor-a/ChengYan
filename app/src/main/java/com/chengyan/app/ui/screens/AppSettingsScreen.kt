@@ -74,6 +74,7 @@ fun AppSettingsSheet(
         "connectors" -> "连接器"
         "mcp" -> "MCP 服务"
         "skills" -> "Skills"
+        "domain" -> "域名与远程访问"
         "adb" -> "ADB 调试"
         "vscreen" -> "后台虚拟屏"
         "plugins" -> "插件"
@@ -135,6 +136,8 @@ fun AppSettingsSheet(
 
                         SettingsGroupTitle("控制与调试")
                         SettingsCard {
+                            SettingNavRow("域名与远程访问", "本机 MCP 服务、端口、域名解析、内网穿透") { stack.add("domain") }
+                            SettingDivider()
                             SettingNavRow("ADB 调试", "无线配对码 + USB 直连") { stack.add("adb") }
                             SettingDivider()
                             SettingNavRow("后台虚拟屏", "AI 在独立屏上操作真实应用") { stack.add("vscreen") }
@@ -163,6 +166,7 @@ fun AppSettingsSheet(
                         onOpenModelConfig = { stack.add("model") },
                     )
                     "skills" -> SkillsContent(context, innerBack)
+                    "domain" -> DomainSettingsScreen(context, onBack = { goBackOnce() })
                     "adb" -> AdbContent(context)
                     "vscreen" -> VirtualScreenSection()
                     "plugins" -> PluginsContent(context)
