@@ -136,6 +136,7 @@ object PhoneTools {
         "phone_media", "phone_location", "phone_alarm", "phone_apps", "phone_device",
         "phone_files", "phone_screen", "phone_sys",
         "workspace", "adb_shell", "root_shell", "plugin", "virtual_screen",
+        "virtual_screen_capture",
     )
 
     /** 该工具名是否由本模块负责执行（分发前必须调这个）。 */
@@ -269,6 +270,11 @@ object PhoneTools {
             put("h", buildJsonObject { put("type", "number") })
             put("dpi", buildJsonObject { put("type", "number"); put("description", "create 时的屏幕密度，省略按真机比例") })
         })
+        domain(
+            "virtual_screen_capture",
+            "【后台虚拟屏专用截图】只截后台虚拟屏当前画面并把图直接返回给你，绝不截手机主屏。先 virtual_screen(create) 再 launch(pkg)。无额外参数，action 填 capture。结果会写明截图来源和真实宽高；若来源是 overlay-preview，点击坐标必须按返回比例换算。画面是 PNG，客户端会按真实格式发给模型。",
+            listOf("capture"), buildJsonObject {},
+        )
     }
 
     /* ---------- 执行入口 ---------- */
@@ -300,6 +306,7 @@ object PhoneTools {
                 "root_shell" -> rootShell(action, args)
                 "plugin" -> plugin(context, action, args)
                 "virtual_screen" -> virtualScreen(context, action, args)
+                "virtual_screen_capture" -> virtualScreenCapture(context)
                 else -> ToolOutcome("未知手机工具：$name")
             }
         }.getOrElse { ToolOutcome("执行失败：${it.message}") }
@@ -1035,40 +1042,47 @@ private fun plugin(context: Context, action: String, args: JsonObject): ToolOutc
     }
 }
 
+/**
+ * 后台虚拟屏专用截图。**绝不调用 phone_screen / MediaTools.screenshot**（那些截的是主屏）。
+ * 图片以 base64 随 ToolOutcome 回传，ChatViewModel 再以 user 消息发给模型；
+ * OpenAiClient 会按 PNG/JPEG 真实签名生成 data URL，不再写死 jpeg 导致模型看到全黑。
+ */
+private fun virtualScreenCapture(context: Context): ToolOutcome {
+    val st = kotlinx.coroutines.runBlocking {
+        com.chengyan.app.shower.ShowerScreen.screenshotDetailed(context, "default")
+    }
+    val bytes = st.bytes ?: return ToolOutcome("虚拟屏截图失败：" + st.detail)
+    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    val saved = runCatching {
+        com.chengyan.app.data.WorkspaceManager.writeBytes(
+            context, "vscreen-" + System.currentTimeMillis() + ".png", bytes,
+        )
+    }.getOrNull()
+    return ToolOutcome(
+        buildString {
+            append("已截取后台虚拟屏（")
+            append(bytes.size / 1024)
+            append(" KB，")
+            append(st.width).append("x").append(st.height)
+            append("，来源：").append(st.source).append("，格式：PNG）")
+            if (saved != null) append("\n已存到 " + saved)
+            append("\n").append(st.detail)
+            if (st.source == "overlay-preview") {
+                append("\n**注意画面是缩略预览**：点按坐标必须按上面比例换算成虚拟屏像素，不能直接照截图坐标点。")
+            }
+            append("\n画面已作为图片附在本条消息后面，请直接看图判断，不要说「一片黑」或「没有画面」。")
+        },
+        b64,
+    )
+}
+
 private fun virtualScreen(context: Context, action: String, args: JsonObject): ToolOutcome {
     fun arg(key: String): String? = args[key]?.jsonPrimitive?.contentOrNull
     fun num(key: String, def: Int): Int = arg(key)?.toIntOrNull() ?: def
     val agent = "default"
 
     // 截图单独走：要把画面（base64）一并交给模型，而不是只给路径
-    if (action == "screenshot") {
-        val st = kotlinx.coroutines.runBlocking {
-            com.chengyan.app.shower.ShowerScreen.screenshotDetailed(context, agent)
-        }
-        val bytes = st.bytes ?: return ToolOutcome("虚拟屏截图失败：" + st.detail)
-        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-        val saved = runCatching {
-            com.chengyan.app.data.WorkspaceManager.writeBytes(
-                context, "vscreen-" + System.currentTimeMillis() + ".png", bytes,
-            )
-        }.getOrNull()
-        return ToolOutcome(
-            buildString {
-                append("已截取后台虚拟屏（")
-                append(bytes.size / 1024)
-                append(" KB，")
-                append(st.width).append("x").append(st.height)
-                append("，来源：").append(st.source).append("）")
-                if (saved != null) append("\n已存到 " + saved)
-                append("\n").append(st.detail)
-                if (st.source == "overlay-preview") {
-                    append("\n**注意画面是缩略预览**：点按坐标必须按上面比例换算成虚拟屏像素，不能直接照截图坐标点。")
-                }
-                append("\n画面见附图。")
-            },
-            b64,
-        )
-    }
+    if (action == "screenshot") return virtualScreenCapture(context)
 
     return runCatching {
         kotlinx.coroutines.runBlocking {

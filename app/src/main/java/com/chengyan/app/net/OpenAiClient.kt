@@ -192,6 +192,23 @@ class OpenAiClient {
         awaitClose { es?.cancel() }
     }.flowOn(Dispatchers.IO)
 
+    /**
+     * 🔴 不能把所有图都写成 image/jpeg：虚拟屏/截图工具返回的是 PNG。
+     * MIME 写错会让部分模型解码成全黑或拒收，于是出现"截到图了却说一片黑"。
+     * 直接在 base64 头部判签名，无需解码整张图。
+     */
+    internal fun imageDataUrl(b64: String): String {
+        val mime = when {
+            b64.startsWith("iVBORw0KGgo") -> "image/png"
+            b64.startsWith("/9j/") -> "image/jpeg"
+            b64.startsWith("R0lGOD") -> "image/gif"
+            b64.startsWith("UklGR") -> "image/webp"
+            b64.startsWith("PHN2Zy") || b64.startsWith("<?xml") -> "image/svg+xml"
+            else -> "image/png" // 工具截图绝大多数是 PNG，兜底也比写死 jpeg 强
+        }
+        return "data:$mime;base64,$b64"
+    }
+
     private fun turnsJson(history: List<ChatTurn>): kotlinx.serialization.json.JsonArray =
         kotlinx.serialization.json.buildJsonArray {
             history.forEach { turn ->
@@ -227,7 +244,7 @@ class OpenAiClient {
                             turn.images.forEach { b64 ->
                                 add(buildJsonObject {
                                     put("type", "image_url")
-                                    put("image_url", buildJsonObject { put("url", "data:image/jpeg;base64,$b64") })
+                                    put("image_url", buildJsonObject { put("url", imageDataUrl(b64)) })
                                 })
                             }
                             // 结构化附件：图片走 data URL，文档走内联文本块。
