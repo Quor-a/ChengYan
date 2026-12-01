@@ -173,6 +173,9 @@ class McpHttpServerService : Service() {
             MediaTools.owns(name) -> runBlocking { MediaTools.execute(ctx, name, args, null) }.result
             PhoneTools.owns(name) -> PhoneTools.execute(ctx, name, args).result
             name.startsWith("mcp_") -> McpManager.execute(ctx, name, args)
+            // APK 插件工具（v1.9.50）：外部程序走本机 MCP 端点时同样能调用插件能力
+            com.chengyan.app.data.PluginManager.owns(name) ->
+                com.chengyan.app.data.PluginManager.execute(ctx, name, args)
             else -> Tools.execute(name, args)
         }
     }

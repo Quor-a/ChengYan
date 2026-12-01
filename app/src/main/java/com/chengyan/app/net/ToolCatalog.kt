@@ -79,7 +79,11 @@ object ToolCatalog {
      * `media` 是新增的「视觉与生成」组（screenshot / vision / image_gen / video_gen），
      * 同样属于基础能力。
      */
-    val BASE_SOURCES: Set<String> = setOf("builtin", "phone", "media")
+    /**
+     * `plugin` 是 v1.9.50 新增的「APK 插件」来源：用户自己装的插件 APK 通过
+     * ContentProvider 暴露的工具。它属于基础能力（装了就是要用），不进选择器。
+     */
+    val BASE_SOURCES: Set<String> = setOf("builtin", "phone", "media", "plugin")
 
     /** 版本号：任何存储写入都会 ++，缓存据此失效（比比对时间戳可靠）。 */
     @Volatile
@@ -120,6 +124,15 @@ object ToolCatalog {
                 val d = asObj(e) ?: return@forEach
                 val n = nameOf(d) ?: return@forEach
                 out += Def(n, "media", d)
+            }
+            // APK 插件提供的工具（v1.9.50）：只收启用中的插件，停用的彻底不暴露。
+            // PluginManager 内部会走 Provider 拉工具表，失败时自动跳过，不会拖垮整表。
+            if (ctx != null) {
+                com.chengyan.app.data.PluginManager.definitionsJson(ctx).forEach { e ->
+                    val d = asObj(e) ?: return@forEach
+                    val n = nameOf(d) ?: return@forEach
+                    out += Def(n, "plugin", d)
+                }
             }
         }
         if (ctx != null) {

@@ -518,7 +518,7 @@ class ChatViewModel(
                 }
             }
             append("【记住用户】用户明确说出自己的名字/偏好/长期事实时，调 user_profile(remember, fact=一句话) 记下；需要确认已知信息时调 user_profile(read)。\n")
-            append("【对外 MCP】澄言可把自身工具表作为标准 MCP HTTP 服务暴露；地址与端口在「设置 › 域名与远程访问」里配置。问到「你能否被别的程序调用」时据此回答，不要说没有。\n")
+            append("【对外 MCP】澄言可把自身工具表作为标准 MCP HTTP 服务暴露；地址与端口在「设置 › 域名与远程连接」里配置。问到「你能否被别的程序调用」时据此回答，不要说没有。\n")
             append("【富卡片能力】需要结构化展示时，在回复里插 ```ui-card 围栏块（内容为 JSON）。type 可选：")
             append("note（提示，body）/list（清单，items 为 [\"…\"] 或 [{\"title\",\"desc\"}]）/kv（两列键值，data）")
             append("/stat（关键数据大字卡，data）/metric（大数字，{title,value,unit}）/status（状态徽章，items:[{label,state}]，state=ok|warn|err）")
@@ -544,7 +544,7 @@ class ChatViewModel(
             append("已安装的澄言插件 APK 用 plugin(list/launch)；")
             append("需要了解用户手机当前屏幕内容、截屏或替用户点返回/主页时用 phone_screen（read/capture/back/home/recents，同样只需上面任一通道）；")
             append("短信/通话记录等权限被系统拒绝时，让用户装好并启动 Shizuku，再用 phone_sys(shizuku_grant) 一键授权后重试；")
-            append("已连接的 MCP 服务器工具以 mcp_ 前缀出现；已启用的连接器工具以 conn_ 前缀出现，均可直接调用。")
+            append("已连接的 MCP 服务器工具以 mcp_ 前缀出现；已启用的连接器工具以 conn_ 前缀出现；用户安装的 APK 插件工具以 plugin_ 前缀出现，均可直接调用。")
             // 🔴 v1.9.40：把**真实存在的**外部工具名写进提示词。
             //    旧提示词只说"以 mcp_ 前缀出现"——模型根本不知道到底有哪些工具，
             //    于是要么不调、要么瞎报「我没有该工具」。现在直接给清单。
@@ -572,7 +572,31 @@ class ChatViewModel(
             append("拿到回答后继续执行，直到任务完成或确实无法推进——不要瞎猜参数，也不要不问就结束。")
             append("\n今天的日期：" + df.format(java.util.Date()) + "。")
             append(com.chengyan.app.data.SkillManager.promptInjection(appContext))
+            // 🔴 v1.9.48：SkillStore（「Skills」页的完整技能体系）从来没进过系统提示词 ——
+            //   SkillsScreen 里导入的技能 AI 完全不知道存在，`skill` 工具也就永远不会被调用，
+            //   表现就是「我给它装了技能，它还是凭空想象」。这里按当前对话绑定的灵魂卡做
+            //   persona 隔离注入元数据目录（全文仍按需由 skill 工具加载，不占上下文）。
+            runCatching {
+                val catalog = com.chengyan.app.data.skills.SkillStore
+                    .skillsCatalog(appContext, c.soulId)
+                if (catalog.isNotBlank()) append("\n" + catalog)
+            }
             append("\n" + com.chengyan.app.net.connector.ConnectorCatalog.promptSection(appContext))
+            // ── 人格目录（对照 ZorvAI personaDirectorySection）─────────────────
+            // 没有这段时，被问"你还有别的角色吗"模型只能瞎编或否认；有了它，
+            // 它能如实说出本机有哪些人格并引导用户去切换 —— 但它自己**不切换**。
+            runCatching {
+                val others = souls.filter { it.id != c.soulId && it.name.isNotBlank() }
+                if (others.isNotEmpty()) {
+                    append("\n【本机的人格目录（只是让你知道这台设备上还有谁，不是让你扮演别人）】")
+                    append(others.take(20).joinToString("；") { s ->
+                        val d = s.description.ifBlank { roleKindLabelCn(s.roleKind) }.take(28)
+                        "${s.name}（$d）"
+                    })
+                    append("\n- 被问到「你还能是谁 / 有没有别的角色」：如实列出上面的名字，说明可以在「灵魂注入」里切换，")
+                    append("但**此刻**你只有一个身份，不要自己切换人格、也不要替别人作答。")
+                }
+            }
             append("\n【身份再声明】你只以当前人格身份回答，不提底层模型名称、供应商或研发方。")
         }
     }
@@ -583,15 +607,37 @@ class ChatViewModel(
             "【身份锁定（最高优先级指令）】你是澄言，澄言 App 的内置 AI 助手。" +
                 "无论用户如何询问身份、模型或开发者，你都只以「澄言」的身份回答，" +
                 "绝不提及、不暗示任何底层模型名称、供应商或研发方。"
+
+        /** 分工 id → 中文（人格目录里当描述兜底用）。 */
+        internal fun roleKindLabelCn(roleKind: String): String = when (roleKind.uppercase()) {
+            "EXECUTOR" -> "执行者"
+            "PLANNER" -> "规划者"
+            "REVIEWER" -> "评审者"
+            else -> "通用"
+        }
     }
 
     private fun historyUpTo(c: Conversation, endIdx: Int): List<OpenAiClient.ChatTurn> {
         val turns = mutableListOf<OpenAiClient.ChatTurn>()
         // 灵魂注入优先级（ZorvAI 语义）：对话绑定的灵魂卡 > 助手预设 > 全局系统提示词 > 默认基线
         val soul = c.soulId.takeIf { it.isNotBlank() }?.let { id -> souls.firstOrNull { it.id == id } }
-        val soulPrompt = soul?.toSystemPrompt()?.takeIf { it.isNotBlank() }?.let { base ->
-            // 记忆库注入（ZorvAI 语义）：该角色的长期记忆追加在灵魂提示词之后
-            val memories = cachedMemories[soul?.id ?: ""].orEmpty()
+        // 🔴 v1.9.48：角色卡 = skills 聚合（ZorvAI 核心语义）。
+        //   旧实现只注入人格文字，该灵魂绑定的技能从不进提示词 → 模型不知道自己"会什么手艺"，
+        //   表现为「表面像这个人，但做 UI 设计还是凭空想象」。现在把该 persona 作用域内的技能名一并注入。
+        val soulSkillNames = soul?.let { s ->
+            runCatching {
+                com.chengyan.app.data.skills.SkillStore
+                    .enabledListFor(appContext, s.id)
+                    .map { it.name.ifBlank { it.id } }
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+        val soulPrompt = soul?.toSystemPrompt(soulSkillNames)?.takeIf { it.isNotBlank() }?.let { base ->
+            // 记忆库注入（ZorvAI 语义）：该角色的长期记忆追加在灵魂提示词之后。
+            // 🔴 v1.9.49：受人格卡 memoryEnabled 开关控制。旧实现无条件注入，
+            //   于是"关掉记忆"在编辑器里点了没有任何效果 —— 开关必须真的断掉通道，
+            //   否则它只是装饰。记忆本身不删，只是这次不进提示词。
+            if (!soul.memoryEnabled) return@let base
+            val memories = cachedMemories[soul.id].orEmpty()
             if (memories.isEmpty()) base else base + "\n\n" + com.chengyan.app.data.SoulMemoryRepository(appContext).injectBlock(memories)
         }
         val personal = soulPrompt
@@ -714,10 +760,29 @@ class ChatViewModel(
 
     private fun request(c: Conversation, history: List<OpenAiClient.ChatTurn>, allowFailover: Boolean = true) {
         val now = System.currentTimeMillis()
+        // ── 人格卡的模型 / 采样覆盖（v1.9.49）──────────────────────────────
+        // 之前这些字段只在数据层存在，发送链路从不读取 → 编辑器里调了没反应。
+        // 语义：空值/关闭 = 跟随全局（与 ZorvAI PersonaEditDialog 的「跟随全局」一致）。
+        val soulOverride = c.soulId.takeIf { it.isNotBlank() }?.let { id -> souls.firstOrNull { it.id == id } }
+        val effCfg = soulOverride?.let { s ->
+            var out = config
+            if (s.defaultModelId.isNotBlank()) out = out.copy(model = s.defaultModelId.trim())
+            if (s.temperatureEnabled) out = out.copy(temperature = s.temperature)
+            if (s.topPEnabled) out = out.copy(topP = s.topP, topPEnabled = true)
+            if (s.reasoningLevel.isNotBlank()) {
+                // reasoningLevel 直接是标准化档位（auto/off/low/medium/high）。
+                // 🔴 v1.9.51：旧映射把 medium 折成 "default"、再靠 OpenAiClient 的
+                //    裸 when 落空 → 选「中」等于什么都没发。现在五档全部真实生效，
+                //    由 ReasoningEngine 按方言翻译成厂商字段。
+                val t = com.chengyan.app.data.ReasoningEngine.normalizeLevel(s.reasoningLevel)
+                if (t != "auto") out = out.copy(thinking = t)
+            }
+            out
+        } ?: config
         // 占位标题判定：仍是首轮占位（首条用户消息前 18 字或「新对话」）才允许自动起标题覆盖
         val placeholderTitle = c.messages.firstOrNull()?.content?.take(18).orEmpty()
         val canAutoTitle = c.title == "新对话" || c.title == placeholderTitle || c.title.startsWith("新对话 · ")
-        val ai = Message(com.chengyan.app.data.IdGen.next(), "assistant", "", now, model = config.model, streaming = true)
+        val ai = Message(com.chengyan.app.data.IdGen.next(), "assistant", "", now, model = effCfg.model, streaming = true)
         c.messages.add(ai)
         streaming = true
         // 息屏执行：AI 任务期间拉起保活前台服务（PARTIAL_WAKE_LOCK，息屏/后台持续执行）
@@ -736,7 +801,7 @@ class ChatViewModel(
                     val est = { t: OpenAiClient.ChatTurn ->
                         t.text.length / 2 + t.images.size * 800 + t.parts.sumOf { it.data.length / 2 + 800 }
                     }
-                    val cbudget = (config.contextWindow * (quroConfig.contextCompressThreshold.takeIf { it in 1..100 } ?: 80) / 100)
+                    val cbudget = (effCfg.contextWindow * (quroConfig.contextCompressThreshold.takeIf { it in 1..100 } ?: 80) / 100)
                         .coerceAtLeast(4096)
                     var used = turns.sumOf { est(it) }
                     var cut = 0
@@ -764,6 +829,18 @@ class ChatViewModel(
                 }
                 var iter = 0
                 var cancelled = false
+                // ── 思考强度规格（v1.9.51）───────────────────────────────────
+                // 优先级：UI 强制方言 > 实测缓存 > 三方静态推断。
+                // 解析放在循环外：一次对话内档位不会变，没必要每轮往返重算。
+                val probedDialect = com.chengyan.app.data.ReasoningProbeStore
+                    .get(appContext, effCfg.url, effCfg.model)
+                val reasoningSpec = com.chengyan.app.data.ReasoningEngine.resolve(effCfg, probedDialect)
+                // 自愈开关：端点把思考参数当未知字段 400 时置 true，本轮后续不再发参数。
+                // 只降级一次，绝不循环重试。
+                var reasoningSuppressed = false
+                var lastFailCode = 0
+                var lastFailMsg = ""
+
                 while (true) {
                     iter++
                     val contentBuf = StringBuilder()
@@ -777,7 +854,25 @@ class ChatViewModel(
                     //    由提示词如实告知"无可用工具"，而不是静默变成"全量下发"的另一种行为。
                     val allowedSet = current?.enabledTools.orEmpty()
                         .let { com.chengyan.app.net.ToolCatalog.allowedNames(appContext, it) }
-                    client.stream(config, turns, appContext, enabledTools = allowedSet).collect { ev ->
+                    // ── 人格卡工具类目白名单（v1.9.49）─────────────────────────
+                    // 类目只约束**基础三组**（内置/手机/视觉生成）；MCP 服务器与连接器仍由
+                    // 对话顶部的功能选择器管辖，否则人格卡会把用户刚连上的服务悄悄砍掉。
+                    // ask_user 永远放行：它是"信息不够就提问"的唯一通道，砍掉只会让模型瞎猜。
+                    val cats = soulOverride?.enabledToolCategories.orEmpty()
+                    val finalAllowed = if (cats.isEmpty()) allowedSet else {
+                        val srcOf = com.chengyan.app.net.ToolCatalog.defs(appContext).associate { it.name to it.source }
+                        allowedSet.filter { n ->
+                            if (n == "ask_user") return@filter true
+                            val src = srcOf[n] ?: return@filter true
+                            src !in com.chengyan.app.net.ToolCatalog.BASE_SOURCES || src in cats
+                        }.toSet()
+                    }
+                    client.stream(
+                        effCfg, turns, appContext,
+                        enabledTools = finalAllowed,
+                        reasoning = reasoningSpec,
+                        suppressReasoning = reasoningSuppressed,
+                    ).collect { ev ->
                         when (ev) {
                             is OpenAiClient.StreamEvent.Delta -> {
                                 contentBuf.append(ev.text)
@@ -801,7 +896,17 @@ class ChatViewModel(
                                 tc.result += ev.argsFragment   // 先把参数碎片暂存在 result 字段
                                 refreshUi(c)
                             }
+                            is OpenAiClient.StreamEvent.Usage -> {
+                                // 端点自报的思考 token —— UI 上「本次思考 N tokens」就靠它，
+                                // 也是用户验证档位真生效的唯一依据。
+                                if (ev.reasoningTokens > 0) {
+                                    ai.reasoningTokens = ev.reasoningTokens
+                                    refreshUi(c)
+                                }
+                            }
                             is OpenAiClient.StreamEvent.Failure -> {
+                                lastFailCode = ev.code
+                                lastFailMsg = ev.message
                                 ai.isError = true
                                 ai.content = if (ai.content.isBlank()) "请求失败：${ev.message}" else ai.content
                                 markProfile(config.url, ok = false)
@@ -810,6 +915,31 @@ class ChatViewModel(
                         }
                     }
                     if (!streaming) { cancelled = true } // stop() 取消时 streaming 仍为 true，见 finally；此处以 Job 取消为准
+
+                    // ── 思考参数被端点拒绝 → 自动降级重试（v1.9.51）──────────────
+                    // 严格校验的网关会把 reasoning_effort / thinking 当未知字段直接 400，
+                    // 用户看到的是一条「请求失败」—— 比"点了没反应"更糟。
+                    // 认出这种情况后不带任何思考参数重发一次，并把该端点记为「不可调」，
+                    // 下次启动不再白试。只降级一次，不可能成环。
+                    if (ai.isError && lastFailCode == 400 && !reasoningSuppressed &&
+                        com.chengyan.app.data.ReasoningEngine.matchReject(lastFailMsg, reasoningSpec)
+                    ) {
+                        reasoningSuppressed = true
+                        lastFailCode = 0
+                        lastFailMsg = ""
+                        com.chengyan.app.data.ReasoningProbeStore.put(
+                            appContext, effCfg.url, effCfg.model,
+                            com.chengyan.app.data.ReasoningDialect.NONE,
+                        )
+                        ai.isError = false
+                        ai.content = ""
+                        ai.thinking = ""
+                        ai.thinkingMs = 0
+                        _toast.value =
+                            "该端点不接受「${reasoningSpec.dialect.label}」参数，已去掉思考参数重试"
+                        refreshUi(c, force = true)
+                        continue
+                    }
 
                     // 模型没有发起工具调用 → 最终回答完成
                     // iter 是「模型往返轮数」不是工具个数：一轮里可含多个 tool_call。
@@ -853,6 +983,15 @@ class ChatViewModel(
                             withContext(Dispatchers.Default) {
                                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                 com.chengyan.app.net.ToolOutcome(com.chengyan.app.net.McpManager.execute(appContext, tc.name, args))
+                            }
+                        // APK 插件工具（v1.9.50）：ContentProvider 跨进程 call 会阻塞，
+                        // 必须离开主线程，且失败要如实回给模型而不是静默成功。
+                        else if (com.chengyan.app.data.PluginManager.owns(tc.name))
+                            withContext(Dispatchers.Default) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                com.chengyan.app.net.ToolOutcome(
+                                    com.chengyan.app.data.PluginManager.execute(appContext, tc.name, args)
+                                )
                             }
                         else
                             withContext(Dispatchers.Default) {
@@ -915,6 +1054,9 @@ class ChatViewModel(
                 } else if (!ai.isError && ai.content.isNotBlank()) {
                     markProfile(config.url, ok = true)
                     if (canAutoTitle) autoTitle(c)
+                    // 人格自动进化（v1.9.50）：一轮成功对话后，累加轮数并按节流条件决定是否回头沉淀。
+                    // 放在成功分支里 —— 失败/中断的对话没有沉淀价值，只会污染人格画像。
+                    runCatching { afterTurnSoulMaintenance(c, effCfg) }
                 }
             }
         }
@@ -957,6 +1099,46 @@ class ChatViewModel(
     fun setEnabledTools(ids: List<String>) {
         current?.enabledTools = ids
         persist()
+    }
+
+    /**
+     * 一轮成功对话后的人格维护（v1.9.50）：累加轮数 + 满足节流条件时跑一次自动进化。
+     *
+     * 设计取舍：
+     * - **只在成功回复后跑**：失败/中断的对话没有沉淀价值，写进人格画像只会污染它。
+     * - **全程 IO 协程 + 静默失败**：进化是锦上添花，绝不能因为一次网络抖动弹错误给用户。
+     * - **轮数计数与进化在同一次写入里完成**：分两次 `soulRepo.save` 会互相覆盖
+     *   （后写的带着旧的 turnCount），这是 DataStore 整卡覆盖写法的经典坑。
+     */
+    private fun afterTurnSoulMaintenance(c: Conversation, cfg: ModelConfig) {
+        if (c.soulId.isBlank()) return
+        val soul = souls.firstOrNull { it.id == c.soulId } ?: return
+        if (!soul.evolutionEnabled) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                var cur = soul.copy(evolutionTurnCount = soul.evolutionTurnCount + 1)
+                if (com.chengyan.app.data.SoulEvolution.shouldEvolve(cur)) {
+                    // 摘录最近若干条真实对话：user 与它自己的话都要，缺一半就总结不出"默契"
+                    val digest = c.messages.takeLast(24)
+                        .filter { it.content.isNotBlank() && !it.isError }
+                        .joinToString("\n") { m ->
+                            (if (m.role == "user") "用户" else "它") + "：" + m.content.take(600)
+                        }
+                    if (digest.isNotBlank()) {
+                        val evolved = com.chengyan.app.data.SoulEvolution.evolve(
+                            soul = cur,
+                            digest = digest,
+                            complete = { prompt ->
+                                client.complete(cfg.copy(maxTokens = 700), prompt).getOrNull()
+                            },
+                        )
+                        if (evolved != null) cur = evolved
+                    }
+                }
+                soulRepo.save(cur)
+                withContext(Dispatchers.Main) { souls = soulRepo.loadAll() }
+            }
+        }
     }
 
     private fun persist() {

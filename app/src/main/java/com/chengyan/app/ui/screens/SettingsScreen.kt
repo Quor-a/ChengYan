@@ -19,6 +19,7 @@ import com.chengyan.app.net.ShizukuBridge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -66,7 +67,9 @@ import com.chengyan.app.net.OpenAiClient
 import com.chengyan.app.ui.components.SettingNavRow
 import com.chengyan.app.ui.components.SettingsGroupTitle
 import com.chengyan.app.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -454,9 +457,15 @@ fun SystemCapabilitySection(context: android.content.Context) {
             "短信读取" to android.Manifest.permission.READ_SMS,
             "短信发送" to android.Manifest.permission.SEND_SMS,
             "通讯录读取" to android.Manifest.permission.READ_CONTACTS,
+            "通话记录读取" to android.Manifest.permission.READ_CALL_LOG,
+            "电话状态" to android.Manifest.permission.READ_PHONE_STATE,
             "麦克风" to android.Manifest.permission.RECORD_AUDIO,
             "相机" to android.Manifest.permission.CAMERA,
             "精确定位" to android.Manifest.permission.ACCESS_FINE_LOCATION,
+            "文件存储（旧版）" to android.Manifest.permission.READ_EXTERNAL_STORAGE,
+            "媒体图片（13+）" to android.Manifest.permission.READ_MEDIA_IMAGES,
+            "媒体视频（13+）" to android.Manifest.permission.READ_MEDIA_VIDEO,
+            "通知（13+）" to android.Manifest.permission.POST_NOTIFICATIONS,
         ).associate { (label, p) ->
             label to (runCatching {
                 context.checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -511,18 +520,124 @@ fun SystemCapabilitySection(context: android.content.Context) {
                 }
             )
             androidx.compose.material3.HorizontalDivider(color = Line)
-            Text(
-                "以下权限由「手机能力」工具按需申请；拒绝不影响其他功能。",
-                style = MaterialTheme.typography.bodySmall, color = Ink3
+            // ---- Root（Magisk / KernelSU / APatch）：完整能力，不是只显示一个绿点 ----
+            var rootAvail by remember { mutableStateOf(com.chengyan.app.net.RootBridge.available()) }
+            var rootChecking by remember { mutableStateOf(false) }
+            var rootInfo by remember { mutableStateOf("") }
+            fun probeRoot() {
+                rootChecking = true
+                Thread {
+                    val ok = com.chengyan.app.net.RootBridge.available(force = true)
+                    rootAvail = ok
+                    rootInfo = if (ok) {
+                        runCatching {
+                            val uid = com.chengyan.app.net.RootBridge.exec("id -u")?.trim() ?: "?"
+                            val su = com.chengyan.app.net.RootBridge.exec("which su")?.trim() ?: "未知"
+                            val magisk = com.chengyan.app.net.RootBridge.exec("magisk -V 2>/dev/null")?.trim()
+                            val ksu = com.chengyan.app.net.RootBridge.exec("ksud --version 2>/dev/null")?.trim()
+                            val apatch = com.chengyan.app.net.RootBridge.exec("apd --version 2>/dev/null")?.trim()
+                            val mgr = when {
+                                !magisk.isNullOrBlank() -> "Magisk $magisk"
+                                !ksu.isNullOrBlank() -> "KernelSU $ksu"
+                                !apatch.isNullOrBlank() -> "APatch $apatch"
+                                else -> "未知 root 方案"
+                            }
+                            "uid=$uid · su=$su · $mgr"
+                        }.getOrDefault("")
+                    } else ""
+                    rootChecking = false
+                }.start()
+            }
+            LaunchedEffect(Unit) { if (rootAvail) probeRoot() }
+            CapabilityRow(
+                name = "Root（Magisk / KernelSU / APatch）",
+                desc = when {
+                    rootAvail -> "已授权 · 系统最高权限，下面全部能力可用"
+                    rootChecking -> "探测中…（若弹 su 授权框请点允许）"
+                    else -> "未授权或设备未 root · 点「申请授权」会触发 su 弹窗"
+                },
+                on = rootAvail,
+                actionLabel = if (rootAvail) "重新检测" else "申请授权",
+                onAction = { probeRoot() },
             )
-            states.forEach { (label, granted) ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, style = MaterialTheme.typography.bodyLarge, color = Ink, modifier = Modifier.weight(1f))
+            if (rootInfo.isNotBlank()) {
+                Text(
+                    rootInfo, style = MaterialTheme.typography.bodySmall, color = Ink3,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+            Text(
+                "Root 下可用的能力",
+                style = MaterialTheme.typography.bodySmall, color = Ink4,
+                modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+            )
+            androidx.compose.foundation.layout.Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "静默装/卸载", "改系统设置", "读写 /data", "冻结应用",
+                    "hosts / iptables", "强停应用", "备份应用数据", "pm grant 提权",
+                ).forEach { cap ->
                     Text(
-                        if (granted) "已授予" else "未授予",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (granted) Ok else Ink3
+                        cap, fontSize = 11.sp,
+                        color = if (rootAvail) AccentInk else Ink4,
+                        modifier = Modifier
+                            .background(if (rootAvail) AccentSoft else Paper3, RoundedCornerShape(7.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
+                }
+            }
+            Text(
+                if (rootAvail)
+                    "AI 通过 root_shell 工具调用这些能力：每条命令真实以 uid=0 执行，结果原样回报。"
+                else
+                    "未授权时 root_shell 工具不可用；AI 会如实告知，不会假装执行成功。",
+                style = MaterialTheme.typography.bodySmall, color = Ink3,
+            )
+            androidx.compose.material3.HorizontalDivider(color = Line)
+            val grantedCount = states.count { it.value }
+            Text(
+                "运行时权限 · 已授予 $grantedCount / ${states.size}（由「手机能力」工具按需申请，拒绝不影响其他功能）",
+                style = MaterialTheme.typography.bodySmall, color = Ink3,
+            )
+            // 两列状态网格：已授予用绿色 chip，未授予用纸底 chip（不再一行一个、占满整屏）
+            states.entries.toList().chunked(2).forEach { pair ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    pair.forEach { (label, granted) ->
+                        Row(
+                            Modifier.weight(1f)
+                                .background(
+                                    if (granted) Ok.copy(alpha = 0.10f) else Paper3,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(6.dp).background(
+                                    if (granted) Ok else Ink4,
+                                    androidx.compose.foundation.shape.CircleShape,
+                                ),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                label, fontSize = 12.sp,
+                                color = if (granted) Ink else Ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                if (granted) "已授予" else "未授予", fontSize = 10.sp,
+                                color = if (granted) Ok else Ink4,
+                            )
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
             androidx.compose.material3.HorizontalDivider(color = Line)

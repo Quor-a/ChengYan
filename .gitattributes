@@ -13,3 +13,7 @@ app/src/main/assets/rootfs.tar.gz    -text
 # 二进制资产：禁止任何换行/编码转换（-text 铁律）
 app/src/main/assets/** -text
 app/src/main/jniLibs/** -text
+
+# 许可证全文必须逐字节保持 LF（GitHub 靠正文识别协议，CRLF 会被改写内容）
+LICENSE text eol=lf
+LICENSES/** text eol=lf

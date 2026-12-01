@@ -54,9 +54,17 @@ class OpenAiClient {
     sealed interface StreamEvent {
         data class Delta(val text: String) : StreamEvent
         data class ThinkingDelta(val text: String) : StreamEvent
+        /**
+         * 端点自报的用量（v1.9.51）。
+         *
+         * `reasoningTokens > 0` 是「思考强度真的生效了」的硬证据 —— 用户在 UI 上
+         * 把档位从低调到高，这个数字应变大。旧实现完全不读 usage，
+         * 所以用户除了「感觉好像慢了点」没有任何可验证的依据。
+         */
+        data class Usage(val reasoningTokens: Int, val totalTokens: Int) : StreamEvent
         /** 模型发起的工具调用增量（index, id, name, 参数片段）。 */
         data class ToolCallDelta(val index: Int, val id: String?, val name: String?, val argsFragment: String) : StreamEvent
-        data class Failure(val message: String) : StreamEvent
+        data class Failure(val message: String, val code: Int = 0) : StreamEvent
         data object Done : StreamEvent
     }
 
@@ -97,19 +105,33 @@ class OpenAiClient {
          * [com.chengyan.app.net.ToolCatalog.allowedNames] 唯一负责，本类不再做归类猜测。
          */
         enabledTools: Set<String>? = null,
+        /**
+         * 思考规格（v1.9.51）。
+         *
+         * null = 本类自己按 [com.chengyan.app.data.ReasoningEngine.resolve] 推断；
+         * 非 null = 用调用方解析好的（它可能带入了实测确认过的方言）。
+         */
+        reasoning: com.chengyan.app.data.ReasoningSpec? = null,
+        /** 强制「不干预思考」—— 用于 400 自愈后的降级重试。 */
+        suppressReasoning: Boolean = false,
     ): Flow<StreamEvent> = callbackFlow {
         val selected = enabledTools?.takeIf { it.isNotEmpty() }
+        val spec = reasoning ?: com.chengyan.app.data.ReasoningEngine.resolve(config)
         // 🔴 丢字修复见下方 onEvent：trySend 改 trySendBlocking（默认 channel 容量 64，
         //    消费慢时 trySend 静默失败 → 长回复掉 token）
         val body = buildJsonObject {
             put("model", config.model)
             put("stream", true)
             put("temperature", config.temperature.toDouble())
-            // 思考开关/强度：off → 关闭思考（Qwen/硅基流动系）；low/high → reasoning_effort（OpenAI o 系/兼容实现）
-            when (config.thinking) {
-                "off" -> put("enable_thinking", false)
-                "low" -> put("reasoning_effort", "low")
-                "high" -> put("reasoning_effort", "high")
+            // topP（v1.9.49）：只有显式启用才下发，避免端点把 1.0 当成有意义的采样限制
+            if (config.topPEnabled) put("top_p", config.topP.toDouble())
+            // ── 思考强度（v1.9.51）──
+            // 🔴 这里是**唯一写入点**。旧实现在此处手写 `enable_thinking:false` 与
+            //    `reasoning_effort`，两家之外全都不认（智谱/豆包/Kimi/Claude/OpenRouter
+            //    的真实字段一个没发），UI 上点档位等于空转。
+            //    现在交给 ReasoningEngine 按方言翻译成该厂商真正认的字段。
+            if (!suppressReasoning) {
+                com.chengyan.app.data.ReasoningEngine.applyTo(this, spec, config.maxTokens)
             }
             // 内置工具定义（可在设置中关闭 —— 对齐 ZorvAI QuroModelConfig.enableTools）
             if (config.enableTools) put("tools", kotlinx.serialization.json.buildJsonArray {
@@ -143,14 +165,40 @@ class OpenAiClient {
                 if (data == "[DONE]") { trySendBlocking(StreamEvent.Done); close(); return }
                 runCatching {
                     val obj = json.parseToJsonElement(data) as? kotlinx.serialization.json.JsonObject ?: return
+                    // 用量：部分端点会在末帧（甚至只有 choices 为空的末帧）带 usage。
+                    // 有就取，没有就不发事件 —— 不额外索要，避免 stream_options 被拒 400。
+                    (obj["usage"] as? kotlinx.serialization.json.JsonObject)?.let { u ->
+                        fun num(o: kotlinx.serialization.json.JsonObject, k: String): Int =
+                            (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0
+                        val details = u["completion_tokens_details"] as? kotlinx.serialization.json.JsonObject
+                        val rt = details?.let { num(it, "reasoning_tokens") } ?: 0
+                        val tt = num(u, "total_tokens")
+                        if (rt > 0 || tt > 0) trySendBlocking(StreamEvent.Usage(rt, tt))
+                    }
                     val delta = obj["choices"]?.let { c ->
                         (c as? kotlinx.serialization.json.JsonArray)?.firstOrNull()
                     }?.let { ch -> (ch as? kotlinx.serialization.json.JsonObject)?.get("delta") }
                         ?.let { d -> (d as? kotlinx.serialization.json.JsonObject) } ?: return
 
-                    // 思考内容：reasoning_content（DeepSeek/Qwen/硅基流动）或 reasoning
-                    val thinking = (delta["reasoning_content"] ?: delta["reasoning"])?.let {
-                        (it as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    // 思考内容（v1.9.51 起字段名全量兼容）：
+                    //   reasoning_content —— DeepSeek / 通义 / 硅基 / 智谱 / 豆包（主流）
+                    //   reasoning         —— OpenRouter 聚合层
+                    //   thinking          —— 部分自建网关
+                    //   reasoning_details —— OpenRouter 新版（数组，元素含 text/summary）
+                    // 🔴 旧实现只取前两个，用户在「自写 AI / 自建网关」上开思考会一句都看不到，
+                    //    于是判定"思考强度没生效"——实际是这里把内容丢了。
+                    val thinkingRaw = delta["reasoning_content"]
+                        ?: delta["reasoning"]
+                        ?: delta["thinking"]
+                    var thinking = (thinkingRaw as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    if (thinking.isNullOrEmpty()) {
+                        // reasoning_details: [{type, text|summary}, ...]
+                        val details = delta["reasoning_details"] as? kotlinx.serialization.json.JsonArray
+                        thinking = details?.mapNotNull { el ->
+                            val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                            (o["text"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                                ?: (o["summary"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        }?.joinToString("")?.takeIf { it.isNotEmpty() }
                     }
                     if (!thinking.isNullOrEmpty()) trySendBlocking(StreamEvent.ThinkingDelta(thinking))
 
@@ -175,14 +223,20 @@ class OpenAiClient {
                 }
             }
             override fun onFailure(es: EventSource, t: Throwable?, resp: okhttp3.Response?) {
+                // 🔴 必须带响应体：① 用户看得懂到底哪错了；② 思考参数被拒时
+                //    ReasoningEngine.matchReject 要靠 body 里的字段名判断是否该降级重试。
+                //    只回「HTTP 400」等于把最有用的信息丢了。
+                val respBody = resp?.let { r -> runCatching { r.peekBody(4096).string() }.getOrNull() }
+                    ?.replace(Regex("\\s+"), " ")?.trim()?.take(300).orEmpty()
                 val msg = when {
                     resp != null && resp.code == 401 -> "认证失败（HTTP 401）：API Key 不正确"
                     resp != null && resp.code == 404 -> "接口不存在（HTTP 404）：请检查 Base URL 是否以 /v1 结尾"
+                    resp != null && respBody.isNotBlank() -> "请求失败（HTTP ${resp.code}）：$respBody"
                     resp != null -> "请求失败（HTTP ${resp.code}）"
                     t?.message?.contains("cleartext") == true -> "明文 HTTP 被系统拦截：本地服务请使用 10.0.2.2（模拟器）或配置网络安全策略"
                     else -> t?.message ?: "未知网络错误"
                 }
-                trySendBlocking(StreamEvent.Failure(msg))
+                trySendBlocking(StreamEvent.Failure(msg, resp?.code ?: 0))
                 close()
             }
             override fun onClosed(es: EventSource) {

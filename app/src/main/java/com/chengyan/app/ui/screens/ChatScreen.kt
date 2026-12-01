@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Handyman
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
@@ -841,10 +843,21 @@ private fun ComposerBar(vm: ChatViewModel) {
     // 图片/视频/文件统一收进一个「+」，点开小卡片三选一
     var showAttachMenu by remember { mutableStateOf(false) }
     var showContextSheet by remember { mutableStateOf(false) }
-    var thinkingMenu by remember { mutableStateOf(false) }
+    var thinkingSheet by remember { mutableStateOf(false) }
     // 工作区入口放在输入框（用户要求：不要再放设置里）
     var showWorkspace by remember { mutableStateOf(false) }
     var wsTick by remember { mutableStateOf(0) }
+    // 是否正处于「思考中」：最后一条 AI 消息还在流式、已有思考内容、正文还没开始。
+    // 用于让思考 chip 跳动呼吸 —— 用户能直接看到"它现在真的在想"。
+    val thinkingNow = remember(vm.current?.messages?.size, vm.current?.messages?.lastOrNull()?.thinking,
+        vm.current?.messages?.lastOrNull()?.content, vm.streaming) {
+        val last = vm.current?.messages?.lastOrNull()
+        vm.streaming && last != null && last.role == "assistant" &&
+            last.thinking.isNotBlank() && last.content.isBlank()
+    }
+    if (thinkingSheet) {
+        ThinkingSheet(vm, context, onDismiss = { thinkingSheet = false })
+    }
     if (showToolPicker) {
         ToolPickerSheet(vm, onDismiss = { showToolPicker = false })
     }
@@ -922,98 +935,156 @@ private fun ComposerBar(vm: ChatViewModel) {
                         }
                     )
                     Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // 三个上传入口合成一个「+」：点开小卡片，选图片 / 视频 / 文件
-                        Box {
-                            IconButton(onClick = { showAttachMenu = true; com.chengyan.app.ui.components.hapticTick(context) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Add, "添加附件", tint = Ink3, modifier = Modifier.size(19.dp))
-                            }
-                            androidx.compose.material3.DropdownMenu(
-                                expanded = showAttachMenu,
-                                onDismissRequest = { showAttachMenu = false },
-                            ) {
-                                androidx.compose.material3.DropdownMenuItem(
-                                    text = { Text("图片", fontSize = 13.sp) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
-                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    },
-                                )
-                                androidx.compose.material3.DropdownMenuItem(
-                                    text = { Text("视频", fontSize = 13.sp) },
-                                    onClick = { showAttachMenu = false; pickVideo.launch("video/*") },
-                                )
-                                androidx.compose.material3.DropdownMenuItem(
-                                    text = { Text("文件", fontSize = 13.sp) },
-                                    onClick = { showAttachMenu = false; pickFile.launch("*/*") },
-                                )
-                            }
-                        }
-                        // 🔴 底部这一行元素多（图片/视频/文件/工作区/工具/发送），IconButton 默认 48dp
-                        //    触达尺寸会把工作区胶囊和发送键挤出屏幕 → 统一收到 38dp（仍 ≥ 舒适点击下限）。
-                        // 思考强度：直接嵌在输入框底栏，点开有回弹与震动
-                        Box {
-                            ThinkingChip(vm.config.thinking, { thinkingMenu = true }, context)
-                            DropdownMenu(expanded = thinkingMenu, onDismissRequest = { thinkingMenu = false }) {
-                                listOf("default" to "默认（由模型决定）", "off" to "不思考（直接回答）",
-                                    "low" to "低强度", "high" to "高强度").forEach { (v, label) ->
-                                    DropdownMenuItem(text = { Text(label, fontSize = 13.sp) }, onClick = {
-                                        thinkingMenu = false
-                                        vm.saveConfig(vm.config.copy(thinking = v))
-                                        com.chengyan.app.ui.components.hapticTick(context, strong = true)
-                                    })
+                    // ══════════════════════════════════════════════════════
+                    // 底栏（v1.9.50 按截图逐项重做）
+                    //
+                    // 截图暴露的真问题 → 逐条修法：
+                    //  ① 「+」是深色实底方块，其余全是浅底浅描边 —— 五套底色、三套形状并存，
+                    //     看着像几个组件拼在一起。→ 统一：高 30dp、圆角 10dp、Paper3 底、
+                    //     1dp Line 描边、8dp 内距、图标 15dp。只有**激活态**
+                    //     （思考非直答 / 工具已选 / 上下文 ≥85%）才换 AccentSoft + Accent 描边。
+                    //  ② 「上下文」三个字白占 33dp，把整行顶出容器。→ 删字，只留饼图 + 百分比。
+                    //  ③ 发送键被挤成一条竖线、右边缘被容器裁掉：父 Row 内容超宽时，
+                    //     末尾的 size(36dp) 会被约束压缩。→ BoxWithConstraints 量真实可用宽度，
+                    //     窄屏自动隐藏文字标签只留图标；发送键固定尺寸不参与压缩。
+                    // ══════════════════════════════════════════════════════
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        // 带文字时约 325dp；360dp 宽机型减外层内距后可用约 332dp → 刚好。
+                        // 低于 330dp（窄屏 / 大字体）就退成纯图标，绝不让发送键再被裁。
+                        val compact = maxWidth < 330.dp
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            // ── 附件「+」：与其它控件同规格（旧版是深色实底，最扎眼的一处）──
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp), color = Paper3,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                                    modifier = Modifier.size(30.dp)
+                                        .pressable({ showAttachMenu = true }, context),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.Add, "添加附件", tint = Ink2,
+                                            modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                                androidx.compose.material3.DropdownMenu(
+                                    expanded = showAttachMenu,
+                                    onDismissRequest = { showAttachMenu = false },
+                                ) {
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("图片", fontSize = 13.sp) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
+                                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        },
+                                    )
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("视频", fontSize = 13.sp) },
+                                        onClick = { showAttachMenu = false; pickVideo.launch("video/*") },
+                                    )
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("文件", fontSize = 13.sp) },
+                                        onClick = { showAttachMenu = false; pickFile.launch("*/*") },
+                                    )
                                 }
                             }
-                        }
-                        // 上下文窗口：环形占用表 + 详细面板
-                        ContextMeterChip(
-                            remember(vm.current?.id, vm.current?.messages?.size) {
-                                com.chengyan.app.ui.screens.contextUsagePercent(context, vm)
-                            },
-                            { showContextSheet = true }, context,
-                        )
-                        // 工作区：直接放在输入框（默认应用内，可选手机任意文件夹）
-                        Surface(
-                            shape = RoundedCornerShape(50), color = Paper3,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                            modifier = Modifier.pressable({ showWorkspace = true }, context),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("📁", fontSize = 10.sp)
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    remember(wsTick) { com.chengyan.app.data.WorkspaceManager.displayName(context) },
-                                    fontSize = 10.sp, color = Ink2, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 48.dp),
-                                )
-                            }
-                        }
-                        // 工具选择器：勾选本对话暴露给 AI 的工具（内置/手机/MCP/连接器）
-                        val toolsOn = vm.current?.enabledTools.orEmpty().isNotEmpty()
-                        IconButton(onClick = { showToolPicker = true; com.chengyan.app.ui.components.hapticTick(context) }, modifier = Modifier.size(38.dp)) {
-                            Icon(
-                                Icons.Rounded.Handyman, "选择工具", tint = if (toolsOn) Accent else Ink3,
-                                modifier = Modifier.size(21.dp)
+                            // ── 思考强度（v1.9.51）──
+                            // 🔴 旧版是个 4 项文字的 DropdownMenu：「默认/不思考/低/高」，
+                            //    其中「默认」什么都不发、高低只发 reasoning_effort，对绝大多数
+                            //    厂商等于空转，用户点完毫无反馈 → 被判定为假实现。
+                            //    现在点开是完整面板：方言徽章 + 五档弹簧滑块 + 实际下发预览
+                            //    + 实测端点 + 手动强制方言。思考进行中 chip 会呼吸。
+                            ThinkingChip(
+                                value = vm.config.thinking,
+                                onClick = { thinkingSheet = true },
+                                context = context,
+                                compact = compact,
+                                thinkingNow = thinkingNow,
                             )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        // 🔴 这里原来的 `Text("Enter 发送")` 在窄屏上被挤成竖排（"Enter 发送" 四个字竖着排，
-                        //    右侧留一大块空白），是输入框 UI 最刺眼的一处。手机上发送本来就有软键盘的
-                        //    Send 键 + 右侧发送按钮，这行提示纯属占位，直接去掉。
-                        if (vm.streaming) {
-                            FilledTonalIconButton(
-                                onClick = { vm.stop() },
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = Ink2, contentColor = Paper)
-                            ) { Icon(Icons.Rounded.Stop, "停止", Modifier.size(18.dp)) }
-                        } else {
-                            IconButton(onClick = { doSend() }, enabled = text.isNotBlank() || pending.isNotEmpty()) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, "发送",
-                                    tint = if (text.isNotBlank() || pending.isNotEmpty()) Accent else Ink4)
+                            // ── 上下文占用：图标 + 百分比，点开进详细面板 ──
+                            ContextMeterChip(
+                                remember(vm.current?.id, vm.current?.messages?.size) {
+                                    com.chengyan.app.ui.screens.contextUsagePercent(context, vm)
+                                },
+                                { showContextSheet = true }, context, compact,
+                            )
+                            // ── 工作区 ──
+                            Surface(
+                                shape = RoundedCornerShape(10.dp), color = Paper3,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                                modifier = Modifier.height(30.dp)
+                                    .pressable({ showWorkspace = true }, context),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 8.dp).fillMaxHeight(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.Folder, null, Modifier.size(13.dp), tint = Ink3)
+                                    if (!compact) {
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            remember(wsTick) { com.chengyan.app.data.WorkspaceManager.displayName(context) },
+                                            fontSize = 11.sp, color = Ink2, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            // 48dp：够放「工作区」三字与常见文件夹名，不把整行顶宽
+                                            modifier = Modifier.widthIn(max = 48.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            // ── 工具选择器：勾选本对话暴露给 AI 的工具 ──
+                            val toolsOn = vm.current?.enabledTools.orEmpty().isNotEmpty()
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (toolsOn) AccentSoft else Paper3,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp, if (toolsOn) Accent.copy(alpha = 0.35f) else Line
+                                ),
+                                modifier = Modifier.size(30.dp)
+                                    .pressable({ showToolPicker = true }, context),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.Handyman, "选择工具",
+                                        tint = if (toolsOn) Accent else Ink2,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            // ── 发送 / 停止：36dp 圆形填充，底栏唯一的视觉主行动 ──
+                            // 尺寸固定不参与压缩，窄屏由上面的 compact 让位给它。
+                            if (vm.streaming) {
+                                Surface(
+                                    shape = CircleShape, color = Ink2,
+                                    modifier = Modifier.size(36.dp).pressable({ vm.stop() }, context),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.Stop, "停止", tint = Paper,
+                                            modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            } else {
+                                val canSend = text.isNotBlank() || pending.isNotEmpty()
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (canSend) Accent else Paper3,
+                                    border = if (canSend) null else androidx.compose.foundation.BorderStroke(1.dp, Line),
+                                    modifier = Modifier.size(36.dp)
+                                        .pressable({ doSend() }, context, enabled = canSend),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.Send, "发送",
+                                            tint = if (canSend) Card else Ink4,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

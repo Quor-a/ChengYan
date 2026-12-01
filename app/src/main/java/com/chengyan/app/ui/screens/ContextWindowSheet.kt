@@ -1,6 +1,7 @@
 package com.chengyan.app.ui.screens
 
 import android.content.Context
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
@@ -14,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -25,6 +27,7 @@ import com.chengyan.app.net.ToolCatalog
 import com.chengyan.app.ui.ChatViewModel
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.filled.PlayArrow
 import com.chengyan.app.ui.components.hapticTick
 import com.chengyan.app.ui.components.pressable
@@ -185,50 +188,165 @@ fun contextUsagePercent(context: Context, vm: ChatViewModel): Int {
     return (used * 100 / total).coerceIn(0, 100)
 }
 
-/** 输入栏里的思考控件：图标 + 强度，按强度变色，不再是纯文字胶囊。 */
+/**
+ * 输入栏的思考强度控件（v1.9.51 重做）。
+ *
+ * 规格与底栏其它控件完全一致：30dp 高 / 10dp 圆角 / 8dp 内距 / Paper3 底 + Line 边框；
+ * 只有「非自动档」这种**激活态**才换成 AccentSoft 底 + Accent 描边 + AccentInk 字。
+ * [compact] = 窄屏时只留图标，把宽度让给发送键。
+ *
+ * 三处行为变化：
+ *  1. 五档（自动/关闭/低/中/高）而不是旧的四档 —— 旧版「思考」档其实什么都不发；
+ *  2. [thinkingNow] 为真时图标持续缩放脉冲 —— 模型真的在思考时输入栏会"呼吸"，
+ *     这比任何文字都更能说明当前状态；
+ *  3. 高/中档用暖色区分，让用户一眼看出当前强度而不是都长一样。
+ */
 @Composable
-fun ThinkingChip(value: String, onClick: () -> Unit, context: Context) {
-    val active = value != "off"
-    val tint = when (value) {
+fun ThinkingChip(
+    value: String,
+    onClick: () -> Unit,
+    context: Context,
+    compact: Boolean = false,
+    thinkingNow: Boolean = false,
+) {
+    val level = com.chengyan.app.data.ReasoningEngine.normalizeLevel(value)
+    val active = level != "auto"
+    val tint = when (level) {
         "high" -> Color(0xFFB25A29)
+        "medium" -> Color(0xFFC0703A)
         "low" -> Color(0xFFC58A4B)
         "off" -> Ink3
         else -> AccentInk
     }
+    // 思考中：图标缩放脉冲（0.86 ↔ 1.10），周期 900ms
+    val pulse = if (thinkingNow) {
+        val tr = androidx.compose.animation.core.rememberInfiniteTransition(label = "thinkPulse")
+        tr.animateFloat(
+            initialValue = 0.86f,
+            targetValue = 1.10f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    durationMillis = 900,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                ),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "thinkScale",
+        ).value
+    } else 1f
+
     Surface(
-        shape = RoundedCornerShape(11.dp), color = if (active) AccentSoft else Paper3,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (active) Accent.copy(alpha = 0.35f) else Line),
-        modifier = Modifier.pressable(onClick, context),
+        shape = RoundedCornerShape(10.dp),
+        color = if (thinkingNow || active) AccentSoft else Paper3,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp, if (thinkingNow || active) Accent.copy(alpha = 0.35f) else Line
+        ),
+        modifier = Modifier.height(30.dp).pressable(onClick, context),
     ) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = tint)
+        Row(
+            Modifier.padding(horizontal = 8.dp).fillMaxHeight(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.AutoAwesome, null,
+                Modifier.size(13.dp).scale(pulse),
+                tint = if (thinkingNow) Accent else tint,
+            )
+            if (!compact) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    when (level) {
+                        "off" -> "直答"
+                        "low" -> "低"
+                        "medium" -> "中"
+                        "high" -> "高"
+                        else -> "思考"
+                    },
+                    fontSize = 11.sp,
+                    color = if (thinkingNow) Accent else tint,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 输入栏里的上下文控件 —— 图标 + 百分比，点开进详细面板。
+ *
+ * 🔴 旧版是 16dp 环形表：占用率只有几 % 时 drawArc 角度约 7°，
+ *    配 3dp 圆头 Stroke 直接退化成一个「深棕色小圆点」，用户以为图标坏了。
+ *    改为图标 + 数字，任何占用率都清晰可读。
+ *
+ * v1.9.50：去掉「上下文」三个字，只留饼图 + 百分比 —— 这三个字要占 36dp，
+ * 而百分比本身就是信息，底栏该把宽度留给发送键。[compact] 时行为不变（本来就只有数字）。
+ */
+@Composable
+fun ContextMeterChip(percent: Int, onClick: () -> Unit, context: Context, compact: Boolean = false) {
+    val p = percent.coerceIn(0, 100)
+    val tone = when {
+        p >= 85 -> Err
+        p >= 60 -> Color(0xFFB25A29)
+        else -> Ink2
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (p >= 85) Color(0xFFF6E3E0) else Paper3,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp, if (p >= 85) Err.copy(alpha = 0.4f) else Line
+        ),
+        modifier = Modifier.height(30.dp).pressable(onClick, context),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp).fillMaxHeight(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.PieChart, "上下文占用", Modifier.size(13.dp),
+                tint = if (p >= 60) tone else Ink3,
+            )
             Spacer(Modifier.width(4.dp))
+            // 数字宽度固定：4% 与 100% 切换时不让整行元素左右跳
             Text(
-                when (value) { "off" -> "直答"; "low" -> "低"; "high" -> "高"; else -> "思考" },
-                fontSize = 11.sp, color = tint, fontWeight = FontWeight.Medium,
+                "$p%", fontSize = 11.sp, color = tone, fontWeight = FontWeight.Medium,
+                modifier = Modifier.widthIn(min = 26.dp),
             )
         }
     }
 }
 
-/** 输入栏里的上下文控件：环形占用表，一眼看出还剩多少，点开进详细面板。 */
+/**
+ * 输入栏里的上下文控件 —— 图标 + 百分比，点开进详细面板。
+ *
+ * 🔴 旧版是 16dp 环形表：占用率只有几 % 时 drawArc 角度约 7°，
+ *    配 3dp 圆头 Stroke 直接退化成一个「深棕色小圆点」，用户以为图标坏了。
+ *    改为图标 + 数字，任何占用率都清晰可读。
+ */
 @Composable
 fun ContextMeterChip(percent: Int, onClick: () -> Unit, context: Context) {
-    val ring = Accent
-    val track = Paper3
+    val p = percent.coerceIn(0, 100)
+    val tone = when {
+        p >= 85 -> Err
+        p >= 60 -> Color(0xFFB25A29)
+        else -> Ink2
+    }
     Surface(
-        shape = RoundedCornerShape(11.dp), color = Paper3,
+        shape = RoundedCornerShape(10.dp), color = Paper3,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-        modifier = Modifier.pressable(onClick, context),
+        modifier = Modifier.height(30.dp).pressable(onClick, context),
     ) {
-        Row(Modifier.padding(horizontal = 7.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Canvas(Modifier.size(16.dp)) {
-                drawArc(track, 0f, 360f, false, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
-                drawArc(ring, -90f, 360f * (percent / 100f), false,
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
-            }
+        Row(
+            Modifier.padding(horizontal = 8.dp).fillMaxHeight(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.PieChart, null,
+                Modifier.size(13.dp), tint = if (p >= 60) tone else Ink3,
+            )
             Spacer(Modifier.width(4.dp))
             Text("上下文", fontSize = 11.sp, color = Ink2)
+            Spacer(Modifier.width(3.dp))
+            Text("$p%", fontSize = 10.sp, color = tone, fontWeight = FontWeight.Medium)
         }
     }
 }

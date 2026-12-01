@@ -352,13 +352,34 @@ fun ConnectorStoreScreen(
 
 /** 内置连接器官方图标：构建期已下载到 assets/connector_icons/<id>.png，离线可用。 */
 private object ConnectorIconCache {
-    private val cache = ConcurrentHashMap<String, android.graphics.Bitmap?>()
+    // 🔴 崩溃修复（用户真机报 ConcurrentHashMap.putVal NPE）：
+    //   ConcurrentHashMap 不允许 null value，解码失败时 put(id, null) 直接 NPE 崩主线程。
+    //   改成普通 HashMap + @Synchronized；成功的才进 cache，失败的进 failed 避免反复读文件。
+    //   另加两道防护：空 id 直接返回（否则会去开 "connector_icons/.png"）；
+    //   两段式解码（inJustDecodeBounds + inSampleSize），40dp 图标不需要原图，避免大图标 OOM。
+    private val cache = HashMap<String, android.graphics.Bitmap>()
+    private val failed = HashSet<String>()
+
+    @Synchronized
     fun get(ctx: android.content.Context, id: String): android.graphics.Bitmap? {
-        if (cache.containsKey(id)) return cache[id]
+        val key = id.trim()
+        if (key.isEmpty()) return null
+        if (failed.contains(key)) return null
+        cache[key]?.let { return it }
         val bmp = runCatching {
-            ctx.assets.open("connector_icons/$id.png").use { android.graphics.BitmapFactory.decodeStream(it) }
+            val path = "connector_icons/$key.png"
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.assets.open(path).use {
+                android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+            }
+            var sample = 1
+            while (bounds.outWidth > 0 && bounds.outWidth / sample > 192) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            ctx.assets.open(path).use {
+                android.graphics.BitmapFactory.decodeStream(it, null, opts)
+            }
         }.getOrNull()
-        cache[id] = bmp
+        if (bmp != null) cache[key] = bmp else failed.add(key)
         return bmp
     }
 }

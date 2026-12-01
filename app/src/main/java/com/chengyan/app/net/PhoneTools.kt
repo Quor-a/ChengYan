@@ -254,8 +254,15 @@ object PhoneTools {
         domain("root_shell", "Root：check 检测是否已 root；shell 以 root uid 执行任意命令（可改系统配置、读写 /data）；bootstrap 用 root 固化常驻特权（开机后自动可用）", listOf("shell", "check", "bootstrap"), buildJsonObject {
             put("cmd", buildJsonObject { put("type", "string") })
         })
-        domain("plugin", "插件：list 列出已安装的澄言插件 APK / launch 启动插件（需 pkg）", listOf("list", "launch"), buildJsonObject {
-            put("pkg", buildJsonObject { put("type", "string") })
+        domain("plugin", "APK 插件管理：list 列出已装插件及其能力 / tools 看某插件提供了哪些工具与参数 / launch 拉起 / enable·disable 启停 / install 从 APK 路径安装 / uninstall 卸载 / contract 获取插件开发契约。插件提供的工具本身以 plugin_ 前缀直接出现在你的工具表里，可直接调用。", listOf("list", "tools", "launch", "enable", "disable", "install", "uninstall", "contract"), buildJsonObject {
+            put("pkg", buildJsonObject {
+                put("type", "string")
+                put("description", "插件包名；launch / tools / enable / disable / uninstall 时必需")
+            })
+            put("path", buildJsonObject {
+                put("type", "string")
+                put("description", "install 时必需，本机 APK 绝对路径，如 /sdcard/Download/demo.apk")
+            })
         })
         domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。正确用法是「create 建屏 → apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」。🔴 这块屏不是「手机投屏电脑」的桌面模式：create 会临时关掉开发者选项的强制桌面模式，正确形态是应用铺满整块屏，不是壁纸+自由小窗；如果建完仍是桌面/壁纸，说明 ROM 需要重启才生效，请让用户关掉开发者选项「强制使用桌面模式」后重启。必须 launch 后看返回的「成功/未成功 + 顶层 Activity」再下结论。launch 会用 am start --display N --window-mode fullscreen 强制全屏并回读落点；如果返回未成功，说明应用仍在主屏或只开了小窗，先 key HOME 再 launch 重试，别假装已打开。screenshot 优先 screencap -d <displayId> 按屏抓原尺寸；若返回写 overlay-preview，说明只拿到悬浮窗缩略图，**点击坐标必须先乘返回比例换算成虚拟屏像素**。tap/swipe/key 优先 input -d <displayId>，结果里会写明注入方式。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.android.settings；不知道包名先调 apps") })
@@ -1039,13 +1046,58 @@ private fun rootShell(action: String, args: JsonObject): ToolOutcome {
 
 private fun plugin(context: Context, action: String, args: JsonObject): ToolOutcome {
     fun arg(key: String): String? = args[key]?.jsonPrimitive?.contentOrNull
+    val pm = com.chengyan.app.data.PluginManager
     return when (action) {
         "list" -> {
-            val ps = com.chengyan.app.data.PluginManager.list(context)
-            ToolOutcome(if (ps.isEmpty()) "暂无已安装插件（插件=声明 meta-data com.chengyan.plugin 的 APK，可在 设置›插件 安装）"
-            else "已安装插件：\n" + ps.joinToString("\n") { "· ${it.name}（${it.pkg}，v${it.version}）" })
+            val ps = pm.list(context)
+            ToolOutcome(
+                if (ps.isEmpty())
+                    "暂无已安装插件。插件 = 声明 meta-data com.chengyan.plugin 的普通 APK，" +
+                        "可在 设置›插件 里安装；需要它能被 AI 调用时还要实现能力 Provider（action=contract 有完整契约）。"
+                else "已安装插件：\n" + ps.joinToString("\n") { p ->
+                    val state = if (p.enabled) "启用" else "已停用（不向 AI 暴露工具）"
+                    val cap = when {
+                        !p.hasBridge -> "仅可拉起，未声明能力 Provider"
+                        p.error.isNotBlank() -> p.error
+                        p.toolCount == 0 -> "Provider 已声明但未返回工具"
+                        else -> "提供 ${p.toolCount} 个工具：" + p.tools.joinToString(", ") { it.name }
+                    }
+                    "· ${p.name}（${p.pkg}，v${p.version}，$state）—— $cap"
+                },
+            )
         }
-        "launch" -> ToolOutcome(com.chengyan.app.data.PluginManager.launch(context, arg("pkg") ?: ""))
+        "tools" -> {
+            val pkg = arg("pkg").orEmpty()
+            val p = pm.list(context).firstOrNull { it.pkg == pkg }
+            ToolOutcome(
+                when {
+                    p == null -> "未找到插件 $pkg"
+                    p.tools.isEmpty() -> "插件「${p.name}」没有向 AI 暴露工具" +
+                        (if (p.error.isNotBlank()) "（${p.error}）" else "")
+                    else -> "插件「${p.name}」的工具（可直接按 plugin_ 前缀调用）：\n" +
+                        p.tools.joinToString("\n\n") { t ->
+                            "· ${pm.prefixOf(p.pkg)}${t.name}\n  说明：${t.description.ifBlank { "（无）" }}\n  参数：${t.parametersJson}"
+                        }
+                },
+            )
+        }
+        "launch" -> ToolOutcome(pm.launch(context, arg("pkg").orEmpty()))
+        "enable", "disable" -> {
+            val pkg = arg("pkg").orEmpty()
+            if (pkg.isBlank()) return ToolOutcome("缺少 pkg")
+            val on = action == "enable"
+            pm.setEnabled(context, pkg, on)
+            ToolOutcome(if (on) "已启用 $pkg（下一轮对话起其工具可用）" else "已停用 $pkg（不再向 AI 暴露任何工具）")
+        }
+        "install" -> {
+            val path = arg("path").orEmpty()
+            if (path.isBlank()) return ToolOutcome("缺少 path（本机 APK 绝对路径）")
+            val f = java.io.File(path)
+            if (!f.exists()) return ToolOutcome("文件不存在：$path")
+            ToolOutcome(pm.install(context, android.net.Uri.fromFile(f)))
+        }
+        "uninstall" -> ToolOutcome(pm.uninstall(context, arg("pkg").orEmpty()))
+        "contract" -> ToolOutcome(pm.contractDoc())
         else -> ToolOutcome("未知 action：$action")
     }
 }

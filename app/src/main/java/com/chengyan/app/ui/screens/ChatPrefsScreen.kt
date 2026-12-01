@@ -47,7 +47,6 @@ fun ChatPrefsScreen(
     onBack: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    var thinking by remember { mutableStateOf(config.thinking) }
     var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -128,7 +127,7 @@ fun ChatPrefsScreen(
             Box(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Accent)
                     .clickable {
-                        onSave(config.copy(thinking = thinking))
+                        onSave(config)
                         onBack()
                     }
                     .padding(14.dp),

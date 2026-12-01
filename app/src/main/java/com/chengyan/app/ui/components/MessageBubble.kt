@@ -93,12 +93,24 @@ fun MessageBubble(
     var thinkOpen by remember { mutableStateOf(false) }
     var detailEntry by remember { mutableStateOf<com.chengyan.app.ui.components.ActivityEntry?>(null) }
     // 活动流条目（思考 + 工具，真实时序混排，ZorvAI ActivityEntry 语义）
-    val activityEntries = remember(message.toolCalls.size, message.thinking) {
+    val activityEntries = remember(message.toolCalls.size, message.thinking, message.reasoningTokens) {
         buildList {
             if (message.thinking.isNotBlank()) {
                 add(ActivityEntry(
                     category = ActivityCat.THINK,
-                    title = if (message.thinkingMs >= 1000) "思考了 ${formatDurationMs(message.thinkingMs)}" else "思考",
+                    title = buildString {
+                        append(if (message.thinkingMs >= 1000) "思考了 ${formatDurationMs(message.thinkingMs)}" else "思考")
+                        // 端点自报的思考 token（v1.9.51）：档位高低的硬证据
+                        if (message.reasoningTokens > 0) {
+                            append(" · ")
+                            append(
+                                if (message.reasoningTokens >= 1000)
+                                    "%.1fk".format(message.reasoningTokens / 1000f)
+                                else "${message.reasoningTokens}"
+                            )
+                            append(" tokens")
+                        }
+                    },
                     result = message.thinking,
                     durationMs = message.thinkingMs,
                 ))
@@ -196,6 +208,7 @@ fun MessageBubble(
                 } else {
                     ThinkFoldRow(
                         durationMs = message.thinkingMs,
+                        reasoningTokens = message.reasoningTokens,
                         onClick = { thinkOpen = true },
                     )
                     Spacer(Modifier.height(6.dp))
@@ -387,8 +400,17 @@ private fun TinyChip(
 
 /** 思考折叠行（ZorvAI ThinkFoldRow：✦ 思考了 Ns ›）。 */
 @Composable
-private fun ThinkFoldRow(durationMs: Long, onClick: () -> Unit) {
-    val label = if (durationMs >= 1000) "思考了 ${formatDurationMs(durationMs)}" else "思考过程"
+private fun ThinkFoldRow(durationMs: Long, reasoningTokens: Int = 0, onClick: () -> Unit) {
+    val label = buildString {
+        append(if (durationMs >= 1000) "思考了 ${formatDurationMs(durationMs)}" else "思考过程")
+        // 端点自报的思考 token（v1.9.51）—— 档位调高调低时这个数字会跟着变，
+        // 是用户验证「思考强度真的生效」的唯一硬证据，值得放在折叠行上。
+        if (reasoningTokens > 0) {
+            append(" · ")
+            append(if (reasoningTokens >= 1000) "%.1fk".format(reasoningTokens / 1000f) else "$reasoningTokens")
+            append(" tokens")
+        }
+    }
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
@@ -408,6 +430,35 @@ private fun ThinkFoldRow(durationMs: Long, onClick: () -> Unit) {
 @Composable
 private fun ThinkInlineContent(text: String) {
     val cs = MaterialTheme.colorScheme
+    // 三点依次呼吸（v1.9.51）：静态的「思考中…」看不出它还活着，
+    // 尤其是深度推理要等十几秒的时候，用户会以为卡死。
+    val tr = androidx.compose.animation.core.rememberInfiniteTransition(label = "thinkDots")
+    val dots = (0..2).map { i ->
+        tr.animateFloat(
+            initialValue = 0.2f,
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    durationMillis = 620,
+                    delayMillis = i * 160,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                ),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "dot$i",
+        )
+    }
+    // 顶部一条来回扫过的微光，提示"正在产出"而不是"已经停在这了"
+    val scan by tr.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(
+                durationMillis = 1600,
+                easing = androidx.compose.animation.core.LinearEasing,
+            ),
+        ),
+        label = "scan",
+    )
     Column(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
@@ -418,9 +469,38 @@ private fun ThinkInlineContent(text: String) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("✦", fontSize = 11.sp, color = AccentInk)
             Spacer(Modifier.width(4.dp))
-            Text("思考中…", fontSize = 10.sp, color = AccentInk, fontWeight = FontWeight.Medium)
+            Text("思考中", fontSize = 10.sp, color = AccentInk, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.width(3.dp))
+            dots.forEach { a ->
+                Box(
+                    Modifier
+                        .padding(horizontal = 1.dp)
+                        .size(3.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(AccentInk.copy(alpha = a.value)),
+                )
+            }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(5.dp))
+        // 微光扫描线
+        Box(Modifier.fillMaxWidth().height(1.dp)) {
+            Box(
+                Modifier
+                    .fillMaxWidth(0.34f)
+                    .fillMaxHeight()
+                    .offset(x = (scan * 200).dp)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            listOf(
+                                Color.Transparent,
+                                AccentInk.copy(alpha = 0.45f),
+                                Color.Transparent,
+                            )
+                        )
+                    ),
+            )
+        }
+        Spacer(Modifier.height(5.dp))
         Text(
             text.takeLast(600),
             fontSize = 11.sp, color = Ink3, lineHeight = 17.sp,

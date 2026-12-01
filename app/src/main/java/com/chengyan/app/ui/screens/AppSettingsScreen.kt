@@ -13,17 +13,24 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +81,7 @@ fun AppSettingsSheet(
         "connectors" -> "连接器"
         "mcp" -> "MCP 服务"
         "skills" -> "Skills"
-        "domain" -> "域名与远程访问"
+        "domain" -> "域名与远程连接"
         "adb" -> "ADB 调试"
         "vscreen" -> "后台虚拟屏"
         "plugins" -> "插件"
@@ -136,7 +143,7 @@ fun AppSettingsSheet(
 
                         SettingsGroupTitle("控制与调试")
                         SettingsCard {
-                            SettingNavRow("域名与远程访问", "本机 MCP 服务、端口、域名解析、内网穿透") { stack.add("domain") }
+                            SettingNavRow("域名与远程连接", "本机 MCP 服务、端口、域名解析、内网穿透") { stack.add("domain") }
                             SettingDivider()
                             SettingNavRow("ADB 调试", "无线配对码 + USB 直连") { stack.add("adb") }
                             SettingDivider()
@@ -1417,89 +1424,763 @@ private fun UsbAdbSection(context: android.content.Context) {
     }
 }
 
-/* ==================== 插件（声明式 APK 插件） ==================== */
+/* ==================== 插件（APK 插件架构 · v1.9.50 重做） ==================== */
 
 @androidx.compose.runtime.Composable
 private fun PluginsContent(context: android.content.Context) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var tick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val plugins = androidx.compose.runtime.remember(tick) { com.chengyan.app.data.PluginManager.list(context) }
+    var loading by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+    var plugins by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<List<com.chengyan.app.data.PluginManager.Plugin>>(emptyList())
+    }
+    var expandedPkg by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    var showDoc by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+        as? android.content.ClipboardManager
+
+    // 扫描要跨进程拉每个插件的工具表，必须离开主线程（否则装了几个插件就卡一下）
+    androidx.compose.runtime.LaunchedEffect(tick) {
+        loading = true
+        plugins = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.chengyan.app.data.PluginManager.list(context) }.getOrDefault(emptyList())
+        }
+        loading = false
+    }
+
+    // 系统安装器：选 APK → 交给 PM
+    val installLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            com.chengyan.app.data.PluginManager.install(context, uri)
+            tick++
+        }
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text(
-            "插件 = 普通可安装 APK，在其 AndroidManifest 的 <application> 里声明 <meta-data android:name=\"com.chengyan.plugin\" android:value=\"插件名\"/> 即成为澄言插件。点下方「安装插件 APK」走系统安装器；装完自动出现在列表。AI 可用 plugin 工具列出并启动插件。",
-            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
-        )
-        Spacer(Modifier.height(10.dp))
-        TextButton(onClick = {
-            runCatching {
-                val intent = android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply {
-                    type = "application/vnd.android.package-archive"
-                    addCategory(android.content.Intent.CATEGORY_OPENABLE)
+        // ── 概览 ──
+        val active = plugins.count { it.enabled }
+        val toolTotal = plugins.filter { it.enabled }.sumOf { it.toolCount }
+        Surface(
+            shape = RoundedCornerShape(14.dp), color = Paper3,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${plugins.size} 个插件", fontSize = 14.sp, color = Ink,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "$active 启用", fontSize = 10.sp, color = Ink3,
+                        modifier = Modifier
+                            .background(Card, RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "$toolTotal 个工具给 AI", fontSize = 10.sp,
+                        color = if (toolTotal > 0) AccentInk else Ink4,
+                        modifier = Modifier
+                            .background(if (toolTotal > 0) AccentSoft else Card, RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
-                context.startActivity(android.content.Intent.createChooser(intent, "选择插件 APK").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "插件是独立安装的普通 APK。声明了能力 Provider 的插件，会把自己的功能" +
+                        "注册成 AI 可调用的工具（名字以 plugin_ 开头）；未声明能力层的插件只能被拉起。",
+                    fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
+                )
             }
-        }) { Text("安装插件 APK（选择文件后由系统安装器确认）", color = AccentInk) }
-        Spacer(Modifier.height(8.dp))
-        if (plugins.isEmpty()) Text("暂无插件", fontSize = 13.sp, color = Ink4)
-        plugins.forEach { p ->
-            SettingsRow(p.name, "${p.pkg} · v${p.version}") {
-                runCatching { com.chengyan.app.data.PluginManager.launch(context, p.pkg) }
+        }
+
+        // ── 安装 ──
+        Spacer(Modifier.height(10.dp))
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
+                .clickable { installLauncher.launch("application/vnd.android.package-archive") }
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Add, null, Modifier.size(17.dp), tint = Color.White)
+                Spacer(Modifier.width(6.dp))
+                Text("安装插件 APK", fontSize = 14.sp, color = Color.White, fontWeight = FontWeight.Medium)
+            }
+        }
+        Text(
+            "选好文件后由系统安装器确认；装完回到本页自动出现。",
+            fontSize = 10.sp, color = Ink4,
+            modifier = Modifier.padding(top = 5.dp, start = 2.dp),
+        )
+
+        // ── 列表 ──
+        SettingsGroupTitle("已安装")
+        when {
+            loading -> {
+                SettingsCard {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("正在读取插件能力…", fontSize = 13.sp, color = Ink3)
+                    }
+                }
+            }
+            plugins.isEmpty() -> {
+                SettingsCard {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 18.dp)) {
+                        Text("还没有装任何插件", fontSize = 14.sp, color = Ink, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "插件能做的事不只是「帮你打开一个 App」——实现能力 Provider 后，" +
+                                "它的功能会直接变成 AI 的工具。契约说明见下方「插件开发契约」。",
+                            fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
+                        )
+                    }
+                }
+            }
+            else -> {
+                SettingsCard {
+                    plugins.forEachIndexed { i, p ->
+                        if (i > 0) SettingDivider()
+                        PluginRow(
+                            p = p,
+                            expanded = expandedPkg == p.pkg,
+                            onToggleExpand = { expandedPkg = if (expandedPkg == p.pkg) "" else p.pkg },
+                            onToggleEnabled = { v ->
+                                com.chengyan.app.data.PluginManager.setEnabled(context, p.pkg, v)
+                                tick++
+                            },
+                            onLaunch = { com.chengyan.app.data.PluginManager.launch(context, p.pkg) },
+                            onUninstall = { com.chengyan.app.data.PluginManager.uninstall(context, p.pkg) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── 开发契约（折叠） ──
+        SettingsGroupTitle("给开发者")
+        SettingsCard {
+            com.chengyan.app.ui.components.ExpandableSection(
+                title = "插件开发契约",
+                subtitle = "三层能力：声明身份 → 暴露工具 → 可被拉起",
+                trailing = if (showDoc) "收起" else "查看",
+                initiallyExpanded = false,
+                onToggle = { showDoc = it },
+            ) {
+                Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                    Text(
+                        com.chengyan.app.data.PluginManager.contractDoc(),
+                        fontSize = 10.sp, color = Ink2, lineHeight = 16.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .background(Paper3, RoundedCornerShape(9.dp))
+                            .padding(10.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.padding(horizontal = 14.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboard?.setPrimaryClip(
+                                    android.content.ClipData.newPlainText(
+                                        "plugin-contract",
+                                        com.chengyan.app.data.PluginManager.contractDoc(),
+                                    ),
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2),
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("复制契约", fontSize = 12.sp)
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(24.dp))
     }
 }
 
-/* ==================== 关于与开源许可证（全面排查） ==================== */
+/** 一个插件条目：名称/版本/状态/能力摘要 + 启用开关；展开看工具清单与错误原因。 */
+@androidx.compose.runtime.Composable
+private fun PluginRow(
+    p: com.chengyan.app.data.PluginManager.Plugin,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onLaunch: () -> Unit,
+    onUninstall: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onToggleExpand)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(34.dp).background(
+                    if (p.enabled) AccentSoft else Paper3, RoundedCornerShape(10.dp),
+                ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Extension, null, Modifier.size(18.dp),
+                    tint = if (p.enabled) Accent else Ink4,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        p.name, fontSize = 14.sp, color = if (p.enabled) Ink else Ink3,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (p.version.isNotBlank()) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(p.version, fontSize = 10.sp, color = Ink4)
+                    }
+                }
+                Text(
+                    when {
+                        !p.enabled -> "已停用 · 不向 AI 暴露工具"
+                        !p.hasBridge -> "仅可拉起 · 未声明能力 Provider"
+                        p.error.isNotBlank() -> p.error
+                        p.toolCount == 0 -> "Provider 已声明但没返回工具"
+                        else -> "提供 ${p.toolCount} 个工具给 AI"
+                    },
+                    fontSize = 11.sp,
+                    color = when {
+                        !p.enabled -> Ink4
+                        !p.hasBridge || p.error.isNotBlank() -> Color(0xFFB25A29)
+                        else -> Ink3
+                    },
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = p.enabled, onCheckedChange = onToggleEnabled,
+                modifier = Modifier.size(width = 42.dp, height = 25.dp),
+            )
+        }
+        if (expanded) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+                    .background(Paper3, RoundedCornerShape(9.dp))
+                    .padding(10.dp),
+            ) {
+                Text(p.pkg, fontSize = 10.sp, color = Ink4, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                if (p.desc.isNotBlank()) {
+                    Text(p.desc, fontSize = 11.sp, color = Ink2, lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 4.dp))
+                }
+                if (p.tools.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("暴露给 AI 的工具", fontSize = 10.sp, color = Ink4)
+                    p.tools.forEach { t ->
+                        Text(
+                            "· ${t.name}",
+                            fontSize = 11.sp, color = AccentInk,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                        if (t.description.isNotBlank()) {
+                            Text(
+                                "  ${t.description}", fontSize = 10.sp, color = Ink3,
+                                lineHeight = 14.sp,
+                            )
+                        }
+                    }
+                }
+                if (p.error.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(p.error, fontSize = 10.sp, color = Color(0xFFB25A29), lineHeight = 15.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (p.launchIntent != null) {
+                        PluginMiniBtn("打开") { onLaunch() }
+                    }
+                    PluginMiniBtn("卸载", destructive = true) { onUninstall() }
+                }
+            }
+        }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun PluginMiniBtn(text: String, destructive: Boolean = false, onClick: () -> Unit) {
+    Text(
+        text, fontSize = 11.sp,
+        color = if (destructive) Err else AccentInk,
+        modifier = Modifier
+            .background(
+                if (destructive) Err.copy(alpha = 0.09f) else AccentSoft,
+                RoundedCornerShape(8.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    )
+}
+
+/* ==================== 关于与开源许可证（v1.9.50 重做） ==================== */
+
+/**
+ * 一条第三方组件声明。
+ *
+ * [version] 单独拆出来：旧版把版本号拼进名称字符串，列表里长短不齐、版本号淹没在括号里，
+ * 扫一眼根本对不齐。拆开后右侧固定列显示版本，一眼能横向比。
+ * [note] 写「这份许可证要求你做什么」的一句话摘要，而不是只给个许可证名。
+ * [inApk] = false 表示只在 JVM 单测里用（JUnit / org.json）——必须在界面上标注，
+ * 否则用户会以为 APK 里真的打包了这些东西。
+ */
+private data class LibLic(
+    val name: String,
+    val version: String = "",
+    val lic: String,
+    val note: String = "",
+    val inApk: Boolean = true,
+)
+
+/** 许可证要点（详情弹窗用，准确、可读；全文走官方链接）。 */
+private fun licenseFull(lic: String): String = when {
+    lic.startsWith("Apache-2.0") ->
+        "允许商用、修改、再分发与专利授权。\n义务：保留版权声明与许可证文本，标注你修改过哪些文件。\n不提供任何担保。\n全文：apache.org/licenses/LICENSE-2.0"
+    lic.startsWith("MIT") ->
+        "允许任意使用、修改、分发、商用。\n义务只有一条：保留原始版权声明与许可声明。\n不提供担保。"
+    lic.startsWith("EPL") ->
+        "允许商用与分发。\n义务：对 EPL 覆盖代码的修改必须以 EPL 公开源码；与 GPL 不兼容。\n全文：eclipse.org/legal/epl-2.0"
+    lic.startsWith("JSON") ->
+        "MIT 风格，附加一条：软件不得用于 Evil（原条款措辞如此）。"
+    lic.startsWith("Bouncy") ->
+        "MIT 风格，允许商用与再分发，保留版权声明即可。"
+    lic.startsWith("GPL-3") ->
+        "强 copyleft：可商用、可修改、可再分发，但分发（含 APK）时必须提供完整对应源码，" +
+            "且衍生作品同样以 GPL-3.0 授权，不得附加额外限制。商标不在授权范围内。\n" +
+            "全文：gnu.org/licenses/gpl-3.0.html"
+    lic.startsWith("GPL-2") ->
+        "强 copyleft（第 2 版）：分发二进制须提供对应源码。\n" +
+            "本项目内为 PRoot / BusyBox 等独立可执行文件，属聚合分发。\n" +
+            "全文：gnu.org/licenses/old-licenses/gpl-2.0.html"
+    lic.startsWith("CC BY") ->
+        "允许转载、改编与商用。义务：署名原作者、附原文链接、标注是否改动。"
+    lic.startsWith("X11") ->
+        "X11 风格宽松许可，等同 MIT 再加一条：未经许可不得用作者名做促销。"
+    lic.startsWith("保留") ->
+        "名称与图标为保留商标权，不随代码许可证授权。Fork 必须改名换标。"
+    else -> "按上游项目许可证使用，版权归原作者所有。"
+}
+
+/** 许可证一句话摘要（分组标题的副标题，必须短到一行放得下）。 */
+private fun licenseShort(lic: String): String = when {
+    lic.startsWith("Apache-2.0") -> "可商用 · 需保留版权与许可证声明"
+    lic.startsWith("MIT") -> "可商用 · 只需保留版权声明"
+    lic.startsWith("EPL") -> "可商用 · 改动须以 EPL 公开"
+    lic.startsWith("JSON") -> "MIT 风格 · 附「不得用于 Evil」条款"
+    lic.startsWith("Bouncy") -> "MIT 风格 · 保留声明即可"
+    lic.startsWith("GPL-3") -> "可商用 · 分发须同样开源并给源码"
+    lic.startsWith("GPL-2") -> "聚合分发的独立二进制 · 须给源码"
+    lic.startsWith("CC BY") -> "可转载改编 · 须署名"
+    lic.startsWith("X11") -> "宽松 · 保留声明即可"
+    lic.startsWith("保留") -> "仅供标识 · 不随代码授权"
+    else -> "按上游项目许可证使用"
+}
 
 @androidx.compose.runtime.Composable
 private fun AboutContent(context: android.content.Context) {
     val pm = context.packageManager
     val ver = runCatching { pm.getPackageInfo(context.packageName, 0) }.getOrNull()
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        SettingsGroupTitle("应用")
-        SettingsCard {
-            SettingNavRow("澄言 ChengYan", "原生 Android AI 伴侣 · Kotlin / Compose", value = ver?.versionName ?: "?") {}
-            SettingDivider()
-            SettingNavRow("版本代码", "用于区分构建", value = (ver?.longVersionCode ?: 0).toString()) {}
-            SettingDivider()
-            SettingNavRow("构建指纹", "终端与自检里可见", value = runCatching { com.chengyan.app.BuildConfig.BUILD_STAMP }.getOrDefault("")) {}
-        }
+    val appInfo = runCatching { pm.getApplicationInfo(context.packageName, 0) }.getOrNull()
+    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+        as? android.content.ClipboardManager
 
-        SettingsGroupTitle("开源组件")
-        SettingsHint("按 app/build.gradle.kts 实际依赖逐条列出；点击行可复制名称与许可证。")
-        SettingsCard {
-            val licenses = listOf(
-                "Kotlin 标准库 / kotlinx-serialization-json 1.6.3" to "Apache-2.0",
-                "Jetpack Compose BOM 2024.05 / material3 / ui / graphics" to "Apache-2.0",
-                "androidx.activity:activity-compose 1.9.0" to "Apache-2.0",
-                "androidx.lifecycle:runtime / viewmodel-compose 2.7.0" to "Apache-2.0",
-                "androidx.datastore:datastore-preferences 1.1.1" to "Apache-2.0",
-                "androidx.documentfile:documentfile 1.0.1" to "Apache-2.0",
-                "material-icons-extended" to "Apache-2.0",
-                "tabler-icons-android 1.1.1" to "MIT",
-                "OkHttp / okhttp-sse 4.12.0 (Square)" to "Apache-2.0",
-                "Conscrypt Android 2.5.2 (Google)" to "Apache-2.0",
-                "Bouncy Castle bcprov / bcpkix 1.70" to "Bouncy Castle License (MIT 风格)",
-                "Shizuku API / Provider / AIDL 13.1.5 (RikkaApps)" to "Apache-2.0",
-                "org.json:json 20231013（仅 JVM 单测）" to "JSON License (MIT 风格)",
-                "JUnit 4.13.2（仅 JVM 单测）" to "EPL-1.0",
-                "Shower 客户端 / 服务端（ZorvAI 原样复制）" to "见上游项目许可证",
-            )
-            licenses.forEachIndexed { i, (name, lic) ->
-                if (i > 0) SettingDivider()
-                SettingNavRow(name, lic, onClick = {
-                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("license", "$name — $lic"))
-                })
+    var detail by remember { mutableStateOf<LibLic?>(null) }
+
+    val libs = remember {
+        listOf(
+            // ── 进 APK 的运行时依赖 ──
+            LibLic("Kotlin 标准库 / kotlinx-serialization-json", "1.6.3", "Apache-2.0"),
+            LibLic("Jetpack Compose BOM（material3 / ui / graphics / foundation）", "2024.05", "Apache-2.0"),
+            LibLic("androidx.activity:activity-compose", "1.9.0", "Apache-2.0"),
+            LibLic("androidx.lifecycle:runtime / viewmodel-compose", "2.7.0", "Apache-2.0"),
+            LibLic("androidx.datastore:datastore-preferences", "1.1.1", "Apache-2.0"),
+            LibLic("androidx.documentfile:documentfile", "1.0.1", "Apache-2.0"),
+            LibLic("androidx.compose.material:material-icons-extended", "", "Apache-2.0"),
+            LibLic("OkHttp / okhttp-sse（Square）", "4.12.0", "Apache-2.0"),
+            LibLic("Conscrypt Android（Google）", "2.5.2", "Apache-2.0"),
+            LibLic("Shizuku API / Provider / AIDL（RikkaApps）", "13.1.5", "Apache-2.0"),
+            LibLic("tabler-icons-android", "1.1.1", "MIT"),
+            LibLic("Bouncy Castle bcprov / bcpkix", "1.70", "Bouncy Castle License"),
+            LibLic(
+                "Shower 虚拟屏客户端（:showerclient 模块）", "", "Apache-2.0",
+                note = "移植自作者另一项目 ZorvAI（Apache-2.0）。依 §4(b) 保留署名；" +
+                    "本仓库修改了命名空间接入方式、裁剪依赖。详见 THIRD-PARTY-NOTICES.md。",
+            ),
+            // ── 内嵌 Linux 运行时（独立进程聚合分发，各自原协议） ──
+            LibLic(
+                "GNU Bash", "5.3.9", "GPL-3.0",
+                note = "随 APK 以 linux_env/bash-5.3.9-r1.apk 分发。独立进程，不与应用代码链接。" +
+                    "源码：ftp.gnu.org/gnu/bash/",
+            ),
+            LibLic(
+                "PRoot loader", "", "GPL-2.0",
+                note = "libproot-loader.so，无 root 用户态 chroot 的 loader。源码：github.com/termux/proot",
+            ),
+            LibLic(
+                "Alpine Linux 根文件系统 / BusyBox", "3.24.0", "GPL-2.0",
+                note = "alpine-minirootfs-3.24.0-aarch64.tar.gz，内含各包许可证见包内 /lib/apk/db/installed。" +
+                    "源码：gitlab.alpinelinux.org/alpine · busybox.net",
+            ),
+            LibLic("musl libc（Alpine 内）", "", "MIT"),
+            LibLic("ncurses / terminfo", "6.6", "X11"),
+            LibLic("Mermaid", "", "MIT"),
+            // ── 只在 JVM 单测里，不进 APK ──
+            LibLic("JUnit", "4.13.2", "EPL-1.0", inApk = false),
+            LibLic("org.json:json", "20231013", "JSON License", inApk = false),
+        )
+    }
+
+    // 本项目自身授权（多协议作用域）：放在第三方组件之前，先讲清「这个 App 本身能不能用」。
+    val selfScopes = remember {
+        listOf(
+            "应用原创代码（app/、构建脚本、技能与连接器数据）" to "GPL-3.0",
+            "showerclient/ 移植模块（源自 ZorvAI）" to "Apache-2.0",
+            "文档与说明（README / docs）" to "CC BY 4.0",
+            "内嵌 Linux 二进制（bash / proot / Alpine）" to "各自原协议",
+            "「澄言 / ChengYan」名称与图标" to "保留全部权利",
+        )
+    }
+    val groups = remember(libs) { libs.groupBy { it.lic }.toList().sortedByDescending { it.second.size } }
+    val abi = remember { android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty() }
+    val inApkCount = remember(libs) { libs.count { it.inApk } }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+
+        // ══════════════ 品牌卡 ══════════════
+        Spacer(Modifier.height(6.dp))
+        Surface(
+            shape = RoundedCornerShape(18.dp), color = Card,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 22.dp, horizontal = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier.size(64.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(AccentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("澄", fontSize = 28.sp, color = AccentInk, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("澄言 ChengYan", fontSize = 19.sp, color = Ink, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(3.dp))
+                Text("原生 Android AI 伴侣 · Kotlin / Compose", fontSize = 12.sp, color = Ink3)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VerPill("v${ver?.versionName ?: "?"}")
+                    VerPill("构建 ${ver?.longVersionCode ?: 0}")
+                    VerPill(if (abi.isNotBlank()) abi else "通用")
+                }
             }
         }
 
+        // ══════════════ 构建信息 ══════════════
+        SettingsGroupTitle("构建信息")
+        SettingsCard {
+            InfoRow("版本名称", ver?.versionName ?: "?")
+            SettingDivider()
+            InfoRow("版本代码", (ver?.longVersionCode ?: 0).toString())
+            SettingDivider()
+            InfoRow("包名", context.packageName)
+            SettingDivider()
+            InfoRow("目标 SDK", (appInfo?.targetSdkVersion ?: 0).toString())
+            SettingDivider()
+            InfoRow("设备 ABI", abi.ifBlank { "未知" })
+            SettingDivider()
+            // 构建指纹很长，单独一行给满宽度（旧版挤在 200dp 里被截成 "build-179607078992 commit-d3…"）
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
+                Text("构建指纹", fontSize = 13.sp, color = Ink3)
+                Text(
+                    runCatching { com.chengyan.app.BuildConfig.BUILD_STAMP }
+                        .getOrDefault("").ifBlank { "—" },
+                    fontSize = 11.sp, color = Ink4, lineHeight = 15.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+
+        // ══════════════ 本项目许可（多协议作用域） ══════════════
+        // 旧版从这里直接开问「多少个组件」，用户看完仍不知道「这个 App 本身我能不能用、能不能闭源分发」。
+        // 先把本项目自身的作用域讲清楚，再谈第三方组件。
+        SettingsGroupTitle("本项目许可")
+        SettingsCard {
+            selfScopes.forEachIndexed { i, pair ->
+                if (i > 0) SettingDivider()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        pair.first, fontSize = 12.sp, color = Ink2, lineHeight = 16.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        pair.second, fontSize = 10.sp, color = AccentInk,
+                        modifier = Modifier
+                            .background(AccentSoft, RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            SettingDivider()
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
+                Text(
+                    "为什么主体是 GPL-3.0 而不是 Apache-2.0",
+                    fontSize = 12.sp, color = Ink2, fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "APK 内随包分发 bash 5.3.9（GPL-3.0-or-later）与 PRoot loader（GPL-2.0+），" +
+                        "声明为 Apache-2.0 会与包内 GPL 组件自相矛盾；反过来 Apache-2.0 依赖可单向并入 GPLv3，" +
+                        "所以 GPL-3.0 是唯一方向成立的选择。内嵌 Linux 二进制是独立进程聚合分发，不改变应用代码授权。",
+                    fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
+                )
+            }
+        }
+
+        // ══════════════ 开源组件 ══════════════
+        SettingsGroupTitle("开源组件")
+        // 概览卡：旧版这里只有一句「共 16 项，按许可证分组」，用户看完仍不知道
+        // 「这些许可会不会限制我」「到底装了些什么」。用一张卡把结论先给出。
+        Surface(
+            shape = RoundedCornerShape(14.dp), color = Paper3,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "$inApkCount 个组件进 APK", fontSize = 13.sp,
+                        color = Ink, fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "${groups.size} 种许可证", fontSize = 11.sp, color = Ink3,
+                        modifier = Modifier
+                            .background(Card, RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "本项目为多协议授权：原创代码 GPL-3.0（分发须给源码），移植模块保留 Apache-2.0，" +
+                        "内嵌 Linux 二进制按各自原协议聚合分发。依赖侧全部为宽松许可，义务只是保留声明。",
+                    fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
+                )
+            }
+        }
+
+        // 每种许可证一张卡：旧版把 6 组全塞进一张大卡、把 10 个 Apache 组件平铺成
+        // 10 行带 › 的列表 —— 首屏就被这一坨淹没，且看不出分组边界。
+        // 现在：一组一卡、默认全折叠（标题上就有数量），点开看组件。
+        groups.forEach { (lic, list) ->
+            Spacer(Modifier.height(8.dp))
+            SettingsCard {
+                com.chengyan.app.ui.components.ExpandableSection(
+                    title = lic,
+                    subtitle = licenseShort(lic),
+                    trailing = "${list.size} 个",
+                    initiallyExpanded = false,
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                        list.forEach { lib ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { detail = lib }
+                                    .padding(start = 18.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        lib.name, fontSize = 11.sp, color = Ink2,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        lineHeight = 16.sp,
+                                    )
+                                    if (!lib.inApk) {
+                                        Text(
+                                            "仅测试，不进 APK", fontSize = 9.sp, color = Ink4,
+                                            modifier = Modifier.padding(top = 1.dp),
+                                        )
+                                    }
+                                }
+                                if (lib.version.isNotBlank()) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        lib.version, fontSize = 10.sp, color = Ink4,
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ══════════════ 说明 ══════════════
         SettingsGroupTitle("说明")
         SettingsCard {
-            SettingNavRow("许可证条款", "各组件版权归其作者所有，按其许可证使用") {}
+            SettingNavRow(
+                "复制完整许可证清单", "把所有组件与对应许可证复制到剪贴板",
+            ) {
+                clipboard?.setPrimaryClip(
+                    android.content.ClipData.newPlainText(
+                        "licenses",
+                        buildString {
+                            appendLine("澄言 ChengYan ${ver?.versionName ?: ""}（${context.packageName}）许可证清单")
+                            appendLine()
+                            appendLine("【本项目许可（多协议）】")
+                            selfScopes.forEach { (scope, lic) -> appendLine("  · $scope → $lic") }
+                            appendLine()
+                            groups.forEach { (lic, list) ->
+                                appendLine("【$lic】${licenseShort(lic)}")
+                                list.forEach { l ->
+                                    appendLine("  · ${l.name}${if (l.version.isNotBlank()) " ${l.version}" else ""}" +
+                                        if (l.inApk) "" else "（仅测试，不进 APK）")
+                                }
+                                appendLine()
+                            }
+                            append("各组件版权归其作者所有，按其许可证使用。")
+                        },
+                    ),
+                )
+            }
             SettingDivider()
-            SettingNavRow("自研部分", "澄言原创代码与界面不继承上游品牌；移植模块按上游许可证保留署名") {}
+            SettingNavRow(
+                "上游署名", "移植模块按上游许可证保留署名，不继承上游品牌",
+            ) {
+                clipboard?.setPrimaryClip(
+                    android.content.ClipData.newPlainText(
+                        "attribution",
+                        "澄言 ChengYan 为独立项目；Shower 虚拟屏通道、Skills 体系等模块移植自上游开源项目，" +
+                            "版权归原作者，按原许可证使用。",
+                    ),
+                )
+            }
         }
         Spacer(Modifier.height(24.dp))
+    }
+
+    detail?.let { d ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { detail = null }) {
+            Surface(shape = RoundedCornerShape(18.dp), color = Card) {
+                Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                    Text(d.name, fontSize = 15.sp, color = Ink, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            d.lic, fontSize = 11.sp, color = AccentInk,
+                            modifier = Modifier
+                                .background(AccentSoft, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                        if (d.version.isNotBlank()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                d.version, fontSize = 11.sp, color = Ink4,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            )
+                        }
+                        if (!d.inApk) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "仅测试", fontSize = 10.sp, color = Ink4,
+                                modifier = Modifier
+                                    .background(Paper3, RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (d.note.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(d.note, fontSize = 12.sp, color = Ink3, lineHeight = 18.sp)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text("许可证要求", fontSize = 11.sp, color = Ink4)
+                    Spacer(Modifier.height(5.dp))
+                    Text(licenseFull(d.lic), fontSize = 12.sp, color = Ink2, lineHeight = 20.sp)
+                    Spacer(Modifier.height(18.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Text(
+                            "复制", fontSize = 13.sp, color = AccentInk,
+                            modifier = Modifier
+                                .clickable {
+                                    clipboard?.setPrimaryClip(
+                                        android.content.ClipData.newPlainText(
+                                            "license",
+                                            "${d.name}${if (d.version.isNotBlank()) " ${d.version}" else ""} — ${d.lic}",
+                                        ),
+                                    )
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "关闭", fontSize = 13.sp, color = AccentInk, fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clickable { detail = null }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 品牌卡上的版本胶囊。 */
+@androidx.compose.runtime.Composable
+private fun VerPill(text: String) {
+    Text(
+        text, fontSize = 10.sp, color = Ink2,
+        modifier = Modifier
+            .background(Paper3, RoundedCornerShape(7.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+/** 构建信息行：左标签右值（值可长，右对齐省略）。 */
+@androidx.compose.runtime.Composable
+private fun InfoRow(label: String, value: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 14.sp, color = Ink, modifier = Modifier.weight(1f))
+        Text(
+            value.ifBlank { "—" }, fontSize = 12.sp, color = Ink3,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 200.dp),
+        )
     }
 }

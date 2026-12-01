@@ -16,7 +16,44 @@ data class ModelConfig(
     val model: String = "",
     val sysPrompt: String = "",
     val temperature: Float = 0.7f,
-    val thinking: String = "default",   // off | default | low | high
+    /**
+     * 核采样 topP（v1.9.49）。
+     *
+     * 之前只有 temperature，没有 topP —— 灵魂卡的 topP 覆盖无处落地。
+     * 语义与 OpenAI 一致：[topPEnabled] 为 false 时**不下发**该参数（交给端点默认），
+     * 因为多数端点把 topP=1.0 与"不传"当同一件事，但少数实现（如部分本地推理栈）
+     * 会因显式传 1.0 而改变采样行为。
+     */
+    val topP: Float = 1.0f,
+    val topPEnabled: Boolean = false,
+    /**
+     * 思考强度档位（v1.9.51 起语义扩展）。
+     *
+     * `auto | off | low | medium | high`。
+     *
+     * 🔴 旧值只有 `off | default | low | high` 四档，且**只有两种字段下发**
+     *    （enable_thinking / reasoning_effort）—— 对绝大多数厂商等于没做任何事。
+     *    现在这里只存「用户想要的档位」，**怎么翻译成各厂商的真实字段**
+     *    全部由 [ReasoningEngine] 负责。旧存档里的 `default` 在
+     *    [ReasoningEngine.normalizeLevel] 里统一归一到 `auto`，不需要迁移数据。
+     */
+    val thinking: String = "auto",
+    /**
+     * 强制思考方言（v1.9.51）。
+     *
+     * [ReasoningEngine.AUTO] = 按 providerType + 模型名 + URL 自动推断（默认）。
+     * 其余值为 [ReasoningDialect] 枚举名，用于推断错了或端点太野时手动压过推断。
+     */
+    val forceDialect: String = ReasoningEngine.AUTO,
+    /**
+     * 自定义思考参数（v1.9.51 终极兜底）。
+     *
+     * 一段 JSON 对象字面量，例如 `{"think_mode":"deep"}`，会被**原样合并进请求体**。
+     * 自建 / 自创端点把思考参数改名成什么都有可能，标准方言全试完还不行时，
+     * 这是唯一能覆盖「任意自写 AI」的通道。非空且能解析成对象时优先级最高，
+     * 会压过自动推断、实测结果与强制方言。
+     */
+    val customReasoningJson: String = "",
     // ---- 移植自 ZorvAI QuroModelConfig 的生成控制 ----
     val providerType: String = "OPENAI_GENERIC",  // ApiProviderType 枚举名
     val maxTokens: Int = 65536,                    // 输出 token 上限
@@ -103,6 +140,14 @@ data class Message(
     var attachments: List<Attachment> = emptyList(),
     var thinking: String = "",                // 模型思考过程
     var thinkingMs: Long = 0,                 // 思考耗时
+    /**
+     * 端点自报的思考 token 数（v1.9.51）。
+     *
+     * 来源 `usage.completion_tokens_details.reasoning_tokens`（OpenAI / OpenRouter / 部分网关）。
+     * 这是「思考强度到底有没有生效」的**唯一硬证据**：把档位从低调到高，
+     * 这个数字应该明显变大。端点上没有这个字段时保持 0，UI 不显示。
+     */
+    var reasoningTokens: Int = 0,
     var toolCalls: MutableList<ToolCallInfo> = mutableListOf()  // 本轮的工具调用记录
 )
 
