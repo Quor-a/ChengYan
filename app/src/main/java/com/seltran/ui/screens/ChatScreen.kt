@@ -1161,113 +1161,234 @@ private fun ComposerBar(vm: ChatViewModel) {
 }
 
 /**
- * 能力来源选择器（v1.9.40 重写）。
+ * 能力选择器（v1.9.51 重写）：**先分类，再进清单**。
  *
- * 旧实现的三个问题（全部由用户实测暴露）：
- *  1. 只列 MCP/连接器，`filter { it.id != "builtin" && it.id != "phone" }` 把内置与手机能力
- *     整段藏掉 —— 用户根本不知道能选；勾了连接器后这两类工具还会被过滤掉。
- *  2. 每行只写「N 个工具」，而那个 N 来自另一套口径，经常和真正下发的表不一致。
- *  3. 勾选后没有任何「AI 会拿到什么」的反馈，于是出现「选了 MCP，AI 完全不知道」。
+ * 旧版（截图反馈）一进来就把 MCP 服务器与连接器全平铺，顶上两段解释文字，
+ * 底下还铺一行「将下发：adb_shell, ask_user, calculator…」的工具名长串。
+ * 用户原话：「不是点进去就看到所有的 Skills/MCP/连接点，而是分类组件」。
  *
- * 现在：四个分组全列 + 搜索 + 未就绪原因 + **实时下发预览**（勾完立刻看到工具名）。
+ * 现在：三张分类入口卡（技能 / MCP 服务器 / 连接器），概览页只报数量；
+ * 点进去才是这一类自己的清单（带搜索 + 全选）。底部只留一条事实：下发 N 个工具。
  */
 @Composable
 private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
     val all = remember { vm.allSources() }
+    var cat by remember { mutableStateOf<String?>(null) }        // null = 分类概览
     var q by remember { mutableStateOf("") }
     val selected = remember { mutableStateListOf<String>().apply { addAll(vm.current?.enabledTools.orEmpty()) } }
     val selList = selected.toList()
-    val preview = remember(selList) { vm.previewToolNames(selList) }
+    val toolCount = remember(selList) { vm.previewToolNames(selList).size }
+    var skills by remember { mutableStateOf(vm.allSkills()) }
+
+    val mcpAll = all.filter { it.group == "MCP 服务器" }
+    val connAll = all.filter { it.group == "连接器" }
+    val mcpPicked = mcpAll.count { it.id in selected && it.ready }
+    val connPicked = connAll.count { it.id in selected && it.ready }
+    val skillOn = skills.count { it.enabled }
 
     GlassSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
-            Text("可选来源", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-            Text(
-                "内置工具、手机能力、视觉与生成 是基础能力，始终可用，不在这里选。" +
-                    "下面勾了哪个来源，就把该来源的工具一并给 AI。当前下发 ${preview.size} 个工具。",
-                fontSize = 12.sp,
-                color = if (preview.isEmpty()) Err else Ink3,
-                lineHeight = 16.sp,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = q, onValueChange = { q = it },
-                placeholder = { Text("搜索来源 / 工具名…", fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Ink3, modifier = Modifier.size(18.dp)) },
-                singleLine = true, textStyle = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
 
-            // 只列可选来源：基础能力（内置/手机/视觉与生成）恒开启，不进选择器
-            val groups = listOf("MCP 服务器", "连接器")
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (all.isEmpty()) {
-                    item {
-                        Text(
-                            "还没有可选的来源。要接外部服务，去 设置 › 连接器 / MCP 服务。",
-                            fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
-                    }
+            // ── 顶栏：分类页显示「‹ 分类名」，概览页显示「能力」 ──
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(40.dp)) {
+                if (cat != null) {
+                    Text(
+                        "‹", fontSize = 22.sp, color = Ink3,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .then(Modifier.pressable({ cat = null; q = "" }, scale = 0.92f)),
+                    )
+                    Spacer(Modifier.width(6.dp))
                 }
-                groups.forEach { g ->
-                    val kw = q.lowercase()
-                    val list = all.filter {
-                        it.group == g && (kw.isBlank()
-                            || it.name.lowercase().contains(kw)
-                            || it.toolNames.any { t -> t.lowercase().contains(kw) })
-                    }
-                    if (list.isEmpty()) return@forEach
-                    item(key = "h_" + g) {
-                        Text(
-                            g + "（" + list.size + "）", fontSize = 11.sp, color = Ink4,
-                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-                        )
-                    }
-                    item(key = "a_" + g) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            val readyIds = list.filter { it.ready }.map { it.id }
-                            Text("全选", fontSize = 11.sp, color = AccentInk, modifier = Modifier.clickable {
-                                readyIds.forEach { id -> if (id !in selected) selected.add(id) }
-                                vm.setEnabledTools(selected.toList())
-                            })
-                            Text("全不选", fontSize = 11.sp, color = Ink3, modifier = Modifier.clickable {
-                                readyIds.forEach { id -> selected.remove(id) }
-                                vm.setEnabledTools(selected.toList())
-                            })
+                Text(
+                    when (cat) { "skill" -> "技能"; "mcp" -> "MCP 服务器"; "conn" -> "连接器"; else -> "能力" },
+                    fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                    modifier = Modifier.weight(1f),
+                )
+                if (cat == null) {
+                    Text("$toolCount 个工具", fontSize = 11.sp, color = if (toolCount == 0) Err else Ink4)
+                }
+            }
+
+            if (cat == null) {
+                // ── 概览：三张分类卡，不铺条目 ──
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.height(4.dp))
+                    PickerCategoryCard(
+                        title = "技能",
+                        detail = "已启用 $skillOn / ${skills.size}",
+                        accent = skillOn > 0,
+                    ) { cat = "skill" }
+                    PickerCategoryCard(
+                        title = "MCP 服务器",
+                        detail = if (mcpAll.isEmpty()) "未接入" else "已选 $mcpPicked / ${mcpAll.size}",
+                        accent = mcpPicked > 0,
+                    ) { cat = "mcp" }
+                    PickerCategoryCard(
+                        title = "连接器",
+                        detail = if (connAll.isEmpty()) "未接入" else "已选 $connPicked / ${connAll.size}",
+                        accent = connPicked > 0,
+                    ) { cat = "conn" }
+                }
+            } else {
+                // ── 分类清单 ──
+                OutlinedTextField(
+                    value = q, onValueChange = { q = it },
+                    placeholder = { Text(if (cat == "skill") "搜索技能…" else "搜索来源 / 工具名…", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Ink3, modifier = Modifier.size(18.dp)) },
+                    singleLine = true, textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                val kw = q.lowercase()
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (cat == "skill") {
+                        val list = skills.filter {
+                            kw.isBlank() || it.name.lowercase().contains(kw) ||
+                                it.descriptionZh.lowercase().contains(kw) ||
+                                it.description.lowercase().contains(kw)
+                        }
+                        if (list.isEmpty()) {
+                            item {
+                                Text(
+                                    if (skills.isEmpty()) "技能库是空的 —— 去 设置 › Skills 装一个。"
+                                    else "没有匹配的技能。",
+                                    fontSize = 12.sp, color = Ink3,
+                                    modifier = Modifier.padding(top = 12.dp),
+                                )
+                            }
+                        }
+                        items(list.size, key = { i -> "sk_" + list[i].id }) { i ->
+                            SkillPickerRow(list[i]) { on ->
+                                vm.setSkillEnabled(list[i].id, on)
+                                skills = vm.allSkills()
+                            }
+                        }
+                    } else {
+                        val list = (if (cat == "mcp") mcpAll else connAll).filter {
+                            kw.isBlank() || it.name.lowercase().contains(kw) ||
+                                it.toolNames.any { t -> t.lowercase().contains(kw) }
+                        }
+                        if (list.isEmpty()) {
+                            item {
+                                Text(
+                                    if (cat == "mcp") "还没接入 MCP 服务器 —— 去 设置 › MCP 服务 加一个。"
+                                    else "还没连接任何连接器 —— 去 设置 › 连接器 授权。",
+                                    fontSize = 12.sp, color = Ink3,
+                                    modifier = Modifier.padding(top = 12.dp),
+                                )
+                            }
+                        } else {
+                            item {
+                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    val readyIds = list.filter { it.ready }.map { it.id }
+                                    Text("全选", fontSize = 11.sp, color = AccentInk, modifier = Modifier
+                                        .pressable({
+                                            readyIds.forEach { id -> if (id !in selected) selected.add(id) }
+                                            vm.setEnabledTools(selected.toList())
+                                        }, scale = 0.94f))
+                                    Text("全不选", fontSize = 11.sp, color = Ink3, modifier = Modifier
+                                        .pressable({
+                                            readyIds.forEach { id -> selected.remove(id) }
+                                            vm.setEnabledTools(selected.toList())
+                                        }, scale = 0.94f))
+                                }
+                            }
+                            items(list.size, key = { i -> list[i].id }) { i -> SourceRow(vm, list[i], selected) }
                         }
                     }
-                    items(list.size, key = { i -> list[i].id }) { i -> SourceRow(vm, list[i], selected) }
+                    item { Spacer(Modifier.height(10.dp)) }
                 }
-                item { Spacer(Modifier.height(12.dp)) }
             }
 
-            if (preview.isNotEmpty()) {
+            // ── 底栏：一个事实 + 完成。不再铺工具名 ──
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
-                    "将下发：" + preview.take(14).joinToString(", ") +
-                        (if (preview.size > 14) " … 共 " + preview.size + " 个" else ""),
-                    fontSize = 10.sp, color = Ink4, lineHeight = 14.sp,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-            } else {
-                Text(
-                    "所选来源没有可用工具 —— 勾了 MCP/连接器却显示 0，说明它没连上或没拉到工具表，去设置里点「刷新 / 重新连接」。",
-                    fontSize = 10.sp, color = Err, lineHeight = 14.sp,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-                OutlinedButton(
-                    onClick = { selected.clear(); vm.setEnabledTools(emptyList()) },
+                    if (toolCount == 0) "没有可用工具" else "下发 $toolCount 个工具",
+                    fontSize = 11.sp, color = if (toolCount == 0) Err else Ink4,
                     modifier = Modifier.weight(1f),
-                ) { Text("全部可用", color = Ink3, fontSize = 12.sp) }
+                )
+                if (cat == null) {
+                    Text(
+                        "清空", fontSize = 12.sp, color = Ink3,
+                        modifier = Modifier.pressable({
+                            selected.clear(); vm.setEnabledTools(emptyList())
+                        }, scale = 0.94f),
+                    )
+                }
                 Button(
                     onClick = { vm.setEnabledTools(selected.toList()); onDismiss() },
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (selected.isEmpty()) "完成" else "完成（" + selected.size + "）", fontSize = 12.sp) }
+                    shape = RoundedCornerShape(10.dp),
+                ) { Text("完成", fontSize = 13.sp) }
             }
+        }
+    }
+}
+
+/** 概览页的分类入口卡：标题 + 数量，右侧 ›。 */
+@Composable
+private fun PickerCategoryCard(
+    title: String,
+    detail: String,
+    accent: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (accent) AccentSoft else Paper2,
+        modifier = Modifier.fillMaxWidth().pressable(onClick, scale = 0.985f),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                color = if (accent) AccentInk else Ink,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(detail, fontSize = 11.sp, color = if (accent) AccentInk else Ink4)
+            Spacer(Modifier.width(6.dp))
+            Text("›", fontSize = 17.sp, color = Ink4)
+        }
+    }
+}
+
+/** 技能行：名称 + 一句说明 + 启停开关（启用即进 Skills Catalog，AI 可发现）。 */
+@Composable
+private fun SkillPickerRow(s: com.seltran.data.skills.SeltranSkill, onToggle: (Boolean) -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (s.enabled) AccentSoft else Paper2,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    s.name.ifBlank { s.id }, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    color = if (s.enabled) Ink else Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                val d = s.descriptionZh.ifBlank { s.description }
+                if (d.isNotBlank()) {
+                    Text(
+                        d, fontSize = 10.sp, color = Ink4, lineHeight = 13.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 1.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            com.seltran.ui.components.GlassSwitch(
+                checked = s.enabled,
+                onCheckedChange = onToggle,
+            )
         }
     }
 }

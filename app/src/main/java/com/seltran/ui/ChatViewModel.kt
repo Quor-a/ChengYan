@@ -1101,6 +1101,25 @@ class ChatViewModel(
         persist()
     }
 
+    // ---------------- 技能（能力选择器的「技能」分类） ----------------
+
+    /** 技能库全量（含停用的），供选择器列出并逐个启停。 */
+    fun allSkills(): List<com.seltran.data.skills.SeltranSkill> =
+        com.seltran.data.skills.SkillStore.load(appContext)
+
+    /**
+     * 启用/停用一条技能。
+     *
+     * 技能不是 function-calling 工具，选择器里开关它的意义是「让不让它进 Skills Catalog」：
+     * 停用的技能不会出现在系统提示词的目录里，AI 就不会去 `skill` 工具加载它。
+     * 与「随消息选中技能下发全文」是两条独立通道，互不影响。
+     */
+    fun setSkillEnabled(id: String, enabled: Boolean) {
+        val list = com.seltran.data.skills.SkillStore.load(appContext)
+        val s = list.firstOrNull { it.id == id } ?: return
+        com.seltran.data.skills.SkillStore.addOrUpdate(appContext, s.copy(enabled = enabled))
+    }
+
     /**
      * 一轮成功对话后的人格维护（v1.9.50）：累加轮数 + 满足节流条件时跑一次自动进化。
      *

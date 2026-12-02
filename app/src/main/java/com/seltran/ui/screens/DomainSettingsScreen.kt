@@ -131,7 +131,7 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
                         fontSize = 16.sp, color = Ink, fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        if (running) cfg.mcpUrl() else "把本机工具表暴露给外部程序调用",
+                        if (running) cfg.mcpUrl() else "对外提供 MCP 端点",
                         fontSize = 11.sp, color = if (running) Ink2 else Ink3,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 1.dp),
@@ -152,8 +152,10 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
             }
         }
 
-        // ══════════════════ 连接参数 ══════════════════
-        SettingsGroupTitle("连接参数")
+        // ══════════════════ 接入（本机 → 局域网 → 公网，合成一块） ══════════════════
+        // 旧版把「连接参数」和「公网入口」拆成两块、中间隔着 DNS 两大块，
+        // 配一个域名要上下翻两屏；每块底下还有两句解释。现在一块到底，不写解释。
+        SettingsGroupTitle("接入")
         SettingsCard {
             OutlinedField("本机域名", cfg.localName) { save(cfg.copy(localName = it)) }
             OutlinedField("端口（1024~65535）", cfg.port.toString()) { s ->
@@ -161,14 +163,31 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
             }
             SettingDivider()
             SettingSwitchRow(
-                "允许局域网访问", "关 = 仅本机；开 = 同网段设备可连",
+                "允许局域网访问", null,
                 checked = cfg.allowExternal,
                 onCheckedChange = { save(cfg.copy(allowExternal = it)); status = "重启服务后生效" },
             )
+            SettingDivider()
+            Text(
+                "公网入口",
+                fontSize = 13.sp, color = Ink3,
+                modifier = Modifier.padding(start = 14.dp, top = 12.dp),
+            )
+            val tunnelTypes = listOf("NONE", "IPV6", "TUNNEL", "REVERSE_PROXY")
+            SettingsSegTabs(
+                listOf("无", "IPv6", "隧道", "反代"),
+                tunnelTypes.indexOf(cfg.tunnelType).coerceAtLeast(0),
+            ) { i -> save(cfg.copy(tunnelType = tunnelTypes[i])) }
+            OutlinedField("公网域名（可选）", cfg.publicDomain) { save(cfg.copy(publicDomain = it)) }
+            if (cfg.tunnelType != "NONE") {
+                OutlinedField("隧道凭据（仅存本机）", cfg.tunnelToken) { save(cfg.copy(tunnelToken = it)) }
+            }
         }
 
-        // ══════════════════ DNS 解析 ══════════════════
-        SettingsGroupTitle("DNS 解析")
+        // ══════════════════ DNS（查询 + 记录管理同一张卡） ══════════════════
+        // 旧版是两个分组两块卡：「DNS 解析」占半屏、下面再起一块「DNS 记录管理」，
+        // 改一条记录要在两块之间来回翻。现在一张卡：先查，再改。
+        SettingsGroupTitle("DNS")
         SettingsCard {
             OutlinedField("要解析的域名", probeDomain) { probeDomain = it }
             Spacer(Modifier.height(4.dp))
@@ -189,16 +208,16 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
                     hapticTick(context)
                 }
             }
-            SettingsHint("依次尝试 阿里云 DoH → DNSPod → Cloudflare → Google，任一可用即返回，并标注实际生效的源。")
             resolveResult?.let { r ->
                 SettingDivider()
                 DnsResultCard(r, localIp)
             }
-        }
-
-        // ══════════════════ DNS 记录管理 ══════════════════
-        SettingsGroupTitle("DNS 记录管理")
-        SettingsCard {
+            SettingDivider()
+            Text(
+                "记录管理",
+                fontSize = 13.sp, color = Ink3,
+                modifier = Modifier.padding(start = 14.dp, top = 12.dp),
+            )
             SettingsSegTabs(listOf("不启用", "Cloudflare", "DNSPod"), providerIdx) { i ->
                 save(cfg.copy(dnsProvider = providers[i]))
                 records = emptyList()
@@ -210,7 +229,6 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
                         save(cfg.copy(dnsToken = it))
                     }
                     OutlinedField("Zone ID", cfg.dnsZoneId) { save(cfg.copy(dnsZoneId = it)) }
-                    SettingsHint("Token 与 Zone ID 都在 Cloudflare 控制台获取；只存本机，不上传。")
                 }
                 "DNSPOD" -> {
                     OutlinedField("Token（格式 ID,TOKEN）", cfg.dnsToken) {
@@ -219,9 +237,8 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
                     OutlinedField("主域名（如 example.com）", cfg.rootDomain()) {
                         save(cfg.copy(dnsDomain = it))
                     }
-                    SettingsHint("DNSPod Token 在「账号设置 → 密钥管理」创建；只存本机，不上传。")
                 }
-                else -> SettingsHint("选择服务商后才能读取/修改解析记录。仅用本页上方的「DNS 解析」做只读查询时可不用配置。")
+                else -> SettingsHint("选择服务商后可读写解析记录")
             }
             if (cfg.dnsProvider != "NONE") {
                 SettingDivider()
@@ -357,34 +374,18 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                SettingsHint("新增前先「读取现有记录」，避免同名冲突；修改时主机名要写成完整域名（如 mcp.example.com）。")
             }
-        }
-
-        // ══════════════════ 公网入口 ══════════════════
-        SettingsGroupTitle("公网入口")
-        SettingsCard {
-            val tunnelTypes = listOf("NONE", "IPV6", "TUNNEL", "REVERSE_PROXY")
-            SettingsSegTabs(
-                listOf("无", "IPv6", "隧道", "反代"),
-                tunnelTypes.indexOf(cfg.tunnelType).coerceAtLeast(0),
-            ) { i -> save(cfg.copy(tunnelType = tunnelTypes[i])) }
-            SettingDivider()
-            OutlinedField("公网域名（可选）", cfg.publicDomain) { save(cfg.copy(publicDomain = it)) }
-            OutlinedField("隧道凭据（仅存本机）", cfg.tunnelToken) { save(cfg.copy(tunnelToken = it)) }
-            SettingDivider()
-            SettingsHint("公网入口由你自己的隧道/反代提供；Seltran 只暴露本机 MCP 端点，不伪造公网域名。")
         }
 
         // ══════════════════ 一键诊断 ══════════════════
         // 用户原话「很多功能不是假实现就是用不了」——真实原因是：五项检测各自为政，
         // 结果全塞到页面底部一行字里，用户点完不知道看哪儿，就判定"没用"。
         // 这里给一个按顺序跑完的入口，把「到底哪一环断了」一句话说清。
-        SettingsGroupTitle("一键诊断")
+        SettingsGroupTitle("自检")
         SettingsCard {
             SettingActionRow(
                 title = if (busyKeys["diagnose"] == true) "诊断中…" else "按顺序体检全部环节",
-                subtitle = "服务 → 握手 → 出口 IP → 域名解析 → 公网连通，逐项给结论",
+                subtitle = "五项一起跑，逐项给结论",
             ) {
                 if (busyKeys["diagnose"] == true) return@SettingActionRow
                 busyKeys["diagnose"] = true
@@ -429,11 +430,9 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
                 SettingDivider()
                 DomainResultBlock(r)
             }
-        }
-
-        // ══════════════════ 穿透与检测 ══════════════════
-        SettingsGroupTitle("穿透与检测")
-        SettingsCard {
+            // 逐项检测与「一键体检」同一张卡：以前分成两块，中间还夹一个分组标题，
+            // 四行动作被推到屏幕外，用户点完体检不知道下面还有东西。
+            SettingDivider()
             DomainActionRow(
                 icon = Icons.Rounded.Router,
                 title = "自动映射端口",
@@ -503,7 +502,7 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
         }
 
         // ══════════════════ 架构摘要 ══════════════════
-        SettingsGroupTitle("架构摘要")
+        SettingsGroupTitle("导出")
         SettingsCard {
             SettingNavRow("复制摘要", "本机地址 / 监听 / 公网 / 穿透状态", onClick = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)

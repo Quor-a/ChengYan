@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import com.seltran.data.ModelConfig
 import com.seltran.net.OpenAiClient
 import com.seltran.ui.components.SettingsGroupTitle
+import com.seltran.ui.components.pressable
 import com.seltran.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -139,28 +140,48 @@ fun ChatPrefsScreen(
 
             // ====== 02 测试连接 ======
             ChapterLabel("02", "测试连接")
-            testResult?.let { (ok, msg) ->
-                InfoBox(msg, tone = if (ok) Ok else Err)
-                Spacer(Modifier.height(10.dp))
-            }
-            OutlinedButton(
-                onClick = {
-                    if (config.url.isBlank() || config.model.isBlank()) {
-                        testResult = false to "请先在模型配置中完成接入点设置"
-                        return@OutlinedButton
-                    }
-                    testing = true; testResult = null
-                    scope.launch {
-                        val client = OpenAiClient()
-                        testResult = client.test(config).fold({ true to "✓ $it" }, { false to "✗ ${it.message ?: "连接失败"}" })
-                        testing = false
-                    }
-                },
-                enabled = !testing,
+            // 旧版这里是一个 0.4dp 描边的大按钮孤零零杵着（截图点名）：现在做成设置行形态，
+            // 左侧标题、右侧「测试」标签，点整行即测；结果就地贴在下面。
+            Surface(
                 shape = RoundedCornerShape(10.dp),
-                border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2)
-            ) { Text(if (testing) "测试中…" else "测试当前接入点") }
+                color = Paper2,
+                modifier = Modifier.fillMaxWidth().then(
+                    Modifier.pressable({
+                        if (testing) return@pressable
+                        if (config.url.isBlank() || config.model.isBlank()) {
+                            testResult = false to "请先在模型配置中完成接入点设置"
+                            return@pressable
+                        }
+                        testing = true; testResult = null
+                        scope.launch {
+                            val client = OpenAiClient()
+                            testResult = client.test(config)
+                                .fold({ true to "✓ $it" }, { false to "✗ ${it.message ?: "连接失败"}" })
+                            testing = false
+                        }
+                    }, scale = 0.988f)
+                ),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("测试当前接入点", fontSize = 15.sp, color = Ink, modifier = Modifier.weight(1f))
+                    Text(
+                        if (testing) "测试中" else "测试",
+                        fontSize = 12.sp,
+                        color = if (testing) Ink4 else AccentInk,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .background(if (testing) Paper3 else AccentSoft, RoundedCornerShape(7.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            testResult?.let { (ok, msg) ->
+                Spacer(Modifier.height(8.dp))
+                InfoBox(msg, tone = if (ok) Ok else Err)
+            }
             Spacer(Modifier.height(18.dp))
 
             // ====== 03 备份与恢复 ======

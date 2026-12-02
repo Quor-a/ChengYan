@@ -735,8 +735,8 @@ private fun AdbContent(context: android.content.Context) {
     Column(Modifier.fillMaxSize()) {
         SettingsSegTabs(listOf("无线调试", "USB 直连"), mode, Modifier.padding(bottom = 10.dp)) { mode = it }
         SettingsHint(
-            if (mode == 0) "开发者选项 → 无线调试 →「使用配对码配对设备」，本页扫描后填 6 位码；配对成功即固化权限，重启前一直有效。"
-            else "用数据线连另一台设备，授权后可在那台设备上执行 shell、启应用、查电量与型号。"
+            if (mode == 0) "无线调试 →「使用配对码配对设备」，配对成功即固化权限"
+            else "数据线连另一台设备，授权后可在那台设备执行 shell、启应用、查电量"
         )
         when (mode) {
             0 -> WirelessAdbSection(context)
@@ -908,19 +908,10 @@ private fun WirelessAdbSection(context: android.content.Context) {
                     }
                 }
                 Spacer(Modifier.height(6.dp))
+                // 只留一行操作指引。原理（systemui 窗口读不到、Shizuku 的做法）不写在设置页。
                 Text(
-                    "系统那个「6 位配对码」对话框是 systemui 的窗口，App 读不到（除非用无障碍去抓）。" +
-                        "所以配对码反过来放到**通知栏**里收 —— Shizuku 就是这么做的：" +
-                        "本 App 用 mDNS 自己找到配对端口，你只需把系统弹窗上的 6 位数字敲进通知栏那个输入框。",
-                    fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "① 点「打开无线调试」→ 系统页里点「使用配对码配对设备」，别关那个弹窗\n" +
-                        "② 回来点「开始配对」，下拉通知栏会看到「正在搜索 / 已找到配对服务」\n" +
-                        "③ 点通知上的「输入配对码」，直接在下拉通知里敲 6 位数字\n" +
-                        "④ 成功通知出现即完成：已自动连接 + 自动固化特权",
-                    fontSize = 11.sp, color = Ink4, lineHeight = 17.sp,
+                    "打开配对弹窗 → 点「开始配对」→ 在下拉通知里输 6 位码",
+                    fontSize = 11.sp, color = Ink4, lineHeight = 15.sp,
                 )
                 if (pairSvcMsg.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
@@ -1865,11 +1856,11 @@ private fun AboutContent(context: android.content.Context) {
     // 本项目自身授权（多协议作用域）：放在第三方组件之前，先讲清「这个 App 本身能不能用」。
     val selfScopes = remember {
         listOf(
-            "应用原创代码（app/、构建脚本、技能与连接器数据）" to "GPL-3.0",
-            "showerclient/ 后台虚拟屏模块（自有）" to "Apache-2.0",
-            "文档与说明（README / docs）" to "CC BY 4.0",
+            "应用代码、构建脚本、技能与连接器数据" to "GPL-3.0",
+            "showerclient 虚拟屏模块" to "Apache-2.0",
+            "文档与说明" to "CC BY 4.0",
             "内嵌 Linux 二进制（bash / proot / Alpine）" to "各自原协议",
-            "「Seltran / Seltran」名称与图标" to "保留全部权利",
+            "名称与图标" to "保留权利",
         )
     }
     val groups = remember(libs) { libs.groupBy { it.lic }.toList().sortedByDescending { it.second.size } }
@@ -1878,53 +1869,64 @@ private fun AboutContent(context: android.content.Context) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
 
-        // ══════════════ 品牌卡 ══════════════
+        // ══════════════ 品牌卡（一屏之内先说清「这是什么、哪个版本」） ══════════════
         Spacer(Modifier.height(6.dp))
         Surface(
             shape = RoundedCornerShape(10.dp), color = Card,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 22.dp, horizontal = 18.dp),
+                Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
-                    Modifier.size(64.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                    Modifier.size(56.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .background(Ink),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        "S", fontSize = 28.sp, color = Paper,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
+                    // 用真实启动图标的前景层（Sela 猫脸），不再画一个字母当 logo。
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(com.seltran.R.mipmap.ic_launcher_foreground),
+                        contentDescription = null,
+                        modifier = Modifier.size(52.dp),
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text("Seltran", fontSize = 19.sp, color = Ink, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(3.dp))
-                Text("原生 Android AI 伴侣 · Kotlin / Compose", fontSize = 12.sp, color = Ink3)
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    VerPill("v${ver?.versionName ?: "?"}")
-                    VerPill("构建 ${ver?.longVersionCode ?: 0}")
-                    VerPill(if (abi.isNotBlank()) abi else "通用")
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    listOf(
+                        "v${ver?.versionName ?: "?"}",
+                        "构建 ${ver?.longVersionCode ?: 0}",
+                        abi.ifBlank { "通用" },
+                    ).joinToString(" · "),
+                    fontSize = 11.sp, color = Ink3,
+                )
+            }
+        }
+
+        // ══════════════ 许可（只列范围与协议，不写论证长文） ══════════════
+        SettingsGroupTitle("许可")
+        SettingsCard {
+            selfScopes.forEachIndexed { i, pair ->
+                if (i > 0) SettingDivider()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(pair.first, fontSize = 13.sp, color = Ink, modifier = Modifier.weight(1f))
+                    LicPill(pair.second)
                 }
             }
         }
 
-        // ══════════════ 构建信息 ══════════════
-        SettingsGroupTitle("构建信息")
+        // ══════════════ 构建（版本/构建号/ABI 已在品牌卡，这里只留排查要用的） ══════════════
+        SettingsGroupTitle("构建")
         SettingsCard {
-            InfoRow("版本名称", ver?.versionName ?: "?")
-            SettingDivider()
-            InfoRow("版本代码", (ver?.longVersionCode ?: 0).toString())
-            SettingDivider()
             InfoRow("包名", context.packageName)
             SettingDivider()
             InfoRow("目标 SDK", (appInfo?.targetSdkVersion ?: 0).toString())
-            SettingDivider()
-            InfoRow("设备 ABI", abi.ifBlank { "未知" })
             SettingDivider()
             // 构建指纹很长，单独一行给满宽度（旧版挤在 200dp 里被截成 "build-179607078992 commit-d3…"）
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
@@ -1939,76 +1941,13 @@ private fun AboutContent(context: android.content.Context) {
             }
         }
 
-        // ══════════════ 本项目许可（多协议作用域） ══════════════
-        // 旧版从这里直接开问「多少个组件」，用户看完仍不知道「这个 App 本身我能不能用、能不能闭源分发」。
-        // 先把本项目自身的作用域讲清楚，再谈第三方组件。
-        SettingsGroupTitle("本项目许可")
-        SettingsCard {
-            selfScopes.forEachIndexed { i, pair ->
-                if (i > 0) SettingDivider()
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        pair.first, fontSize = 12.sp, color = Ink2, lineHeight = 16.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        pair.second, fontSize = 10.sp, color = AccentInk,
-                        modifier = Modifier
-                            .background(AccentSoft, RoundedCornerShape(5.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-            }
-            SettingDivider()
-            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
-                Text(
-                    "为什么主体是 GPL-3.0 而不是 Apache-2.0",
-                    fontSize = 12.sp, color = Ink2, fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    "APK 内随包分发 bash 5.3.9（GPL-3.0-or-later）与 PRoot loader（GPL-2.0+），" +
-                        "声明为 Apache-2.0 会与包内 GPL 组件自相矛盾；反过来 Apache-2.0 依赖可单向并入 GPLv3，" +
-                        "所以 GPL-3.0 是唯一方向成立的选择。内嵌 Linux 二进制是独立进程聚合分发，不改变应用代码授权。",
-                    fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
-                )
-            }
-        }
-
-        // ══════════════ 开源组件 ══════════════
+        // ══════════════ 开源组件（一组一卡，默认收起） ══════════════
         SettingsGroupTitle("开源组件")
-        // 概览卡：旧版这里只有一句「共 16 项，按许可证分组」，用户看完仍不知道
-        // 「这些许可会不会限制我」「到底装了些什么」。用一张卡把结论先给出。
-        Surface(
-            shape = RoundedCornerShape(10.dp), color = Paper3,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "$inApkCount 个组件进 APK", fontSize = 13.sp,
-                        color = Ink, fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "${groups.size} 种许可证", fontSize = 11.sp, color = Ink3,
-                        modifier = Modifier
-                            .background(Card, RoundedCornerShape(5.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "本项目为多协议授权：原创代码 GPL-3.0（分发须给源码），移植模块保留 Apache-2.0，" +
-                        "内嵌 Linux 二进制按各自原协议聚合分发。依赖侧全部为宽松许可，义务只是保留声明。",
-                    fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
-                )
-            }
-        }
+        Text(
+            "$inApkCount 个组件 · ${groups.size} 种许可",
+            fontSize = 11.sp, color = Ink4,
+            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+        )
 
         // 每种许可证一张卡：旧版把 6 组全塞进一张大卡、把 10 个 Apache 组件平铺成
         // 10 行带 › 的列表 —— 首屏就被这一坨淹没，且看不出分组边界。
@@ -2057,17 +1996,15 @@ private fun AboutContent(context: android.content.Context) {
             }
         }
 
-        // ══════════════ 说明 ══════════════
-        SettingsGroupTitle("说明")
+        // ══════════════ 导出 ══════════════
+        SettingsGroupTitle("导出")
         SettingsCard {
-            SettingNavRow(
-                "复制完整许可证清单", "把所有组件与对应许可证复制到剪贴板",
-            ) {
+            SettingActionRow("复制许可证清单") {
                 clipboard?.setPrimaryClip(
                     android.content.ClipData.newPlainText(
                         "licenses",
                         buildString {
-                            appendLine("Seltran 上游 ${ver?.versionName ?: ""}（${context.packageName}）许可证清单")
+                            appendLine("Seltran ${ver?.versionName ?: ""}（${context.packageName}）许可证清单")
                             appendLine()
                             appendLine("【本项目许可（多协议）】")
                             selfScopes.forEach { (scope, lic) -> appendLine("  · $scope → $lic") }
@@ -2082,18 +2019,6 @@ private fun AboutContent(context: android.content.Context) {
                             }
                             append("各组件版权归其作者所有，按其许可证使用。")
                         },
-                    ),
-                )
-            }
-            SettingDivider()
-            SettingNavRow(
-                "上游署名", "移植模块按上游许可证保留署名，不继承上游品牌",
-            ) {
-                clipboard?.setPrimaryClip(
-                    android.content.ClipData.newPlainText(
-                        "attribution",
-                        "Seltran 上游 为独立项目；Shower 虚拟屏通道、Skills 体系等模块移植自上游开源项目，" +
-                            "版权归原作者，按原许可证使用。",
                     ),
                 )
             }
@@ -2167,14 +2092,14 @@ private fun AboutContent(context: android.content.Context) {
     }
 }
 
-/** 品牌卡上的版本胶囊。 */
+/** 许可范围右侧的协议胶囊：小、平、无边，只做标签用。 */
 @androidx.compose.runtime.Composable
-private fun VerPill(text: String) {
+private fun LicPill(text: String) {
     Text(
-        text, fontSize = 10.sp, color = Ink2,
+        text, fontSize = 10.sp, color = AccentInk,
         modifier = Modifier
-            .background(Paper3, RoundedCornerShape(7.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .background(AccentSoft, RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
     )
 }
 
