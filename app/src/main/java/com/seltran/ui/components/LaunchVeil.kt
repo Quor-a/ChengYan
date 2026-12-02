@@ -184,25 +184,15 @@ fun LaunchVeil(onDone: () -> Unit) {
                         style = Stroke(width = stroke, cap = StrokeCap.Round),
                     )
                 }
-                // 与图标同源的标记：深墨圆角方 + 浅灰 S
+                // 与启动图标同源：Sela 猫脸 + 纸感浅底（不再画字母 S）
                 Box(
                     Modifier
-                        .size(64.dp)
                         .graphicsLayer {
                             val s = 0.94f + reveal * 0.06f + if (pressed) 0.02f else 0f
                             scaleX = s; scaleY = s
                         }
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Ink),
-                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        "S",
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Paper,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    SeltranMark(64.dp)
                 }
             }
 

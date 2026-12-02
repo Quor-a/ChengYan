@@ -72,6 +72,7 @@ import com.seltran.data.Message
 import com.seltran.data.SUGGESTIONS
 import com.seltran.ui.ChatViewModel
 import com.seltran.ui.components.MessageBubble
+import com.seltran.ui.components.SeltranMark
 import com.seltran.ui.components.hapticTick
 import com.seltran.ui.components.pressable
 import com.seltran.ui.theme.*
@@ -811,24 +812,18 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
 private fun WelcomeView(config: com.seltran.data.ModelConfig, onSend: (String) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth().padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center) {
-        Box(
-            Modifier.size(64.dp).background(Ink, RoundedCornerShape(20.dp)),
-            contentAlignment = Alignment.Center
-        ) {
+        // 与桌面图标、启动页同一套标记（Sela 猫脸 + 纸感浅底）
+        SeltranMark(64.dp)
+        Spacer(Modifier.height(18.dp))
+        Text("SELTRAN", fontFamily = FontFamily.Monospace, fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, letterSpacing = 4.sp, color = Ink)
+        if (!config.configured) {
             Text(
-                "S", fontFamily = FontFamily.Monospace, fontSize = 30.sp,
-                color = Paper, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                "先在右上角「设置」中填入接口地址与密钥",
+                style = MaterialTheme.typography.bodySmall, color = Ink3,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.padding(top = 8.dp),
             )
         }
-        Spacer(Modifier.height(16.dp))
-        Text("SELTRAN", fontFamily = FontFamily.Monospace, fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, letterSpacing = 4.sp, color = Ink)
-        Text("LOCAL FIRST · CLARITY IN WORDS", fontSize = 9.sp, letterSpacing = 3.sp, color = Ink3, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(vertical = 6.dp))
-        Text(
-            if (config.configured) "所有推理都在本机完成。\n从下面的常用场景开始，或直接输入你的问题。"
-            else "所有推理都在本机完成。\n先在右上角「设置」中填入接口地址与密钥。",
-            style = MaterialTheme.typography.bodySmall, color = Ink2, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            lineHeight = 22.sp
-        )
         Spacer(Modifier.height(24.dp))
         SUGGESTIONS.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {

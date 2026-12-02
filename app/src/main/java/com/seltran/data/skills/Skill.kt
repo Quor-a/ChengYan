@@ -46,7 +46,7 @@ data class SeltranSkill(
     /** 能力关键词（front-matter `abilityWords:`，市场按分工匹配用）。 */
     val abilityWords: String = "",
     /**
-     * 内置技能签名校验状态："unknown" / "verified" / "failed" / "unsigned"。
+     * 来源校验状态（历史字段，仅用于展示来源徽标）："unknown" / "verified" / "failed" / "unsigned"。
      */
     val signState: String = "unknown",
     /** 技能归属的灵魂卡 id。空 = 全局共享。 */
@@ -171,14 +171,14 @@ const val DEFAULT_SKILL_PARAMS =
  */
 object SeltranSkillSuites {
     val ORDER: List<String> = listOf(
-        "cluster-v2", "design-studio", "cloudflare", "douyin-tiktok", "edgeone", "github", "deploy",
+        "seltran", "design-studio", "cloudflare", "douyin-tiktok", "edgeone", "github", "deploy",
         "frontend-design", "humanizer", "search", "weather", "music",
         "ai-news", "document", "ppt-mindmap", "agent", "memory",
         "code", "self", "wxa", "ima", "qq-bot", "contract", "docker", "patent",
         "general",
     )
     val LABELS: Map<String, String> = mapOf(
-        "cluster-v2" to "集群方法论套件（工作流 + 自检清单）",
+        "seltran" to "Seltran 内置规程",
         "design-studio" to "设计 / 美术套件",
         "cloudflare" to "Cloudflare 套件",
         "douyin-tiktok" to "抖音 / TikTok 套件",
@@ -218,38 +218,21 @@ object SeltranSkillSuites {
     }
 }
 
-/**
- * 内置技能签名器：用 HMAC-SHA256 对随包技能的「规范内容」做签名，
- * 播种前/排查时重新计算并比对，检测技能文件是否被篡改。
- * 这是「随包完整性校验」而非「第三方代码签名」——私钥不下发、只内置 salt 做 HMAC。
- */
-object SkillSigner {
-    /** 内置 HMAC salt（与构建期签名脚本保持一致）。仅用于随包资产完整性校验。 */
-    const val SALT = "seltran-builtin-skill-sign-v1"
 
-    fun sign(id: String, name: String, content: String): String = hmacSha256("$id|$name|$content", SALT)
-
-    /** 校验：重新计算并比对。sig 为空视为未签名（返回 false 但 signState=unsigned）。 */
-    fun verify(id: String, name: String, content: String, sig: String?): Boolean {
-        if (sig.isNullOrBlank()) return false
-        return sign(id, name, content) == sig
-    }
-
-    private fun hmacSha256(data: String, key: String): String {
-        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
-        mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-        return mac.doFinal(data.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-    }
-}
 
 /** 技能持久化（SharedPreferences，JSON 数组）。 */
 object SkillStore {
     private const val PREFS = "seltran_skills"
     private const val KEY = "skills"
 
-    /** 首次启动把 assets/cluster-skills/ 下随包内置技能播种进用户技能库。 */
-    private const val KEY_BUILTIN_V1 = "builtin_cluster_skills_v1"
+    /** 一次性清理守卫：早期版本随包写入的上游方法论技能已经删过了。 */
+    private const val KEY_BUILTIN_V1 = "builtin_seltran_skills_v1"
+
+    /**
+     * 已废弃的上游套件名（随包 14 条「集群方法论」技能）。
+     * 老版本已把它们写进 prefs 并持久化，只换 assets 是删不掉的，播种前必须整批清掉。
+     */
+    private const val SUITE_LEGACY_UPSTREAM = "cluster-v2"
 
     /** 旧版文件式 SkillManager（filesDir/skills/）一次性迁移守卫。 */
     private const val KEY_LEGACY_MIGRATED = "legacy_fileskills_migrated_v1"
@@ -291,54 +274,23 @@ object SkillStore {
     )
 
     /**
-     * 播种随包内置技能（assets/cluster-skills/manifest.json + 同目录 SKILL.md）。
-     * 用 manifest 里的稳定 id（cluster_<sha1>），幂等：已存在则跳过，用户删过也不会被强制加回。
-     * 默认 enabled=true / callable=false / alwaysOn=false：
-     * - 内置技能定位是「注入系统提示词的行为约束 / 能力说明」，不默认注册成 function-calling 工具
-     *   （否则工具集被 60+ 技能压垮）。
-     * - 开启后仍按需注入，不污染全局提示词。
+     * 不再随包播种任何内置技能 —— 能力只有一个来源：**技能市场安装 / 本地导入**。
+     *
+     * 历史：早期版本随包塞了 14 条上游方法论技能（review / role-forge / skill-fetch /
+     * strategy / ui-design …），那是上游产品专有的东西，还带「CAPABILITY 阶段补救动作」这类
+     * 只对上游成立的说法。它们被写进 prefs 后会一直留在「已安装」里，所以这里做一次性清理：
+     * 把 suite 命中上游套件的条目删掉，之后不再新增。
+     *
+     * 换包名/升级都不会把用户从市场装的技能清掉（它们的 suite 不是上游套件名）。
      */
-    fun seedBuiltinSkills(context: Context) {
+    fun purgeLegacyBuiltinSkills(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_BUILTIN_V1, false)) return
         prefs.edit().putBoolean(KEY_BUILTIN_V1, true).apply()
         runCatching {
-            val am = context.assets
-            val manifest = JSONObject(am.open("cluster-skills/manifest.json").bufferedReader().readText())
-            val arr = manifest.optJSONArray("skills") ?: return@runCatching
-            val current = loadRaw(context)
-            val existing = current.map { it.id }.toSet()
-            val list = current.toMutableList()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id", "")
-                val file = o.optString("file", "")
-                val suite = o.optString("suite", "cluster-v2").trim()
-                val signature = o.optString("signature", "").trim()
-                if (id.isEmpty() || file.isEmpty() || id in existing) continue
-                val md = runCatching { am.open("cluster-skills/$file").bufferedReader().readText() }.getOrNull() ?: continue
-                val parsed = parseSkillMd(md).firstOrNull() ?: continue
-                val signState = when {
-                    signature.isBlank() -> "unsigned"
-                    SkillSigner.verify(id, parsed.name, md, signature) -> "verified"
-                    else -> "failed"
-                }
-                if (signState == "failed") {
-                    android.util.Log.w("SkillStore", "内置技能签名校验失败（可能已篡改）：$id / ${parsed.name}")
-                }
-                list.add(
-                    parsed.copy(
-                        id = id,
-                        suite = suite,
-                        signState = signState,
-                        enabled = true,
-                        callable = false,
-                        alwaysOn = false,
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                )
-            }
-            if (list.size != current.size) save(context, list)
+            val before = loadRaw(context)
+            val after = before.filterNot { it.suite == SUITE_LEGACY_UPSTREAM }
+            if (after.size != before.size) save(context, after)
         }
     }
 
@@ -394,44 +346,9 @@ object SkillStore {
     }
 
     fun load(context: Context): List<SeltranSkill> {
-        seedBuiltinSkills(context)
+        purgeLegacyBuiltinSkills(context)
         migrateLegacyFileSkills(context)
         return loadRaw(context)
-    }
-
-    /** 签名排查：逐条校验随包内置技能的 HMAC 签名（直接比对 assets 源）。 */
-    data class SkillVerifyReport(
-        val total: Int,
-        val verified: Int,
-        val failed: Int,
-        val unsigned: Int,
-        val failedNames: List<String>,
-    )
-
-    fun verifyBuiltinSignatures(context: Context): SkillVerifyReport {
-        val am = context.assets
-        val manifest = runCatching {
-            JSONObject(am.open("cluster-skills/manifest.json").bufferedReader().readText())
-        }.getOrNull() ?: return SkillVerifyReport(0, 0, 0, 0, emptyList())
-        val arr = manifest.optJSONArray("skills") ?: return SkillVerifyReport(0, 0, 0, 0, emptyList())
-        var verified = 0
-        var failed = 0
-        var unsigned = 0
-        val failedNames = mutableListOf<String>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val id = o.optString("id", "")
-            val file = o.optString("file", "")
-            val signature = o.optString("signature", "").trim()
-            val md = runCatching { am.open("cluster-skills/$file").bufferedReader().readText() }.getOrNull() ?: continue
-            val name = parseSkillMd(md).firstOrNull()?.name ?: o.optString("name", id)
-            when {
-                signature.isBlank() -> unsigned++
-                SkillSigner.verify(id, name, md, signature) -> verified++
-                else -> { failed++; failedNames.add(name) }
-            }
-        }
-        return SkillVerifyReport(arr.length(), verified, failed, unsigned, failedNames)
     }
 
     /**
@@ -659,8 +576,8 @@ object SkillStore {
         }
     }
 
-    /** 稳定 id：cluster_<sha1(name)[:12]>（与 上游 manifest 同算法）。 */
-    fun stableId(name: String): String = "cluster_" + SeltranSkill.sha1hex(name).take(12)
+    /** 稳定 id：seltran_<sha1(name)[:12]>（导入外部技能包时用作去重键）。 */
+    fun stableId(name: String): String = "seltran_" + SeltranSkill.sha1hex(name).take(12)
 
     /** 按名称精确查技能。 */
     fun byName(context: Context, name: String): SeltranSkill? =

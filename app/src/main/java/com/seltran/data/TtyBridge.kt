@@ -400,13 +400,21 @@ fetch_bash(){
             // 并发竞态：锁外准备期间另一线程可能已建好会话
             if (pty != null && pty!!.isAlive()) { stage = ""; return 1L }
             stage = "启动 shell…"
-            // 先验原生库：libpty.so 的 JNI 符号必须与 com.seltran.data.Pty 对齐
-            val jniOk = runCatching { Pty.jniSelfTest() == 42 }.getOrElse {
-                lastError = "原生 PTY 库不可用（${it::class.java.simpleName}: ${it.message}）"
+            // 先验原生库：装载失败是真的没救，直接报明原因（别混进「符号不对」）
+            Pty.loadError?.let { e ->
+                lastError = "原生 PTY 库装载失败（$e）"
                 stage = ""
                 return -10L
             }
-            if (!jniOk) { lastError = "原生 PTY 库自检失败（符号返回值异常）"; stage = ""; return -10L }
+            // 🔴 符号自检只做「记录」，绝不作为启动闸门。
+            //    上一版把它写成 internal external → Kotlin 名字修饰成 jniSelfTest$app_release，
+            //    JNI 找不到符号，于是自检本身成了故障点、终端整段被卡死在 -10。
+            //    诊断代码不许有能力弄坏主链路：这里出错只写进 lastError 备注，
+            //    真正的判定交给下面 Pty.start 自己抛的异常。
+            val selfTestNote = runCatching { Pty.jniSelfTest() }
+                .fold({ if (it == 42) "" else "jniSelfTest 返回 $it" },
+                    { "jniSelfTest 异常 ${it::class.java.simpleName}" })
+            if (selfTestNote.isNotBlank()) append("[selftest] $selfTestNote（不影响启动，按 forkpty 实际结果判定）\n")
             val env = prootEnv()
             val cmd = buildProotLaunch()
             // 🔴 startingPid 保护：防 init 自检清扫/上一轮 killOrphanRuntimes 误杀新 pty
@@ -648,7 +656,9 @@ fetch_bash(){
         appendLine("proot=${File(binDir, "proot").let { "${it.exists()} ${it.canExecute()}" }}")
         appendLine("loader=${File(binDir, "loader").let { "${it.exists()} ${it.canExecute()}" }}")
         // 原生库自检：只看 loadLibrary 不够（能加载但符号名不匹配照样 UnsatisfiedLinkError），
-        // 真正调一次 native 才算过。
+        // 真正调一次 native 才算过。装载失败与符号缺失要分开报，否则永远只看得到
+        // 一句 "is the library loaded?"。
+        appendLine("ptyLib=${Pty.loadError ?: "ok"}")
         appendLine("ptyJni=${runCatching { "ok(${Pty.jniSelfTest()})" }.getOrElse { "${it::class.java.simpleName}:${it.message}" }}")
         appendLine("ptyAlive=${pty?.isAlive() == true}")
         appendLine("stage=$stage")

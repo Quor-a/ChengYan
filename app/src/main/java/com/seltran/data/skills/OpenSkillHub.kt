@@ -10,7 +10,7 @@ import org.json.JSONObject
 /**
  * ★ 开源技能市场（Open Skill Hub）★（忠实移植自 开源上游 的 ClusterOpenSkillHub.kt）
  *
- * 技能不只有随包那些，还能去开源社区现拉现装。
+ * 技能全部来自开源社区 / 本地导入，App 不随包附带任何技能。
  *
  * ## 数据来源（全部实测存在）
  * - `anthropics/skills`：`skills/<name>/SKILL.md`

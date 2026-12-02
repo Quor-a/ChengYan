@@ -1,22 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 图标底色：深墨垂直渐变（#1C1F25 → #0E1013）。
-     纯平色在桌面上是一块死板，极浅的渐变让方块有"受光"的方向感。
-     🔴 这张图只做背景层，必须不含任何图形 —— 图形在前景 PNG 里。 -->
+<!-- 图标底色：纸感浅底（米白受光 → 下沉暖灰），再压一层左上高光与右下暖砂晕。
+     🔴 这里只放底色，图形全在前景 PNG 里。
+     历史版本是 #1C1F25→#0E1013 的深墨渐变，桌面上就是一块黑，用户明确否掉。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- 1. 主渐变：左上受光 → 右下沉 -->
     <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
-        <aapt:attr xmlns:aapt="http://schemas.android.com/aapt" name="android:fillColor">
+        <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="54"
-                android:startY="0"
-                android:endX="54"
-                android:endY="108">
-                <item android:offset="0" android:color="#1C1F25" />
-                <item android:offset="1" android:color="#0E1013" />
+                android:startX="0" android:startY="0"
+                android:endX="96" android:endY="108">
+                <item android:offset="0" android:color="#FCF9F4" />
+                <item android:offset="0.55" android:color="#F0EBE2" />
+                <item android:offset="1" android:color="#D9D1C2" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 2. 左上纸面受光 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="26" android:centerY="20"
+                android:gradientRadius="74">
+                <item android:offset="0" android:color="#8CFFFFFC" />
+                <item android:offset="1" android:color="#00FFFFFC" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 3. 右下暖砂晕：让浅底不死板 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="94" android:centerY="96"
+                android:gradientRadius="64">
+                <item android:offset="0" android:color="#3BD3C1A6" />
+                <item android:offset="1" android:color="#00D3C1A6" />
             </gradient>
         </aapt:attr>
     </path>

@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.seltran.ui.components.SeltranMark
 import com.seltran.ui.components.SettingActionRow
 import com.seltran.ui.components.SettingDivider
 import com.seltran.ui.components.SettingNavRow
@@ -1879,19 +1880,8 @@ private fun AboutContent(context: android.content.Context) {
                 Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(
-                    Modifier.size(56.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Ink),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    // 用真实启动图标的前景层（Sela 猫脸），不再画一个字母当 logo。
-                    androidx.compose.foundation.Image(
-                        painter = androidx.compose.ui.res.painterResource(com.seltran.R.mipmap.ic_launcher_foreground),
-                        contentDescription = null,
-                        modifier = Modifier.size(52.dp),
-                    )
-                }
+                // 与桌面图标同一套标记（纸感浅底 + Sela 猫脸），不再是深底配字母。
+                SeltranMark(56.dp)
                 Spacer(Modifier.height(10.dp))
                 Text("Seltran", fontSize = 19.sp, color = Ink, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))

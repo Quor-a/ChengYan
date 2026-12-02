@@ -175,17 +175,6 @@ fun SeltranSkillsScreen(context: Context) {
                 IconButton(onClick = { showAuthorGuide = true }) {
                     Icon(Icons.Filled.Help, contentDescription = "如何添加技能", tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(onClick = {
-                    val r = SkillStore.verifyBuiltinSignatures(ctx)
-                    val msg = buildString {
-                        append("内置技能签名校验：通过 ${r.verified}/${r.total}")
-                        if (r.failed > 0) append("，⚠️ 失败(疑似篡改) ${r.failed}：${r.failedNames.joinToString("、")}")
-                        if (r.unsigned > 0) append("，未签名 ${r.unsigned}")
-                    }
-                    Toast.makeText(ctx, msg, if (r.failed > 0) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
-                }) {
-                    Icon(Icons.Filled.Verified, contentDescription = "验证签名", tint = MaterialTheme.colorScheme.primary)
-                }
                 Spacer(Modifier.weight(1f))
                 Text(
                     "共 ${skills.size} 个技能",
