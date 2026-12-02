@@ -8,7 +8,7 @@ import java.io.InputStream
 import java.io.OutputStream
 
 /**
- * 真 PTY（forkpty）——Seltran独立实现。
+ * 真 PTY（forkpty）——澄言独立实现。
  *
  * 关键：这不是 ProcessBuilder 的管道，而是 JNI forkpty 出来的真终端：
  * 有 controlling tty，^C 发 SIGINT，isatty=1，行规程由内核完成。
@@ -30,26 +30,8 @@ class Pty(
         if (reaped) return false
         val rc = Companion.waitPidTimeout(pid, 0)   // 0 超时：立即返回，不轮询
         if (rc == -1) { reaped = true; return false }  // ECHILD：已被回收
-        if (rc >= 0) { reaped = true; return false }   // 已退出（本次被回收）
-        return rc == -2                                // -2=仍运行
+        return rc == -2                                // -2=仍运行；>=0=已死且本次回收
     }
-
-    /**
-     * PTY master 当前可读字节数。
-     *
-     * 🔴 不要用 `FileInputStream.available()`：libcore 对字符设备/PTY 的实现在部分 ROM
-     *    恒返回 0，poll() 于是一次字节都读不到，shell 明明在输出，界面却永远空白。
-     *    这里走 native ioctl(FIONREAD)（pty.c 里 getAvailableBytes 早已实现，只是 Kotlin
-     *    一直没声明、没用）。
-     */
-    fun availableBytes(): Int = runCatching {
-        Companion.getAvailableBytes(masterFdInt)
-    }.getOrDefault(-1)
-
-    /** termios 标志位自检：ICANON/ECHO/ISIG/IEXTEN，诊断「输入没反应」时用。 */
-    fun terminalFlags(): Int = runCatching {
-        Companion.getTerminalFlags(masterFdInt)
-    }.getOrDefault(-1)
 
     /** 温和销毁：SIGHUP 整组（线路规程会话断开），关两端 fd，并回收子进程防 zombie。 */
     fun destroy() {
@@ -83,18 +65,8 @@ class Pty(
     }
 
     companion object {
-        /** 原生库装载失败原因（null = 装载成功）。旧实现把这个异常直接吞掉， */
-        /** 于是所有 native 调用都只报「is the library loaded?」，查不到真正原因。 */
-        @Volatile
-        var loadError: String? = null
-            private set
-
         init {
-            try {
-                System.loadLibrary("pty")
-            } catch (t: Throwable) {
-                loadError = t::class.java.simpleName + ": " + t.message
-            }
+            try { System.loadLibrary("pty") } catch (_: UnsatisfiedLinkError) {}
         }
 
         fun start(command: Array<String>, env: Map<String, String>, workingDir: File): Pty {
@@ -134,22 +106,6 @@ class Pty(
         private external fun waitFor(pid: Int): Int
         private external fun killGroup(pid: Int, sig: Int): Int
         private external fun waitPidTimeout(pid: Int, timeoutMs: Int): Int
-
-        /** native ioctl(FIONREAD)：PTY master 可读字节数；-1=ioctl 失败。 */
-        external fun getAvailableBytes(fd: Int): Int
-
-        /** native tcgetattr：bit0 ICANON / bit1 ECHO / bit2 ISIG / bit3 IEXTEN。 */
-        external fun getTerminalFlags(fd: Int): Int
-
-        /**
-         * JNI 符号自检：正常返回 42。
-         *
-         * 🔴 必须是 **public**（不能用 internal）：Kotlin 会给 internal 成员做名字修饰，
-         *    编译后变成 `jniSelfTest$app_release`，JNI 侧要找的符号就变成
-         *    `Java_..._jniSelfTest_00024app_1release` —— C 里根本没有，于是永远
-         *    UnsatisfiedLinkError。上一版就是这么把终端一直显示成「原生 PTY 库不可用」的。
-         */
-        external fun jniSelfTest(): Int
     }
 
     fun setWindowSize(rows: Int, cols: Int): Boolean = setPtyWindowSize(masterFdInt, rows, cols) == 0

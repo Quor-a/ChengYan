@@ -6,7 +6,7 @@ import java.nio.file.Files
 import java.nio.file.Paths
 
 /**
- * 上游 终端运行时 —— **Alpine Linux 3.24 rootfs + proot + 真 PTY，独立实现**。
+ * Seltran 终端运行时 —— **Alpine Linux 3.24 rootfs + proot + 真 PTY，独立实现**。
  *
  * 完整链路（自研实现）：
  *   1) linkNativeLibs(): nativeLibraryDir 的交叉编译工具链（bash/busybox/proot/loader/talloc）
@@ -34,21 +34,9 @@ object TtyBridge {
     var lastError: String = ""
         private set
 
-    /**
-     * 启动阶段文案（终端启动态显示用）。
-     * 首次进入要解压 Alpine rootfs，真机 30~90 秒，光转圈用户只会判定「终端坏了」。
-     */
+    /** 启动阶段文案（TerminalScreen 显示用；旧版无此字段，保留空串兼容）。 */
     @Volatile
     var stage: String = ""
-        private set
-
-    /**
-     * shell 是否真的响应过探针。这是**唯一可信**的就绪判据：
-     * ptyAlive 只说明进程在，不说明它在读 stdin；之前 UI 用宿主伪造的欢迎语充当就绪，
-     * 于是出现「看起来好了、敲什么都没反应」。
-     */
-    @Volatile
-    var shellReady: Boolean = false
         private set
 
     private var ctx: Context? = null
@@ -71,21 +59,7 @@ object TtyBridge {
     private val runLock = Any()          // run() 状态机互斥：busy 检查+置位+seq 自增必须原子
     @Volatile private var startingPid = -1   // 正在启动、尚未成为正式会话的 pty（清扫跳过它）
     private var cmdStartMs = 0L          // 命令起始时间，用于超时兜底
-    @Volatile private var lastOutputAt = 0L   // 最后一次读到字节的时刻（判断「静默多久」）
-    @Volatile private var lastCmd = ""        // 最近一条命令的首行（诊断/忙时提示用）
-    private const val CMD_TIMEOUT_MS = 120_000L   // 单命令 2 分钟超时兜底（旧值 10 分钟，卡住时像死了）
-
-    /**
-     * 启动探针：**输入与输出必须是两个不同的字符串**。
-     * PTY 开了 ECHO，宿主写进去的命令行会被行规程原样回显。如果拿命令行本身当成功标志，
-     * 那么即使 shell 根本没读 stdin，光靠回显也会把它判成「就绪」——
-     * 这和之前恒真的 ptyAlive 是同一种假信号。
-     * 输入 `printf 'RDY_%d
-' 4242`，回显含 `RDY_%d` 但**不含** `RDY_4242`；
-     * 只有 shell 真的执行了 printf，才会出现 [PROBE_OUT]。
-     */
-    private const val PROBE_OUT = "RDY_4242"
-    private const val PROBE_CMD = "printf 'RDY_%d\\n' 4242\n"
+    private const val CMD_TIMEOUT_MS = 600_000L   // 单命令 10 分钟超时兜底
 
     private val filesDir: File get() = ctx!!.filesDir
     private val usrDir: File get() = File(filesDir, "usr")
@@ -269,10 +243,10 @@ fetch_bash(){
   CDN=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64
   APKIDX=${'$'}TMPDIR/APKINDEX
   # APKINDEX 尽力拉取（失败不影响，走目录页兜底）
-  wget -T 10 -qO "${'$'}TMPDIR/apkidx.tar.gz" "${'$'}CDN/APKINDEX.tar.gz" 2>/dev/null \
+  wget -qO "${'$'}TMPDIR/apkidx.tar.gz" "${'$'}CDN/APKINDEX.tar.gz" 2>/dev/null \
     && busybox tar xzf "${'$'}TMPDIR/apkidx.tar.gz" -O APKINDEX > "${'$'}APKIDX" 2>/dev/null
   rm -f "${'$'}TMPDIR/apkidx.tar.gz"
-  page=${'$'}(wget -T 10 -qO- "${'$'}CDN/" 2>/dev/null)
+  page=${'$'}(wget -qO- "${'$'}CDN/" 2>/dev/null)
   # resolve_pkg NAME -> 文件名；APKINDEX 精确行匹配 P:NAME/V:；目录页锚定 href=" 且包名后紧跟数字（排 -dbg/-dev 等）
   resolve_pkg(){
     name=${'$'}1
@@ -285,8 +259,8 @@ fetch_bash(){
   for name in bash libncursesw ncurses-terminfo-base; do
     f=${'$'}(resolve_pkg "${'$'}name")
     [ -n "${'$'}f" ] || continue
-    wget -T 10 -qO "${'$'}TMPDIR/${'$'}f" "${'$'}CDN/${'$'}f" 2>/dev/null \
-      || wget -T 10 -qO "${'$'}TMPDIR/${'$'}f" "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/main/aarch64/${'$'}f" 2>/dev/null \
+    wget -qO "${'$'}TMPDIR/${'$'}f" "${'$'}CDN/${'$'}f" 2>/dev/null \
+      || wget -qO "${'$'}TMPDIR/${'$'}f" "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/main/aarch64/${'$'}f" 2>/dev/null \
       || continue
     # 🔴 apk 是多段 gzip 拼接（签名+控制+数据），tar xzf 只解第一段必须 gzip -dc | tar
     gzip -dc "${'$'}TMPDIR/${'$'}f" | busybox tar -x -C "${'$'}GUEST_PATH" 2>/dev/null
@@ -357,7 +331,7 @@ fetch_bash(){
             "--bind=${filesDir.absolutePath}:/seltran",
             "-0", "-w", "/root",
             "/bin/sh", "-c",
-            "echo LOGIN_SUCCESSFUL; echo TERMINAL_READY; if [ -x /bin/bash ]; then exec /bin/bash --noprofile --norc -i; else exec /bin/sh -i; fi"
+            "echo LOGIN_SUCCESSFUL; echo TERMINAL_READY; if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi"
         )
         return cmd.toTypedArray()
     }
@@ -372,7 +346,6 @@ fetch_bash(){
         "PROOT_TMP_DIR" to File(filesDir, "tmp").absolutePath,
         "PROOT_LOADER" to File(nativeLibDir, "libproot-loader.so").absolutePath
             .let { if (File(it).exists()) it else File(binDir, "loader").absolutePath },
-        "PS1" to "seltran:\\w\\$ ",   // 固定提示符，不依赖 /etc/profile
         "SSL_CERT_FILE" to "/etc/ssl/certs/ca-certificates.crt",
         "CURL_CA_BUNDLE" to "/etc/ssl/certs/ca-certificates.crt",
     )
@@ -380,28 +353,12 @@ fetch_bash(){
     private fun fallback(reason: String): Array<String> {
         val why = reason.replace("'", "").replace("\n", " ").take(160)
         return arrayOf("/system/bin/sh", "-c",
-            "echo \"[Seltran] 终端启动失败：$why\"; echo '[Seltran] 回落系统 shell（功能受限）'; exec /system/bin/sh -i")
+            "echo \"[Seltran] 终端启动失败：$why\"; echo '[Seltran] 回落系统 shell（功能受限）'; exec /system/bin/sh")
     }
 
     // ---------------- 对外 API（LinuxBridge 依赖）----------------
 
-    /**
-     * 建会话入口。**任何异常都不许外泄**：
-     * 旧实现里 Pty.start 抛的 UnsatisfiedLinkError 一路冒到 UI，被 runCatching 接住后
-     * 只剩一句「会话启动失败（-10）」—— 真正的 JNI 符号名不匹配被彻底吞掉，排查花了很久。
-     */
-    fun ensure(): Long = try {
-        ensureInner()
-    } catch (t: Throwable) {
-        val frame = t.stackTrace.firstOrNull()?.let { "${it.fileName}:${it.lineNumber}" } ?: "-"
-        lastError = "会话启动异常：${t::class.java.simpleName} ${t.message} @ $frame"
-        stage = ""
-        runCatching { pty?.destroyForcibly() }
-        pty = null
-        -10L
-    }
-
-    private fun ensureInner(): Long {
+    fun ensure(): Long {
         synchronized(lock) {
             if (pty != null) {
                 if (pty!!.isAlive()) return 1L
@@ -410,62 +367,32 @@ fetch_bash(){
                 pty = null
             }
             if (ctx == null) { lastError = "TtyBridge.init 未调用"; return -10L }
-            stage = "初始化运行环境…"
-            if (!ensureInit()) { stage = ""; return -10L }
+            if (!ensureInit()) return -10L
             // 启动自检：扫杀历史泄漏的 proot/ash 进程（同 uid 可杀），防 load 累积
             val swept = killOrphanRuntimes()
             if (swept > 0) lastError = "self-check: 清理残留运行时进程 $swept 个"
         }
         // 🔴 rootfs 准备（最长 600s 阻塞）移出锁：旧实现持 lock 阻塞数分钟，
         //    restart/shutdown/其他 run 调用方全部被串行卡死。
-        stage = "准备 Linux 运行环境（首次需解压根文件系统，约 30~90 秒）…"
-        if (!prepareGuestRootfs()) { stage = ""; return -10L }
+        if (!prepareGuestRootfs()) return -10L
         synchronized(lock) {
             // 并发竞态：锁外准备期间另一线程可能已建好会话
-            if (pty != null && pty!!.isAlive()) { stage = ""; return 1L }
-            stage = "启动 shell…"
-            // 先验原生库：装载失败是真的没救，直接报明原因（别混进「符号不对」）
-            Pty.loadError?.let { e ->
-                lastError = "原生 PTY 库装载失败（$e）"
-                stage = ""
-                return -10L
-            }
-            // 🔴 符号自检只做「记录」，绝不作为启动闸门。
-            //    上一版把它写成 internal external → Kotlin 名字修饰成 jniSelfTest$app_release，
-            //    JNI 找不到符号，于是自检本身成了故障点、终端整段被卡死在 -10。
-            //    诊断代码不许有能力弄坏主链路：这里出错只写进 lastError 备注，
-            //    真正的判定交给下面 Pty.start 自己抛的异常。
-            val selfTestNote = runCatching { Pty.jniSelfTest() }
-                .fold({ if (it == 42) "" else "jniSelfTest 返回 $it" },
-                    { "jniSelfTest 异常 ${it::class.java.simpleName}" })
-            if (selfTestNote.isNotBlank()) append("[selftest] $selfTestNote（不影响启动，按 forkpty 实际结果判定）\n")
+            if (pty != null && pty!!.isAlive()) return 1L
             val env = prootEnv()
             val cmd = buildProotLaunch()
             // 🔴 startingPid 保护：防 init 自检清扫/上一轮 killOrphanRuntimes 误杀新 pty
             var p = try {
                 Pty.start(cmd, env, filesDir)
-            } catch (first: Throwable) {
-                // 分清「原生库没加载」和「forkpty 真失败」：前者重试也无意义，直接报明原因
-                if (first is UnsatisfiedLinkError || first is NoClassDefFoundError) {
-                    lastError = "原生 PTY 库不可用（${first::class.java.simpleName}: ${first.message}）"
-                    stage = ""
-                    return -10L
-                }
-                try {
-                    Pty.start(fallback(first.message ?: "forkpty 失败"), env, filesDir)
-                } catch (second: Throwable) {
-                    lastError = "PTY 创建失败：${second::class.java.simpleName} ${second.message}"
-                    stage = ""
-                    return -10L
-                }
+            } catch (t: Throwable) {
+                Pty.start(fallback(t.message ?: "forkpty 失败"), env, filesDir)
             }
             startingPid = p.pid
             try {
                 // 600ms 验活：exec 失败/权限受限时立即回落，避免黑屏
-                // （此前 isAlive() 恒为 true，这一步形同虚设，见 pty.c 的 waitPidTimeout 注释）
                 Thread.sleep(600)
                 if (!p.isAlive()) {
                     val code = runCatching { p.process.exitValue() }.getOrDefault(-1)
+                    append("proot 立即退出 exit=$code，回落系统 shell\n")
                     // 🔴 必须强杀整组并等死：SIGHUP 会被 proot 忽略，子进程 reparent 后成泄漏
                     runCatching { p.destroyForcibly() }
                     p = Pty.start(fallback("proot exit=$code"), env, filesDir)
@@ -474,92 +401,32 @@ fetch_bash(){
             } finally {
                 startingPid = -1
             }
-
-            // 🔴 不再往输出缓冲区塞宿主伪造的 "terminal ready / tip / build" 三行。
-            //    那三行不是 shell 吐出来的字节，用户看到「欢迎语」就以为会话就绪，
-            //    实际上 shell 可能根本没启动（或卡在 /etc/profile）——这是「终端像好了
-            //    但敲什么都没反应」的观感来源（连续几轮都没定位到）。
-            // 改成写一条真实探针：只有 shell 真的执行 printf、输出 PROBE_OUT 才算就绪。
-            // 🔴 清掉旧缓冲：上一会话残留的 RDY_4242 会让新会话「未 probe 先就绪」。
-            synchronized(readLock) {
-                outBuf.setLength(0)
-                rawCache = ""
-                visibleCache = ""
-                visibleDirty = true
-            }
-            shellReady = false
-            runCatching {
-                p.stdin.write(PROBE_CMD.toByteArray())
-                p.stdin.flush()
-            }
-            var waited = 0
-            while (waited < 3000 && !shellReady) {
-                Thread.sleep(120); waited += 120
-                pumpStdout()          // 不能只等 UI 轮询：ensure 阻塞期间根本没人 poll
-                if (!p.isAlive()) break
-            }
-            if (!shellReady) {
-                // 真判据不是「进程还在」而是「shell 有没有回话」。没回话就别把死会话交出去，
-                // 直接落到系统 shell：功能受限，但至少敲命令一定有反应。
-                val why = if (!p.isAlive()) "proot 启动探针期间已退出"
-                else "shell 3 秒未响应（可能卡在 profile / rootfs 缺 shell）"
-                lastError = "$why —— 已自动回落到系统 shell"
-                runCatching { p.destroyForcibly() }
-                p = try {
-                    Pty.start(fallback(why), env, filesDir)
-                } catch (t: Throwable) {
-                    lastError = "回落系统 shell 也失败：${t.javaClass.simpleName} ${t.message}"
-                    stage = ""
-                    return -10L
-                }
-                shellReady = false
-                runCatching {
-                    p.stdin.write(PROBE_CMD.toByteArray())
-                    p.stdin.flush()
-                }
-                var w2 = 0
-                while (w2 < 1500 && !shellReady) { Thread.sleep(100); w2 += 100; pumpStdout() }
-            }
             pty = p
-            stage = ""
+            append("Seltran terminal ready (Alpine 3.24 musl + bash/ash, via proot + real PTY)\n")
+            append("[tip] 首次联网启动会自动从 Alpine 官方源安装 bash（BASH_OK=成功）；python3/gcc 等用 `apk add` 装；下载用 busybox wget\n")
+            append("[build] v${com.seltran.BuildConfig.VERSION_NAME} (${com.seltran.BuildConfig.VERSION_CODE}) · ${com.seltran.BuildConfig.BUILD_STAMP}\n")
             return 1L
         }
     }
 
     fun run(cmd: String): Long {
-        // 🔴 旧实现只在 pty==null 时 ensure：进程已死但对象还在时，直接往死 fd 写 → -10，
-        //    用户连点几次都没反应。这里按真实 waitpid 判活，死了就重建一次。
-        if ((pty == null || !pty!!.isAlive()) && ensure() <= 0) return -10L
+        if (pty == null && ensure() <= 0) return -10L
         // 🔴 busy 检查+置位+seq 自增原子化：旧实现两线程（终端 UI + AI 工具循环）可同时通过
         //    if (busy)，两条命令的哨兵标记交错 → 状态机错乱。
         synchronized(runLock) {
-            if (busy) {
-                // 🔴 先做一次真实读取再判忙。
-                // 旧实现直接 return -3：而 busy 只由 poll() 清，终端页 150ms 轮询还好，
-                // 工具循环/后台路径里「标记其实已经到了但没人 poll」就会永远显示忙。
-                pumpStdout()
-                val hit = SessionProtocol.exitCodeOf(rawSnapshot(), seq, pendingSalt[seq].orEmpty())
-                if (hit != null) {
-                    lastExit = hit
-                    busy = false
-                    pendingSalt.remove(seq)
-                } else {
-                    lastError = busyReason()
-                    return -3L
-                }
-            }
+            if (busy) { lastError = "上一条命令尚未完成"; return -3L }
             val id = ++seq
             return try {
-                // 哨兵协议：命令原样交给 shell，**另起一行**打印退出码标记（详见 SessionProtocol.wrap）。
+                // 哨兵协议：命令照原样交给 shell，尾部追加一条只回显退出码的 printf。
+                //   <cmd>; __cy_rc=$?; printf '\n__CY_DONE_<id>_<salt>_%d__\n' "$__cy_rc"
+                // salt 为随机数：防业务输出（cat/echo）恰好含标记字符串造成假完成。
                 val salt = Integer.toHexString(java.util.concurrent.ThreadLocalRandom.current().nextInt(0x100000))
                 pendingSalt[id] = salt
                 val line = SessionProtocol.wrap(cmd, id, salt)
-                lastCmd = cmd.lineSequence().firstOrNull().orEmpty().take(120)
                 pty!!.stdin.write(line.toByteArray())
                 pty!!.stdin.flush()
                 busy = true
                 cmdStartMs = System.currentTimeMillis()
-                lastError = ""
                 id
             } catch (e: Throwable) {
                 pendingSalt.remove(id)
@@ -569,28 +436,25 @@ fetch_bash(){
         }
     }
 
-    /** 忙时的可读原因：跑了多久、输出静默了多久、怎么脱困。绝不只给一句「尚未完成」。 */
-    private fun busyReason(): String {
-        val now = System.currentTimeMillis()
-        val age = ((now - cmdStartMs) / 1000).coerceAtLeast(0)
-        val silent = ((now - lastOutputAt) / 1000).coerceAtLeast(0)
-        val head = lastCmd.ifBlank { "（未知）" }
-        return "上一条命令未结束：${age}s 前已发出「$head」，输出已静默 ${silent}s。" +
-            "点 ^C 中断并解锁；卡在续行提示符（>）时 ^C 会自动补一个回车复位。"
-    }
-
     fun poll(): State {
         synchronized(readLock) {
-            pumpStdout()
+            try {
+                val s = pty?.stdout
+                if (s != null) {
+                    // 一次 read 只取当前可用字节，PTY 是被行规程按块喂的，
+                    // 标记可能被拆到两次 read —— 所以扫描必须针对累积的 outBuf。
+                    val n = s.available()
+                    if (n > 0) {
+                        val buf = ByteArray(minOf(n, 1 shl 16))
+                        val got = s.read(buf)
+                        if (got > 0) append(String(buf, 0, got))
+                    }
+                }
+            } catch (_: Throwable) {}
 
             // 一次 poll 只做一次全文快照：状态机扫描与显示剥离共用，
             // 空闲时 dirty=false 直接返回缓存，零大字符串分配。
             val snapshot = rawSnapshot()
-            // 会话死了就不能继续显示就绪：否则用户对着空终端以为还能敲命令。
-            if (shellReady && pty != null && !pty!!.isAlive()) {
-                shellReady = false
-                lastError = "shell 进程已退出，点「重建」重开会话"
-            }
             // 扫描累积输出里的完成标记：只认当前序号，命中即翻转状态。
             if (busy) {
                 val hit = SessionProtocol.exitCodeOf(snapshot, seq, pendingSalt[seq].orEmpty())
@@ -603,76 +467,23 @@ fetch_bash(){
                     // 否则 UI 一直「运行中」、工具的 wait 永远等下去。
                     busy = false
                     lastExit = -1
-                    pendingSalt.remove(seq)
-                    append("[timeout] 命令超过 ${CMD_TIMEOUT_MS / 1000}s 未完成，已解锁（可点 ^C 清掉残留）\n")
-                    runCatching { pty?.stdin?.write(0x03); pty?.stdin?.flush() }
+                    append("[timeout] 命令超过 ${CMD_TIMEOUT_MS / 1000}s 未完成\n")
                 }
             }
             if (visibleDirty) {
                 visibleCache = SessionProtocol.stripMarkers(snapshot)
                 visibleDirty = false
             }
-            // 🔴 第一字段是 busy（命令是否还在跑），不是 pty 是否存活：
-            //    旧写法把 isAlive 塞进 busy，导致状态灯永远 RUN，
-            //    更致命的是 Tools.kt 的 wait 循环 `while (s.busy)` 永远等不到结束。
-            return State(busy, lastExit, visibleCache, visibleCache.length)
+            return State(pty?.isAlive() == true, lastExit, visibleCache, visibleCache.length)
         }
     }
 
-    /**
-     * 把 PTY 主端当前可用字节读进 outBuf。内部自己持 readLock（synchronized 可重入，
-     * poll() 已持锁时再进一次无害）。
-     *
-     * 抽出来是因为它有两个调用者：poll()（150ms 轮询）和 run()（判忙之前先读一次，
-     * 避免「标记已到但没人 poll → 永远显示忙」）。
-     */
-    private fun pumpStdout() {
-        synchronized(readLock) {
-            val p = pty ?: return
-            val s = p.stdout
-            try {
-                // 一次 poll 最多消化 8 块：PTY 行规程会把输出拆成很多小块，
-                // 旧实现每 150ms 只读一块，长命令的输出要几秒才追得上（看着像"没反应"）。
-                var rounds = 0
-                while (rounds++ < 8) {
-                    // 🔴 优先用 native FIONREAD（Java available() 在部分 ROM 的 PTY 上恒为 0），
-                    //    ioctl 不可用（-1）才回落到 Java 的实现。
-                    var n = p.availableBytes()
-                    if (n < 0) n = runCatching { s.available() }.getOrDefault(0)
-                    if (n <= 0) break
-                    val buf = ByteArray(minOf(n, 1 shl 16))
-                    val got = s.read(buf)
-                    if (got <= 0) break
-                    append(String(buf, 0, got))
-                }
-            } catch (_: Throwable) {}
-        }
-    }
-
-    /**
-     * ^C：往 PTY 主端写 0x03，线路规程转成 SIGINT 发前台进程组；同时立即结束本命令状态。
-     *
-     * 旧实现只写 0x03 + 清 busy，两个洞：
-     *  1. shell 卡在续行提示符（PS2 `>`，例如未闭合的引号 / heredoc）时，SIGINT 只取消当前行，
-     *     提示符仍是 `>`，下一条命令会被当成续行内容拼上去 —— 必须补一个回车复位。
-     *  2. pendingSalt 没清，旧标记后续到达时会被新命令的扫描误当作「本次完成」。
-     */
+    /** ^C：往 PTY 主端写 0x03，线路规程转成 SIGINT 发前台进程组；同时立即结束本命令状态。 */
     fun interrupt() {
         try { pty?.stdin?.write(0x03); pty?.stdin?.flush() } catch (_: Throwable) {}
-        // 等 shell 处理掉 SIGINT，再补回车（若停在 PS2，回车给出干净的 PS1）。
-        // 🔴 不能在调用线程里 sleep：^C 是点击事件，主线程卡 80ms 会掉帧。
-        val p = pty
-        if (p != null) {
-            Thread {
-                runCatching { Thread.sleep(80) }
-                runCatching { p.stdin.write('\n'.code); p.stdin.flush() }
-            }.also { it.isDaemon = true }.start()
-        }
-        synchronized(runLock) {
+        if (busy) {
             busy = false
-            pendingSalt.clear()
             lastExit = 130   // 128 + SIGINT(2)，与 POSIX shell 一致
-            lastError = ""
         }
     }
 
@@ -691,12 +502,6 @@ fetch_bash(){
             outBuf.append(s)
             if (outBuf.length > 384 * 1024) outBuf.delete(0, outBuf.length - 384 * 1024)
             visibleDirty = true
-            lastOutputAt = System.currentTimeMillis()
-            // 🔴 探针检测放在数据入缓冲处，ensure() 自己的等待循环、poll()、run() 都能命中；
-            //    只在 poll() 里判会导致「poll 还没启动 → ensure 等满 3 秒误判失败」。
-            if (!shellReady && s.contains("4242") && outBuf.indexOf(PROBE_OUT) >= 0) {
-                shellReady = true
-            }
         }
     }
 
@@ -782,7 +587,6 @@ fetch_bash(){
             rawCache = ""
             visibleDirty = true
             lastError = if (swept > 0) "restart: 清理残留进程 $swept 个" else ""
-            shellReady = false
             initialized = false
             busy = false
             lastExit = null
@@ -798,26 +602,10 @@ fetch_bash(){
         appendLine("cyBash=${File(binDir, "cy-bash").let { "${it.exists()} ${it.canExecute()}" }}")
         appendLine("proot=${File(binDir, "proot").let { "${it.exists()} ${it.canExecute()}" }}")
         appendLine("loader=${File(binDir, "loader").let { "${it.exists()} ${it.canExecute()}" }}")
-        // 原生库自检：只看 loadLibrary 不够（能加载但符号名不匹配照样 UnsatisfiedLinkError），
-        // 真正调一次 native 才算过。装载失败与符号缺失要分开报，否则永远只看得到
-        // 一句 "is the library loaded?"。
-        appendLine("ptyLib=${Pty.loadError ?: "ok"}")
-        appendLine("ptyJni=${runCatching { "ok(${Pty.jniSelfTest()})" }.getOrElse { "${it::class.java.simpleName}:${it.message}" }}")
         appendLine("ptyAlive=${pty?.isAlive() == true}")
-        appendLine("shellReady=$shellReady probeOut=$PROBE_OUT")
-        appendLine("ptyFlags=${pty?.terminalFlags() ?: -1} bytesAvail=${pty?.availableBytes() ?: -1}")
-        appendLine("stage=$stage")
         appendLine("--- 会话状态机 ---")
         appendLine("busy=$busy lastExit=$lastExit seq=$seq rawLen=${outBuf.length}")
-        // 忙的原因必须一次说清：命令跑多久、输出静默多久 —— 「尚未完成」这种文案无法定位问题。
-        val now = System.currentTimeMillis()
-        appendLine("cmdAgeS=${if (cmdStartMs > 0) (now - cmdStartMs) / 1000 else -1} " +
-            "silentS=${if (lastOutputAt > 0) (now - lastOutputAt) / 1000 else -1} " +
-            "pending=${pendingSalt.keys.sorted()}")
-        appendLine("lastCmd=$lastCmd")
-        val salt = pendingSalt[seq]
-        appendLine("markerHit=" + if (salt == null) "n/a(无待判定命令)"
-                   else SessionProtocol.exitCodeOf(outBuf.toString(), seq, salt).toString())
+        appendLine("markerHit=${SessionProtocol.exitCodeOf(outBuf.toString(), seq, pendingSalt[seq].orEmpty()) != null}")
         appendLine("lastError=$lastError")
     }
 

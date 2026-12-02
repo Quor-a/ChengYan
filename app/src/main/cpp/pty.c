@@ -114,16 +114,6 @@ Java_com_seltran_data_Pty_00024Companion_waitFor(JNIEnv *env, jobject thiz, jint
 }
 
 /**
- * JNI 符号自检：返回固定魔数。
- * 用途只有一条 —— 包名/类名改动后，若 C 侧符号没跟着改，这里会抛 UnsatisfiedLinkError，
- * 终端启动前就能报出「原生库不可用」，而不是让 forkpty 的失败被吞成一句 -10。
- */
-JNIEXPORT jint JNICALL
-Java_com_seltran_data_Pty_00024Companion_jniSelfTest(JNIEnv *env, jobject thiz) {
-    return 42;
-}
-
-/**
  * 杀整个进程组。forkpty→login_tty→setsid 使子进程成为 session/group leader，
  * pgid == pid，kill(-pid) 会同时命中 proot 及其在 Alpine 里拉起的全部 sh/子进程。
  * 这是进程泄漏（每次 restart 残留一组 proot+sh）的根治点：只 SIGHUP proot 本人
@@ -134,15 +124,7 @@ Java_com_seltran_data_Pty_00024Companion_killGroup(JNIEnv *env, jclass clazz, ji
     return kill(-(pid_t)pid, sig);
 }
 
-/**
- * 带超时的 waitpid（WNOHANG 轮询）：>=0=已退出(退出码)，-1=错误/已不存在，-2=仍活着。
- *
- * 🔴 旧实现是 `while (waited < timeoutMs)` —— timeoutMs=0 时循环体一次都不执行，
- *    直接 return -2（仍活着）。而 Pty.isAlive() 恰恰用 0 做「立即探活」，于是
- *    **永远不会真的调用 waitpid**：proot 早就退出也报「活着」，ensure() 复用死会话，
- *    命令写进已关闭的 PTY 石沉大海。自检里那个 ptyAlive=true 因此一直是假的。
- *    改成 do-while，保证至少探一次。
- */
+/** 带超时的 waitpid（WNOHANG 轮询）：0=已回收，-1=错误/已不存在，-2=超时仍活着 */
 JNIEXPORT jint JNICALL
 Java_com_seltran_data_Pty_00024Companion_waitPidTimeout(JNIEnv *env, jclass clazz, jint pid, jint timeoutMs) {
     int status;
@@ -150,7 +132,7 @@ Java_com_seltran_data_Pty_00024Companion_waitPidTimeout(JNIEnv *env, jclass claz
     do {
         pid_t r = waitpid((pid_t)pid, &status, WNOHANG);
         if (r == (pid_t)pid) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-        if (r < 0) return -1;   /* ECHILD：已被回收或非本进程子进程 */
+        if (r < 0) return -1;
         if (timeoutMs <= 0) return -2;
         usleep(20000);
         waited += 20;

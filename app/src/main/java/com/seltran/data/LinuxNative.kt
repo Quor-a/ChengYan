@@ -1,7 +1,7 @@
 package com.seltran.data
 
 /**
- * Seltran Linux —— JNI 声明（libchlinux.so，Rust 内核 + ARM64 二进制翻译引擎）。
+ * 澄言 Linux —— JNI 声明（libchlinux.so，Rust 内核 + ARM64 二进制翻译引擎）。
  *
  * 会话式 API：AI 通过单工具 `linux` 自主编排长程任务——run 启动、poll 轮询、
  * wait 等退出；客户端不内置任何固定编排流程。
