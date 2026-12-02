@@ -735,10 +735,6 @@ private fun AdbContent(context: android.content.Context) {
     var mode by remember { mutableStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         SettingsSegTabs(listOf("无线调试", "USB 直连"), mode, Modifier.padding(bottom = 10.dp)) { mode = it }
-        SettingsHint(
-            if (mode == 0) "无线调试 →「使用配对码配对设备」，配对成功即固化权限"
-            else "数据线连另一台设备，授权后可在那台设备执行 shell、启应用、查电量"
-        )
         when (mode) {
             0 -> WirelessAdbSection(context)
             else -> UsbAdbSection(context)
@@ -801,280 +797,218 @@ private fun WirelessAdbSection(context: android.content.Context) {
     }
     androidx.compose.runtime.LaunchedEffect(tick) { refreshBoot() }
 
+    // 配对服务状态（原来定义在旧布局块里，重做布局后要提到状态区）
+    val svcAlive = pairSvc == "searching" || pairSvc == "found" || pairSvc == "working"
+    val svcColor = when (pairSvc) {
+        "succeed" -> Ok
+        "failed" -> Err
+        "found", "working" -> AccentInk
+        "searching" -> Ink3
+        else -> Ink4
+    }
+    val svcLabel = when (pairSvc) {
+        "searching" -> "搜索中"
+        "found" -> "已找到 $pairSvcPort"
+        "working" -> "配对中"
+        "succeed" -> "配对成功"
+        "failed" -> "配对失败"
+        else -> "未启动"
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        // ── ① 常驻特权状态（本页最重要的一块：它决定「关网后还有没有权限」）──
-        Surface(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = if (bootAlive) AccentSoft else Paper2,
-        ) {
-            Column(Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (bootAlive) "●" else "○", fontSize = 12.sp, color = if (bootAlive) Ok else Ink4)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (bootAlive) "常驻特权已生效" else "常驻特权未启动",
-                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink,
-                    )
+
+        // ═══ 状态总览：一屏先看清三件事，不再靠大段文字解释 ═══
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Card) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp)) {
+                AdbStat("常驻特权", if (bootAlive) "已生效" else "未启动", bootAlive, Modifier.weight(1f))
+                AdbStat("配对服务", svcLabel, svcAlive || pairSvc == "succeed", Modifier.weight(1f))
+                AdbStat("连接", if (st.paired) "已配对" else "未连接", st.paired, Modifier.weight(1f))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsPrimaryButton(if (busy) "处理中…" else "固化权限", Modifier.weight(1f)) {
+                busy = true
+                scope.launch {
+                    msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.seltran.net.AdbBootstrap.ensureStarted(context, force = true)
+                    }.ifBlank { "已固化：之后关 Wi-Fi / 关无线调试 / 拔线都还有权限，直到手机重启。" }
+                    busy = false; tick++
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(bootDesc, fontSize = 11.sp, color = Ink3, lineHeight = 16.sp)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        enabled = !busy,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    com.seltran.net.AdbBootstrap.ensureStarted(context, force = true)
-                                }.ifBlank { "已固化：之后关 Wi-Fi / 关无线调试 / 拔线都还有权限，直到手机重启。" }
-                                busy = false; tick++
+            }
+            OutlinedButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        msg = runCatching {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                val raw = com.seltran.net.AdbBootstrap.execSafe("id -u; getprop ro.build.version.release")
+                                val out = com.seltran.net.AdbBootstrap.stripExit(raw)
+                                if (out.isBlank()) com.seltran.net.AdbBootstrap.describe(context)
+                                else "常驻特权可用 · uid / 版本 = " + out.lines().filter { it.isNotBlank() }.joinToString(" / ")
                             }
-                        },
-                    ) { Text("固化权限", color = AccentInk) }
+                        }.getOrElse { "测试失败：${it.message ?: it.javaClass.simpleName}" }
+                        busy = false; tick++
+                    }
+                },
+                enabled = !busy, shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f),
+            ) { Text("测试命令", fontSize = 12.sp, color = Ink2) }
+        }
+        if (bootDesc.isNotBlank()) {
+            Text(bootDesc, fontSize = 10.sp, color = Ink4, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
+        }
+
+        // ═══ 三步流程：每行一个动作，不再有说明段落 ═══
+        SettingsGroupTitle("配对流程")
+        SettingsCard {
+            AdbStep("01", "打开无线调试", "去系统设置") {
+                val i = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                i.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                i.putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+                runCatching { context.startActivity(i) }
+                    .onFailure { msg = "打不开开发者选项，请手动去 设置 › 开发者选项" }
+            }
+            SettingDivider()
+            AdbStep("02", if (svcAlive) "搜索中…" else "开始配对", if (svcAlive) "进行中" else "开始") {
+                if (!com.seltran.service.AdbPairingService.notificationsEnabled(context)) {
+                    notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    com.seltran.service.AdbPairingService.start(context)
+                    msg = "已开始搜索 —— 去通知栏看进度"
+                }
+            }
+            SettingDivider()
+            AdbStep("03", "在通知栏输入 6 位码", "通知设置") {
+                val i = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                i.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                runCatching { context.startActivity(i) }
+            }
+        }
+        if (pairSvcMsg.isNotBlank()) {
+            Text(pairSvcMsg, fontSize = 10.sp, color = svcColor.copy(alpha = 0.9f),
+                lineHeight = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 6.dp, start = 2.dp))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 8.dp, start = 2.dp)) {
+            if (svcAlive) Text("停止搜索", fontSize = 11.sp, color = Ink3, modifier = Modifier.clickable {
+                com.seltran.service.AdbPairingService.stop(context); msg = "已停止搜索"
+            })
+            if (pairSvc == "failed") Text("重试", fontSize = 11.sp, color = AccentInk, modifier = Modifier.clickable {
+                com.seltran.service.AdbPairingService.start(context); msg = "重新搜索…"
+            })
+            if (bootAlive) Text("断开常驻", fontSize = 11.sp, color = Ink4, modifier = Modifier.clickable {
+                com.seltran.net.AdbBootstrap.clear(context); tick++
+            })
+        }
+
+        // ═══ 手动参数：默认折叠，首屏不再被输入框淹没 ═══
+        SettingsGroupTitle("手动参数")
+        SettingsCard {
+            com.seltran.ui.components.ExpandableSection(
+                title = "扫描 / 地址 / 配对码", subtitle = "自动扫描通常不需要手填",
+                trailing = "展开", initiallyExpanded = false,
+            ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                     TextButton(enabled = !busy, onClick = {
                         busy = true
                         scope.launch {
-                            // 🔴 这里以前直接调 AdbBootstrap.exec()：starter 没起来时它抛
-                            //    IllegalStateException（ECONNREFUSED），Compose 协程里没人接住 →
-                            //    整个 App FATAL 闪退（用户贴的堆栈就是这一行）。改成永不抛的 execSafe。
-                            msg = runCatching {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    val raw = com.seltran.net.AdbBootstrap.execSafe(
-                                        "id -u; getprop ro.build.version.release"
-                                    )
-                                    val out = com.seltran.net.AdbBootstrap.stripExit(raw)
-                                    if (out.isBlank()) {
-                                        com.seltran.net.AdbBootstrap.describe(context)
-                                    } else {
-                                        "常驻特权可用 · uid / 版本 = " + out.lines()
-                                            .filter { it.isNotBlank() }.joinToString(" / ")
-                                    }
-                                }
-                            }.getOrElse { "测试失败：${it.message ?: it.javaClass.simpleName}" }
+                            val (pairing, connect) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.seltran.net.AdbDiscovery.scan(context)
+                            }
+                            val pp = pairing.firstOrNull()
+                            if (pp != null) { pairHost = pp.host; pairPort = pp.port.toString() }
+                            val cc = connect.firstOrNull()
+                            if (cc != null) { connHost = cc.host; connPort = cc.port.toString() }
+                            msg = if (pp != null || cc != null) "已发现配对/连接端口，地址已自动填好"
+                            else "没扫到端口：确认「无线调试」页打开着、且手机 Wi-Fi 已连接"
+                            busy = false
+                        }
+                    }) { Text("自动扫描端口", color = AccentInk) }
+                    OutlinedField("配对地址（留空 = 本机）", pairHost) { pairHost = it }
+                    OutlinedField("配对端口", pairPort) { pairPort = it }
+                    OutlinedField("6 位配对码", code) { code = it }
+                    TextButton(enabled = !busy && pairPort.isNotBlank() && code.length == 6, onClick = {
+                        busy = true
+                        scope.launch {
+                            msg = com.seltran.net.AdbManager.pair(context, pairHost.trim(), pairPort.trim().toIntOrNull() ?: 0, code.trim())
                             busy = false; tick++
                         }
-                    }) { Text("测试命令", color = AccentInk) }
-                    TextButton(enabled = !busy && bootAlive, onClick = {
-                        com.seltran.net.AdbBootstrap.clear(context); tick++
-                    }) { Text("断开常驻", color = Ink4) }
-                }
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "「常驻特权」是本 App 的 starter：借一次 adb shell，拉起一个 uid 2000 的常驻进程，" +
-                "之后所有特权命令走回环 socket —— 断开 Wi-Fi、关掉无线调试、拔掉数据线都**不影响**，只有手机重启才需要重新固化一次。" +
-                "（这也是 Shizuku 的做法。）",
-            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
-        )
-
-        Spacer(Modifier.height(14.dp))
-        // ── ①.5 通知栏配对（Shizuku 同款：系统配对码弹窗 App 读不到，反把输入框放通知栏）──
-        val svcAlive = pairSvc == "searching" || pairSvc == "found" || pairSvc == "working"
-        val svcColor = when (pairSvc) {
-            "succeed" -> Ok
-            "failed" -> Err
-            "found" -> AccentInk
-            "working" -> AccentInk
-            "searching" -> Ink3
-            else -> Ink4
-        }
-        val svcLabel = when (pairSvc) {
-            "searching" -> "搜索中"
-            "found" -> "已找到端口 $pairSvcPort"
-            "working" -> "配对中"
-            "succeed" -> "配对成功"
-            "failed" -> "配对失败"
-            else -> "未启动"
-        }
-        Surface(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = if (svcAlive || pairSvc == "succeed") AccentSoft else Paper2,
-        ) {
-            Column(Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("通知栏配对", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                    Spacer(Modifier.weight(1f))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = svcColor.copy(alpha = 0.14f),
-                    ) {
-                        Text(
-                            svcLabel, fontSize = 10.sp, color = svcColor,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                        )
+                    }) { Text("配对并连接", color = AccentInk) }
+                    SettingDivider()
+                    OutlinedField("连接地址", connHost) { connHost = it }
+                    OutlinedField("连接端口", connPort) { connPort = it }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(enabled = !busy, onClick = {
+                            busy = true
+                            scope.launch {
+                                msg = com.seltran.net.AdbManager.autoConnect(context, connHost.ifBlank { null })
+                                busy = false; tick++
+                            }
+                        }) { Text("扫描并连接", color = AccentInk) }
+                        TextButton(enabled = !busy && connHost.isNotBlank() && connPort.isNotBlank(), onClick = {
+                            busy = true
+                            scope.launch {
+                                msg = com.seltran.net.AdbManager.connect(context, connHost.trim(), connPort.trim().toIntOrNull() ?: 0)
+                                busy = false; tick++
+                            }
+                        }) { Text("按填写地址连接", color = AccentInk) }
                     }
-                }
-                Spacer(Modifier.height(6.dp))
-                // 只留一行操作指引。原理（systemui 窗口读不到、Shizuku 的做法）不写在设置页。
-                Text(
-                    "打开配对弹窗 → 点「开始配对」→ 在下拉通知里输 6 位码",
-                    fontSize = 11.sp, color = Ink4, lineHeight = 15.sp,
-                )
-                if (pairSvcMsg.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        pairSvcMsg, fontSize = 10.sp, color = svcColor.copy(alpha = 0.9f),
-                        lineHeight = 15.sp, maxLines = 6, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        val i = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-                        i.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
-                        i.putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
-                        runCatching { context.startActivity(i) }
-                            .onFailure { msg = "打不开开发者选项，请手动去 设置 › 开发者选项" }
-                    }) { Text("打开无线调试", color = AccentInk) }
-                    TextButton(enabled = !svcAlive, onClick = {
-                        if (!com.seltran.service.AdbPairingService.notificationsEnabled(context)) {
-                            notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            com.seltran.service.AdbPairingService.start(context)
-                            msg = "已开始搜索 —— 去通知栏看进度"
+                    TextButton(enabled = !busy, onClick = {
+                        busy = true
+                        scope.launch {
+                            msg = com.seltran.net.PrivilegedShell.exec("echo ok uid=$(id -u) rel=$(getprop ro.build.version.release)")
+                            busy = false
                         }
-                    }) { Text(if (svcAlive) "搜索中…" else "开始配对", color = AccentInk) }
-                    TextButton(enabled = svcAlive, onClick = {
-                        com.seltran.service.AdbPairingService.stop(context)
-                        msg = "已停止搜索"
-                    }) { Text("停止", color = Ink4) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        val i = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        i.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
-                        runCatching { context.startActivity(i) }
-                    }) { Text("通知设置", color = Ink4) }
-                    if (pairSvc == "failed") {
-                        TextButton(onClick = {
-                            com.seltran.service.AdbPairingService.start(context)
-                            msg = "重新搜索…"
-                        }) { Text("重试", color = AccentInk) }
-                    }
+                    }) { Text("测试特权命令", color = Ink3) }
                 }
             }
         }
-
-        Spacer(Modifier.height(14.dp))
-        // ── ② 一键：扫描 + 连接（免手抄端口）──
-        Text("步骤一：配对（一次性，需要 6 位码）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        Text(
-            "手机开发者选项 → 无线调试 → 点「使用配对码配对设备」，那个页面会显示 IP、端口和 6 位码。" +
-                "先点「自动扫描」把地址端口填好，你只需要敲 6 位码。",
-            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(enabled = !busy, onClick = {
-                busy = true
-                scope.launch {
-                    val (pairing, connect) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        com.seltran.net.AdbDiscovery.scan(context)
-                    }
-                    val p = pairing.firstOrNull()
-                    if (p != null) { pairHost = p.host; pairPort = p.port.toString() }
-                    val c = connect.firstOrNull()
-                    if (c != null) { connHost = c.host; connPort = c.port.toString() }
-                    msg = if (p != null || c != null)
-                        "已发现：" + (p?.let { "配对 ${it}" } ?: "无配对端口（配对页要开着）") +
-                            "；" + (c?.let { "连接 ${it}" } ?: "无连接端口") +
-                            "\n地址已自动填好（走本机回环），你只需输入 6 位配对码。"
-                    else "没扫到端口：确认「无线调试」页打开着、且手机 Wi-Fi 已连接（mDNS 需要）"
-                    busy = false
-                }
-            }) { Text("自动扫描端口", color = AccentInk) }
-        }
-        OutlinedField("配对地址（留空 = 本机 127.0.0.1，推荐留空）", pairHost) { pairHost = it }
-        OutlinedField("配对端口", pairPort) { pairPort = it }
-        OutlinedField("6 位配对码", code) { code = it }
-        TextButton(
-            enabled = !busy && pairPort.isNotBlank() && code.length == 6,
-            onClick = {
-                busy = true
-                scope.launch {
-                    msg = com.seltran.net.AdbManager.pair(context, pairHost.trim(), pairPort.trim().toIntOrNull() ?: 0, code.trim())
-                    busy = false; tick++
-                }
-            },
-        ) { Text(if (busy) "处理中…" else "配对（成功后自动连接 + 自动固化）", color = AccentInk) }
-
-        Spacer(Modifier.height(10.dp))
-        HorizontalDivider(color = Line2)
-        Spacer(Modifier.height(10.dp))
-        Text("步骤二：连接（端口每次开关无线调试都会变，点下面一键）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(enabled = !busy, onClick = {
-                busy = true
-                scope.launch {
-                    msg = com.seltran.net.AdbManager.autoConnect(context, connHost.ifBlank { null })
-                    busy = false; tick++
-                }
-            }) { Text("扫描并连接", color = AccentInk) }
-            TextButton(enabled = !busy && connHost.isNotBlank() && connPort.isNotBlank(), onClick = {
-                busy = true
-                scope.launch {
-                    msg = com.seltran.net.AdbManager.connect(context, connHost.trim(), connPort.trim().toIntOrNull() ?: 0)
-                    busy = false; tick++
-                }
-            }) { Text("用手填地址连接", color = AccentInk) }
-        }
-        OutlinedField("连接地址（可留空，自动填）", connHost) { connHost = it }
-        OutlinedField("连接端口（可留空，自动扫描）", connPort) { connPort = it }
-        TextButton(enabled = !busy, onClick = {
-            busy = true
-            scope.launch {
-                msg = com.seltran.net.PrivilegedShell.exec("echo ok uid=$(id -u) rel=$(getprop ro.build.version.release)")
-                busy = false
-            }
-        }) { Text("测试特权命令", color = AccentInk) }
-
         if (st.paired) Text(
-            "已配对 · 公钥指纹 ${com.seltran.net.adb.AdbKeys.fingerprint(context)}",
-            fontSize = 11.sp, color = Ok, modifier = Modifier.padding(top = 8.dp),
+            "已配对 · ${com.seltran.net.adb.AdbKeys.fingerprint(context)}",
+            fontSize = 10.sp, color = Ok, modifier = Modifier.padding(top = 6.dp, start = 2.dp),
         )
-        if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp, modifier = Modifier.padding(top = 8.dp))
 
-        // ── ③ 控制局域网里的另一台设备（无线）──
-        Spacer(Modifier.height(16.dp))
-        HorizontalDivider(color = Line2)
-        Spacer(Modifier.height(12.dp))
-        Text("控制另一台设备（同一局域网）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        Text(
-            "对方设备也要开「无线调试」。先在那台设备上点「使用配对码配对设备」，把它的 IP / 配对端口 / 6 位码填这里配对；" +
-                "之后填它的连接端口点连接，就能在它上面执行 shell、启应用、查电量和型号。",
-            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
-        )
-        OutlinedField("对方 IP", remoteHost) { remoteHost = it }
-        OutlinedField("对方连接端口", remotePort) { remotePort = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(enabled = !busy && remoteHost.isNotBlank() && remotePort.isNotBlank(), onClick = {
-                busy = true
-                scope.launch {
-                    remoteMsg = com.seltran.net.AdbRemote.connect(context, remoteHost.trim(), remotePort.trim().toIntOrNull() ?: 0)
-                    busy = false
+        // ═══ 远程设备：同样折叠 ═══
+        SettingsGroupTitle("控制另一台设备")
+        SettingsCard {
+            com.seltran.ui.components.ExpandableSection(
+                title = "同一局域网", subtitle = "在对方设备执行 shell", trailing = "展开", initiallyExpanded = false,
+            ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    OutlinedField("对方 IP", remoteHost) { remoteHost = it }
+                    OutlinedField("对方连接端口", remotePort) { remotePort = it }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(enabled = !busy && remoteHost.isNotBlank() && remotePort.isNotBlank(), onClick = {
+                            busy = true
+                            scope.launch {
+                                remoteMsg = com.seltran.net.AdbRemote.connect(context, remoteHost.trim(), remotePort.trim().toIntOrNull() ?: 0)
+                                busy = false
+                            }
+                        }) { Text("连接对方", color = AccentInk) }
+                        TextButton(enabled = !busy && remoteHost.isNotBlank(), onClick = {
+                            busy = true
+                            scope.launch { remoteMsg = com.seltran.net.AdbRemote.shell(remoteCmd); busy = false }
+                        }) { Text("执行", color = AccentInk) }
+                        TextButton(onClick = {
+                            com.seltran.net.AdbRemote.disconnect(); remoteMsg = "已断开全部远程设备"
+                        }) { Text("断开", color = Ink4) }
+                    }
+                    OutlinedField("命令", remoteCmd) { remoteCmd = it }
+                    val remotes = remember(remoteMsg, tick) { com.seltran.net.AdbRemote.connectedTargets() }
+                    if (remotes.isNotEmpty()) Text("已连：" + remotes.joinToString(), fontSize = 10.sp, color = Ok)
+                    if (remoteMsg.isNotBlank()) Text(remoteMsg, fontSize = 11.sp, color = Ink2, lineHeight = 16.sp)
                 }
-            }) { Text("连接对方", color = AccentInk) }
-            TextButton(enabled = !busy && remoteHost.isNotBlank(), onClick = {
-                busy = true
-                scope.launch {
-                    remoteMsg = com.seltran.net.AdbRemote.shell(remoteCmd)
-                    busy = false
-                }
-            }) { Text("在对方执行", color = AccentInk) }
-            TextButton(enabled = !busy, onClick = {
-                com.seltran.net.AdbRemote.disconnect()
-                remoteMsg = "已断开全部远程设备"
-            }) { Text("断开", color = Ink4) }
+            }
         }
-        OutlinedField("要在对方执行的命令", remoteCmd) { remoteCmd = it }
-        val remotes = remember(remoteMsg, tick) { com.seltran.net.AdbRemote.connectedTargets() }
-        if (remotes.isNotEmpty()) Text("已连远程：" + remotes.joinToString(), fontSize = 11.sp, color = Ok)
-        if (remoteMsg.isNotBlank()) Text(remoteMsg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp))
-
+        if (msg.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Paper2) {
+                Text(msg, fontSize = 11.sp, color = Ink2, lineHeight = 16.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp))
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -1870,147 +1804,122 @@ private fun AboutContent(context: android.content.Context) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
 
-        // ══════════════ 品牌卡（一屏之内先说清「这是什么、哪个版本」） ══════════════
-        Spacer(Modifier.height(6.dp))
-        Surface(
-            shape = RoundedCornerShape(10.dp), color = Card,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // 与桌面图标同一套标记（纸感浅底 + Sela 猫脸），不再是深底配字母。
-                SeltranMark(56.dp)
-                Spacer(Modifier.height(10.dp))
-                Text("Seltran", fontSize = 19.sp, color = Ink, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    listOf(
-                        "v${ver?.versionName ?: "?"}",
-                        "构建 ${ver?.longVersionCode ?: 0}",
-                        abi.ifBlank { "通用" },
-                    ).joinToString(" · "),
-                    fontSize = 11.sp, color = Ink3,
-                )
+        // ═══ 品牌条：横向排版，右上是唯一的操作入口 ═══
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Card) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                SeltranMark(46.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Seltran", fontSize = 18.sp, color = Ink, fontWeight = FontWeight.SemiBold)
+                    Text("v${ver?.versionName ?: "?"} · 构建 ${ver?.longVersionCode ?: 0}",
+                        fontSize = 11.sp, color = Ink3,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                }
+                Text("复制清单", fontSize = 11.sp, color = AccentInk, modifier = Modifier.clickable {
+                    clipboard?.setPrimaryClip(
+                        android.content.ClipData.newPlainText(
+                            "licenses",
+                            buildString {
+                                appendLine("Seltran ${ver?.versionName ?: ""}（${context.packageName}）许可证清单")
+                                appendLine()
+                                selfScopes.forEach { (scope, lic) -> appendLine("  · $scope → $lic") }
+                                appendLine()
+                                groups.forEach { (lic, list) ->
+                                    appendLine("【$lic】${licenseShort(lic)}")
+                                    list.forEach { l -> appendLine("  · ${l.name} ${l.version}") }
+                                }
+                            },
+                        ),
+                    )
+                })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        // ═══ 三格统计：一屏给出规模，不用读列表 ═══
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Paper2) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                AboutStat("$inApkCount", "进包组件", Modifier.weight(1f))
+                AboutStat("${groups.size}", "种许可证", Modifier.weight(1f))
+                AboutStat("${ver?.longVersionCode ?: 0}", "构建号", Modifier.weight(1f))
             }
         }
 
-        // ══════════════ 许可（只列范围与协议，不写论证长文） ══════════════
-        SettingsGroupTitle("许可")
+        // ═══ 许可范围：两列瓦片，替代五行纵向列表 ═══
+        SettingsGroupTitle("许可范围")
         SettingsCard {
-            selfScopes.forEachIndexed { i, pair ->
-                if (i > 0) SettingDivider()
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(pair.first, fontSize = 13.sp, color = Ink, modifier = Modifier.weight(1f))
-                    LicPill(pair.second)
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                selfScopes.chunked(2).forEachIndexed { idx, row ->
+                    if (idx > 0) SettingDivider()
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { (scope, lic) ->
+                            Row(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(5.dp).background(AccentInk, androidx.compose.foundation.shape.CircleShape))
+                                Spacer(Modifier.width(8.dp))
+                                Text(scope, fontSize = 11.sp, color = Ink2, lineHeight = 15.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Spacer(Modifier.width(4.dp))
+                                LicPill(lic)
+                            }
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }
 
-        // ══════════════ 构建（版本/构建号/ABI 已在品牌卡，这里只留排查要用的） ══════════════
+        // ═══ 构建：等宽键值，排查用 ═══
         SettingsGroupTitle("构建")
         SettingsCard {
-            InfoRow("包名", context.packageName)
+            BuildRow("包名", context.packageName)
             SettingDivider()
-            InfoRow("目标 SDK", (appInfo?.targetSdkVersion ?: 0).toString())
+            BuildRow("目标 SDK", (appInfo?.targetSdkVersion ?: 0).toString())
             SettingDivider()
-            // 构建指纹很长，单独一行给满宽度（旧版挤在 200dp 里被截成 "build-179607078992 commit-d3…"）
-            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
-                Text("构建指纹", fontSize = 13.sp, color = Ink3)
+            BuildRow("设备 ABI", abi.ifBlank { "通用" })
+            SettingDivider()
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text("构建指纹", fontSize = 11.sp, color = Ink4)
                 Text(
-                    runCatching { com.seltran.BuildConfig.BUILD_STAMP }
-                        .getOrDefault("").ifBlank { "—" },
-                    fontSize = 11.sp, color = Ink4, lineHeight = 15.sp,
+                    runCatching { com.seltran.BuildConfig.BUILD_STAMP }.getOrDefault("").ifBlank { "—" },
+                    fontSize = 10.sp, color = Ink3, lineHeight = 14.sp,
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
         }
 
-        // ══════════════ 开源组件（一组一卡，默认收起） ══════════════
+        // ═══ 开源组件：折叠组带数量占比条 ═══
         SettingsGroupTitle("开源组件")
-        Text(
-            "$inApkCount 个组件 · ${groups.size} 种许可",
-            fontSize = 11.sp, color = Ink4,
-            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-        )
-
-        // 每种许可证一张卡：旧版把 6 组全塞进一张大卡、把 10 个 Apache 组件平铺成
-        // 10 行带 › 的列表 —— 首屏就被这一坨淹没，且看不出分组边界。
-        // 现在：一组一卡、默认全折叠（标题上就有数量），点开看组件。
         groups.forEach { (lic, list) ->
             Spacer(Modifier.height(8.dp))
             SettingsCard {
-                com.seltran.ui.components.ExpandableSection(
-                    title = lic,
-                    subtitle = licenseShort(lic),
-                    trailing = "${list.size} 个",
-                    initiallyExpanded = false,
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                        list.forEach { lib ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clickable { detail = lib }
+                Column(Modifier.fillMaxWidth()) {
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(Paper2)) {
+                        Box(Modifier.fillMaxWidth(list.size / libs.size.toFloat()).height(2.dp).background(AccentInk))
+                    }
+                    com.seltran.ui.components.ExpandableSection(
+                        title = lic, subtitle = licenseShort(lic), trailing = "${list.size} 个",
+                        initiallyExpanded = false,
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                            list.forEach { lib ->
+                                Row(Modifier.fillMaxWidth().clickable { detail = lib }
                                     .padding(start = 18.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        lib.name, fontSize = 11.sp, color = Ink2,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                        lineHeight = 16.sp,
-                                    )
-                                    if (!lib.inApk) {
-                                        Text(
-                                            "仅测试，不进 APK", fontSize = 9.sp, color = Ink4,
-                                            modifier = Modifier.padding(top = 1.dp),
-                                        )
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(lib.name, fontSize = 11.sp, color = Ink2,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
+                                        if (!lib.inApk) Text("仅测试，不进 APK", fontSize = 9.sp, color = Ink4)
                                     }
-                                }
-                                if (lib.version.isNotBlank()) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        lib.version, fontSize = 10.sp, color = Ink4,
-                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                    )
+                                    if (lib.version.isNotBlank()) Text(lib.version, fontSize = 10.sp, color = Ink4,
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-
-        // ══════════════ 导出 ══════════════
-        SettingsGroupTitle("导出")
-        SettingsCard {
-            SettingActionRow("复制许可证清单") {
-                clipboard?.setPrimaryClip(
-                    android.content.ClipData.newPlainText(
-                        "licenses",
-                        buildString {
-                            appendLine("Seltran ${ver?.versionName ?: ""}（${context.packageName}）许可证清单")
-                            appendLine()
-                            appendLine("【本项目许可（多协议）】")
-                            selfScopes.forEach { (scope, lic) -> appendLine("  · $scope → $lic") }
-                            appendLine()
-                            groups.forEach { (lic, list) ->
-                                appendLine("【$lic】${licenseShort(lic)}")
-                                list.forEach { l ->
-                                    appendLine("  · ${l.name}${if (l.version.isNotBlank()) " ${l.version}" else ""}" +
-                                        if (l.inApk) "" else "（仅测试，不进 APK）")
-                                }
-                                appendLine()
-                            }
-                            append("各组件版权归其作者所有，按其许可证使用。")
-                        },
-                    ),
-                )
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -2079,6 +1988,58 @@ private fun AboutContent(context: android.content.Context) {
                 }
             }
         }
+    }
+}
+
+
+/** ADB 状态总览格：一个状态一个色点，不写解释。 */
+@androidx.compose.runtime.Composable
+private fun AdbStat(label: String, value: String, ok: Boolean, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(7.dp).background(if (ok) Ok else Ink4, androidx.compose.foundation.shape.CircleShape))
+        Spacer(Modifier.height(5.dp))
+        Text(label, fontSize = 10.sp, color = Ink4)
+        Text(value, fontSize = 12.sp, color = if (ok) Ink else Ink3,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** ADB 三步流程行：序号 + 标题 + 右侧动作。 */
+@androidx.compose.runtime.Composable
+private fun AdbStep(no: String, title: String, action: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick)
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(no, fontSize = 11.sp, color = AccentInk,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+        Spacer(Modifier.width(12.dp))
+        Text(title, fontSize = 13.sp, color = Ink, modifier = Modifier.weight(1f))
+        Text(action, fontSize = 11.sp, color = AccentInk,
+            modifier = Modifier.background(AccentSoft, RoundedCornerShape(6.dp))
+                .padding(horizontal = 8.dp, vertical = 3.dp))
+    }
+}
+
+/** 关于页统计格：大数字 + 小标签。 */
+@androidx.compose.runtime.Composable
+private fun AboutStat(value: String, label: String, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, fontSize = 18.sp, color = Ink, fontWeight = FontWeight.SemiBold,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+        Text(label, fontSize = 10.sp, color = Ink4)
+    }
+}
+
+/** 构建信息：等宽右值，长文本不挤压标签。 */
+@androidx.compose.runtime.Composable
+private fun BuildRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 12.sp, color = Ink3)
+        Spacer(Modifier.weight(1f))
+        Text(value, fontSize = 11.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+            modifier = Modifier.widthIn(max = 210.dp))
     }
 }
 

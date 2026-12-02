@@ -42,6 +42,15 @@ object TtyBridge {
     var stage: String = ""
         private set
 
+    /**
+     * shell 是否真的响应过探针。这是**唯一可信**的就绪判据：
+     * ptyAlive 只说明进程在，不说明它在读 stdin；之前 UI 用宿主伪造的欢迎语充当就绪，
+     * 于是出现「看起来好了、敲什么都没反应」。
+     */
+    @Volatile
+    var shellReady: Boolean = false
+        private set
+
     private var ctx: Context? = null
     private val lock = Any()
     private val readLock = Any()
@@ -64,7 +73,7 @@ object TtyBridge {
     private var cmdStartMs = 0L          // 命令起始时间，用于超时兜底
     @Volatile private var lastOutputAt = 0L   // 最后一次读到字节的时刻（判断「静默多久」）
     @Volatile private var lastCmd = ""        // 最近一条命令的首行（诊断/忙时提示用）
-    private const val CMD_TIMEOUT_MS = 600_000L   // 单命令 10 分钟超时兜底
+    private const val CMD_TIMEOUT_MS = 120_000L   // 单命令 2 分钟超时兜底（旧值 10 分钟，卡住时像死了）
 
     private val filesDir: File get() = ctx!!.filesDir
     private val usrDir: File get() = File(filesDir, "usr")
@@ -336,7 +345,7 @@ fetch_bash(){
             "--bind=${filesDir.absolutePath}:/seltran",
             "-0", "-w", "/root",
             "/bin/sh", "-c",
-            "echo LOGIN_SUCCESSFUL; echo TERMINAL_READY; if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi"
+            "echo LOGIN_SUCCESSFUL; echo TERMINAL_READY; if [ -x /bin/bash ]; then exec /bin/bash --noprofile --norc -i; else exec /bin/sh -i; fi"
         )
         return cmd.toTypedArray()
     }
@@ -351,6 +360,7 @@ fetch_bash(){
         "PROOT_TMP_DIR" to File(filesDir, "tmp").absolutePath,
         "PROOT_LOADER" to File(nativeLibDir, "libproot-loader.so").absolutePath
             .let { if (File(it).exists()) it else File(binDir, "loader").absolutePath },
+        "PS1" to "seltran:\\w\\$ ",   // 固定提示符，不依赖 /etc/profile
         "SSL_CERT_FILE" to "/etc/ssl/certs/ca-certificates.crt",
         "CURL_CA_BUNDLE" to "/etc/ssl/certs/ca-certificates.crt",
     )
@@ -358,7 +368,7 @@ fetch_bash(){
     private fun fallback(reason: String): Array<String> {
         val why = reason.replace("'", "").replace("\n", " ").take(160)
         return arrayOf("/system/bin/sh", "-c",
-            "echo \"[Seltran] 终端启动失败：$why\"; echo '[Seltran] 回落系统 shell（功能受限）'; exec /system/bin/sh")
+            "echo \"[Seltran] 终端启动失败：$why\"; echo '[Seltran] 回落系统 shell（功能受限）'; exec /system/bin/sh -i")
     }
 
     // ---------------- 对外 API（LinuxBridge 依赖）----------------
@@ -440,10 +450,10 @@ fetch_bash(){
             startingPid = p.pid
             try {
                 // 600ms 验活：exec 失败/权限受限时立即回落，避免黑屏
+                // （此前 isAlive() 恒为 true，这一步形同虚设，见 pty.c 的 waitPidTimeout 注释）
                 Thread.sleep(600)
                 if (!p.isAlive()) {
                     val code = runCatching { p.process.exitValue() }.getOrDefault(-1)
-                    append("proot 立即退出 exit=$code，回落系统 shell\n")
                     // 🔴 必须强杀整组并等死：SIGHUP 会被 proot 忽略，子进程 reparent 后成泄漏
                     runCatching { p.destroyForcibly() }
                     p = Pty.start(fallback("proot exit=$code"), env, filesDir)
@@ -452,11 +462,47 @@ fetch_bash(){
             } finally {
                 startingPid = -1
             }
+
+            // 🔴 不再往输出缓冲区塞宿主伪造的 "terminal ready / tip / build" 三行。
+            //    那三行不是 shell 吐出来的字节，用户看到「欢迎语」就以为会话就绪，
+            //    实际上 shell 可能根本没启动（或卡在 /etc/profile）——这是「终端像好了
+            //    但敲什么都没反应」的观感来源（连续几轮都没定位到）。
+            // 改成写一条真实探针：只有 shell 真的读 stdin 并回显，才算就绪。
+            shellReady = false
+            runCatching {
+                p.stdin.write("printf 'SELFTRAN_SHELL_OK\\n'\n".toByteArray())
+                p.stdin.flush()
+            }
+            var waited = 0
+            while (waited < 3000 && !shellReady) {
+                Thread.sleep(120); waited += 120
+                pumpStdout()          // 不能只等 UI 轮询：ensure 阻塞期间根本没人 poll
+                if (!p.isAlive()) break
+            }
+            if (!shellReady) {
+                // 真判据不是「进程还在」而是「shell 有没有回话」。没回话就别把死会话交出去，
+                // 直接落到系统 shell：功能受限，但至少敲命令一定有反应。
+                val why = if (!p.isAlive()) "proot 启动探针期间已退出"
+                else "shell 3 秒未响应（可能卡在 profile / rootfs 缺 shell）"
+                lastError = "$why —— 已自动回落到系统 shell"
+                runCatching { p.destroyForcibly() }
+                p = try {
+                    Pty.start(fallback(why), env, filesDir)
+                } catch (t: Throwable) {
+                    lastError = "回落系统 shell 也失败：${t.javaClass.simpleName} ${t.message}"
+                    stage = ""
+                    return -10L
+                }
+                shellReady = false
+                runCatching {
+                    p.stdin.write("printf 'SELFTRAN_SHELL_OK\\n'\n".toByteArray())
+                    p.stdin.flush()
+                }
+                var w2 = 0
+                while (w2 < 1500 && !shellReady) { Thread.sleep(100); w2 += 100; pumpStdout() }
+            }
             pty = p
             stage = ""
-            append("Seltran terminal ready (Alpine 3.24 musl + bash/ash, via proot + real PTY)\n")
-            append("[tip] 首次联网启动会自动从 Alpine 官方源安装 bash（BASH_OK=成功）；python3/gcc 等用 `apk add` 装；下载用 busybox wget\n")
-            append("[build] v${com.seltran.BuildConfig.VERSION_NAME} (${com.seltran.BuildConfig.VERSION_CODE}) · ${com.seltran.BuildConfig.BUILD_STAMP}\n")
             return 1L
         }
     }
@@ -519,6 +565,7 @@ fetch_bash(){
             // 一次 poll 只做一次全文快照：状态机扫描与显示剥离共用，
             // 空闲时 dirty=false 直接返回缓存，零大字符串分配。
             val snapshot = rawSnapshot()
+            if (!shellReady && snapshot.contains("SELFTRAN_SHELL_OK")) shellReady = true
             // 扫描累积输出里的完成标记：只认当前序号，命中即翻转状态。
             if (busy) {
                 val hit = SessionProtocol.exitCodeOf(snapshot, seq, pendingSalt[seq].orEmpty())
@@ -533,6 +580,7 @@ fetch_bash(){
                     lastExit = -1
                     pendingSalt.remove(seq)
                     append("[timeout] 命令超过 ${CMD_TIMEOUT_MS / 1000}s 未完成，已解锁（可点 ^C 清掉残留）\n")
+                    runCatching { pty?.stdin?.write(0x03); pty?.stdin?.flush() }
                 }
             }
             if (visibleDirty) {
@@ -555,15 +603,22 @@ fetch_bash(){
      */
     private fun pumpStdout() {
         synchronized(readLock) {
+            val p = pty ?: return
+            val s = p.stdout
             try {
-                val s = pty?.stdout ?: return
-                // 一次 read 只取当前可用字节，PTY 是被行规程按块喂的，
-                // 标记可能被拆到两次 read —— 所以扫描必须针对累积的 outBuf。
-                val n = s.available()
-                if (n > 0) {
+                // 一次 poll 最多消化 8 块：PTY 行规程会把输出拆成很多小块，
+                // 旧实现每 150ms 只读一块，长命令的输出要几秒才追得上（看着像"没反应"）。
+                var rounds = 0
+                while (rounds++ < 8) {
+                    // 🔴 优先用 native FIONREAD（Java available() 在部分 ROM 的 PTY 上恒为 0），
+                    //    ioctl 不可用（-1）才回落到 Java 的实现。
+                    var n = p.availableBytes()
+                    if (n < 0) n = runCatching { s.available() }.getOrDefault(0)
+                    if (n <= 0) break
                     val buf = ByteArray(minOf(n, 1 shl 16))
                     val got = s.read(buf)
-                    if (got > 0) append(String(buf, 0, got))
+                    if (got <= 0) break
+                    append(String(buf, 0, got))
                 }
             } catch (_: Throwable) {}
         }
@@ -697,6 +752,7 @@ fetch_bash(){
             rawCache = ""
             visibleDirty = true
             lastError = if (swept > 0) "restart: 清理残留进程 $swept 个" else ""
+            shellReady = false
             initialized = false
             busy = false
             lastExit = null
@@ -718,6 +774,8 @@ fetch_bash(){
         appendLine("ptyLib=${Pty.loadError ?: "ok"}")
         appendLine("ptyJni=${runCatching { "ok(${Pty.jniSelfTest()})" }.getOrElse { "${it::class.java.simpleName}:${it.message}" }}")
         appendLine("ptyAlive=${pty?.isAlive() == true}")
+        appendLine("shellReady=$shellReady")
+        appendLine("ptyFlags=${pty?.terminalFlags() ?: -1} bytesAvail=${pty?.availableBytes() ?: -1}")
         appendLine("stage=$stage")
         appendLine("--- 会话状态机 ---")
         appendLine("busy=$busy lastExit=$lastExit seq=$seq rawLen=${outBuf.length}")

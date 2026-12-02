@@ -134,18 +134,27 @@ Java_com_seltran_data_Pty_00024Companion_killGroup(JNIEnv *env, jclass clazz, ji
     return kill(-(pid_t)pid, sig);
 }
 
-/** 带超时的 waitpid（WNOHANG 轮询）：0=已回收，-1=错误/已不存在，-2=超时仍活着 */
+/**
+ * 带超时的 waitpid（WNOHANG 轮询）：>=0=已退出(退出码)，-1=错误/已不存在，-2=仍活着。
+ *
+ * 🔴 旧实现是 `while (waited < timeoutMs)` —— timeoutMs=0 时循环体一次都不执行，
+ *    直接 return -2（仍活着）。而 Pty.isAlive() 恰恰用 0 做「立即探活」，于是
+ *    **永远不会真的调用 waitpid**：proot 早就退出也报「活着」，ensure() 复用死会话，
+ *    命令写进已关闭的 PTY 石沉大海。自检里那个 ptyAlive=true 因此一直是假的。
+ *    改成 do-while，保证至少探一次。
+ */
 JNIEXPORT jint JNICALL
 Java_com_seltran_data_Pty_00024Companion_waitPidTimeout(JNIEnv *env, jclass clazz, jint pid, jint timeoutMs) {
     int status;
     int waited = 0;
-    while (waited < timeoutMs) {
+    do {
         pid_t r = waitpid((pid_t)pid, &status, WNOHANG);
         if (r == (pid_t)pid) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
         if (r < 0) return -1;   /* ECHILD：已被回收或非本进程子进程 */
+        if (timeoutMs <= 0) return -2;
         usleep(20000);
         waited += 20;
-    }
+    } while (waited < timeoutMs);
     return -2;
 }
 

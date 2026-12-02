@@ -87,6 +87,7 @@ fun TerminalScreen(onBack: () -> Unit) {
     // 看起来已经好了；用户敲命令没反应，就判定为坏。这里把启动态显式画出来。
     var booting by remember { mutableStateOf(true) }
     var stage by remember { mutableStateOf("") }
+    var shellOk by remember { mutableStateOf(false) }
     val outScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
 
@@ -115,6 +116,7 @@ fun TerminalScreen(onBack: () -> Unit) {
         while (true) {
             delay(150)
             stage = com.seltran.data.TtyBridge.stage
+            shellOk = com.seltran.data.TtyBridge.shellReady
             withContext(Dispatchers.IO) {
                 runCatching { LinuxBridge.poll() }.onFailure { error = it.message }
             }
@@ -205,8 +207,8 @@ fun TerminalScreen(onBack: () -> Unit) {
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    if (st.busy) "RUN" else "RDY",
-                    color = if (st.busy) TermTheme.Ok else TermTheme.FgDim,
+                    if (!shellOk) "NO SHELL" else if (st.busy) "RUN" else "RDY",
+                    color = if (!shellOk) TermTheme.Err else if (st.busy) TermTheme.Ok else TermTheme.FgDim,
                     fontSize = 11.sp, fontFamily = Mono, letterSpacing = 1.sp
                 )
             }
@@ -218,11 +220,15 @@ fun TerminalScreen(onBack: () -> Unit) {
             val from = clearAt.coerceAtMost(st.output.length)
             val window = st.output.drop(from).let { if (it.length > 12_000) it.takeLast(12_000) else it }
             val rendered = remember(window) { renderAnsi(window) }
+            // 🔴 绝不再画 motd() 那种 App 自己编的「欢迎语」：那不是 shell 的字节，
+            //    会把「shell 根本没响应」伪装成「终端已就绪」。空就是空，并明确报状态。
             if (booting && window.isBlank()) {
                 BootNotice(stage)
+            } else if (rendered.length == 0 && !shellOk) {
+                ShellStalledNotice()
             } else {
                 Text(
-                    rendered.ifBlank { motd() },
+                    if (rendered.length == 0) AnnotatedString("（shell 已就绪 · 输入命令）") else rendered,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     color = TermTheme.Fg,
@@ -354,13 +360,8 @@ fun TerminalScreen(onBack: () -> Unit) {
     }
 }
 
-/** 空态 motd：真实登录横幅形态。 */
 /**
- * 启动态提示。
- *
- * 之前这里没有这一层：ensure() 解压 rootfs 期间输出为空，`rendered.ifBlank { motd() }`
- * 直接把欢迎语画出来，屏幕上看起来一切正常，可敲命令没反应 —— 用户就判定"终端坏了"。
- * 现在把"正在解压 / 大约多久 / 卡住怎么办"直接写在输出区，坏不坏一眼能分辨。
+ * 启动态：rootfs 解压期间输出为空，必须明确显示「还没好」，不能用欢迎语冒充。
  */
 @Composable
 private fun BootNotice(stage: String) {
@@ -376,40 +377,30 @@ private fun BootNotice(stage: String) {
             "正在准备 Linux 运行环境" + ".".repeat(dots),
             color = TermTheme.Fg, fontSize = 12.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
         )
-        // 桥层真实阶段（解压 rootfs / 启动 shell）：有就报，别让用户对着转圈猜
         if (stage.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text(
-                stage,
-                color = TermTheme.Prompt, fontSize = 11.sp, fontFamily = Mono, lineHeight = 17.sp,
-            )
+            Text(stage, color = TermTheme.Prompt, fontSize = 11.sp, fontFamily = Mono, lineHeight = 17.sp)
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "首次进入要解压 Alpine rootfs，通常 30 秒到 2 分钟；已经解压过则是秒开。",
-            color = TermTheme.FgDim, fontSize = 11.sp, fontFamily = Mono, lineHeight = 17.sp,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "就绪后这里会立刻变成真实 shell 输出。如果超过 3 分钟还停在这一行，点下面「自检」。",
-            color = TermTheme.FgDim, fontSize = 11.sp, fontFamily = Mono, lineHeight = 17.sp,
-        )
     }
 }
 
-private fun motd(): AnnotatedString = buildAnnotatedString {
-    withStyle(SpanStyle(color = TermTheme.FgDim, fontSize = 12.sp, fontFamily = Mono)) {
-        append("Welcome to Seltran terminal (Alpine 3.24, aarch64)\n")
-        append("Kernel-type musl · shell bash/ash · real PTY via proot\n\n")
-    }
-    withStyle(SpanStyle(color = TermTheme.Fg, fontSize = 12.sp, fontFamily = Mono)) {
-        append("* 文档: ")
-    }
-    withStyle(SpanStyle(color = TermTheme.Prompt, fontSize = 12.sp, fontFamily = Mono)) {
-        append("ls / · bash --version · apk --version\n")
-    }
-    withStyle(SpanStyle(color = TermTheme.FgDim, fontSize = 12.sp, fontFamily = Mono)) {
-        append("* 首次联网启动自动安装 bash；python3 用 apk add")
+/**
+ * shell 没回话：这是**真实故障态**，不能再用欢迎语盖过去。
+ * 给出可执行的下一步，而不是让用户对着空白猜。
+ */
+@Composable
+private fun ShellStalledNotice() {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 14.dp)) {
+        Text(
+            "PTY 已建立，但 shell 还没有回话",
+            color = TermTheme.Err, fontSize = 12.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "会话进程可能已退出，或卡在启动脚本里。点下面「自检」看 shellReady / ptyAlive / ptyFlags，"
+                + "点「重建」整体重开；若反复出现，系统会回落到可用的系统 shell。",
+            color = TermTheme.FgDim, fontSize = 11.sp, fontFamily = Mono, lineHeight = 17.sp,
+        )
     }
 }
 
@@ -437,7 +428,7 @@ private fun RowScope.TermKey(label: String, fg: Color, onClick: () -> Unit) {
  */
 private fun renderAnsi(out: String): AnnotatedString {
     // 先滤掉协议标记行
-    val cleaned = out.replace(Regex("(?m)^(LOGIN_SUCCESSFUL|TERMINAL_READY|PREPARE_DONE)\\s*$"), "")
+    val cleaned = out.replace(Regex("(?m)^(LOGIN_SUCCESSFUL|TERMINAL_READY|PREPARE_DONE|SELFTRAN_SHELL_OK)\\s*$"), "")
     return buildAnnotatedString {
         var color: Color? = null
         var bold = false

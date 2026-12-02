@@ -53,10 +53,13 @@ object SessionProtocol {
 
     /** 显示用：剥掉哨兵命令的回显行（PTY ECHO 会把注入的 printf 原样吐回）。 */
     fun stripMarkers(output: String): String {
-        if (!output.contains("__CY_DONE_") && !output.contains("__cy_rc=")) return output
+        if (!output.contains("__CY_DONE_") && !output.contains("__cy_rc=") &&
+            !output.contains("SELFTRAN_SHELL_OK")) return output
         val sb = StringBuilder(output.length)
-        output.lineSequence().forEach { line ->
-            if (!line.contains("__CY_DONE_") && !line.contains("__cy_rc=")) {
+        output.lineSequence().forEach { raw ->
+            val line = raw.trimEnd('\r')
+            if (!line.contains("__CY_DONE_") && !line.contains("__cy_rc=") &&
+                !line.contains("SELFTRAN_SHELL_OK")) {
                 if (sb.isNotEmpty()) sb.append('\n')
                 sb.append(line)
             }
