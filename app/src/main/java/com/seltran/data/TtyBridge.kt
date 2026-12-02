@@ -75,6 +75,18 @@ object TtyBridge {
     @Volatile private var lastCmd = ""        // 最近一条命令的首行（诊断/忙时提示用）
     private const val CMD_TIMEOUT_MS = 120_000L   // 单命令 2 分钟超时兜底（旧值 10 分钟，卡住时像死了）
 
+    /**
+     * 启动探针：**输入与输出必须是两个不同的字符串**。
+     * PTY 开了 ECHO，宿主写进去的命令行会被行规程原样回显。如果拿命令行本身当成功标志，
+     * 那么即使 shell 根本没读 stdin，光靠回显也会把它判成「就绪」——
+     * 这和之前恒真的 ptyAlive 是同一种假信号。
+     * 输入 `printf 'RDY_%d
+' 4242`，回显含 `RDY_%d` 但**不含** `RDY_4242`；
+     * 只有 shell 真的执行了 printf，才会出现 [PROBE_OUT]。
+     */
+    private const val PROBE_OUT = "RDY_4242"
+    private const val PROBE_CMD = "printf 'RDY_%d\\n' 4242\n"
+
     private val filesDir: File get() = ctx!!.filesDir
     private val usrDir: File get() = File(filesDir, "usr")
     private val binDir: File get() = File(usrDir, "bin")
@@ -467,10 +479,17 @@ fetch_bash(){
             //    那三行不是 shell 吐出来的字节，用户看到「欢迎语」就以为会话就绪，
             //    实际上 shell 可能根本没启动（或卡在 /etc/profile）——这是「终端像好了
             //    但敲什么都没反应」的观感来源（连续几轮都没定位到）。
-            // 改成写一条真实探针：只有 shell 真的读 stdin 并回显，才算就绪。
+            // 改成写一条真实探针：只有 shell 真的执行 printf、输出 PROBE_OUT 才算就绪。
+            // 🔴 清掉旧缓冲：上一会话残留的 RDY_4242 会让新会话「未 probe 先就绪」。
+            synchronized(readLock) {
+                outBuf.setLength(0)
+                rawCache = ""
+                visibleCache = ""
+                visibleDirty = true
+            }
             shellReady = false
             runCatching {
-                p.stdin.write("printf 'SELFTRAN_SHELL_OK\\n'\n".toByteArray())
+                p.stdin.write(PROBE_CMD.toByteArray())
                 p.stdin.flush()
             }
             var waited = 0
@@ -495,7 +514,7 @@ fetch_bash(){
                 }
                 shellReady = false
                 runCatching {
-                    p.stdin.write("printf 'SELFTRAN_SHELL_OK\\n'\n".toByteArray())
+                    p.stdin.write(PROBE_CMD.toByteArray())
                     p.stdin.flush()
                 }
                 var w2 = 0
@@ -508,7 +527,9 @@ fetch_bash(){
     }
 
     fun run(cmd: String): Long {
-        if (pty == null && ensure() <= 0) return -10L
+        // 🔴 旧实现只在 pty==null 时 ensure：进程已死但对象还在时，直接往死 fd 写 → -10，
+        //    用户连点几次都没反应。这里按真实 waitpid 判活，死了就重建一次。
+        if ((pty == null || !pty!!.isAlive()) && ensure() <= 0) return -10L
         // 🔴 busy 检查+置位+seq 自增原子化：旧实现两线程（终端 UI + AI 工具循环）可同时通过
         //    if (busy)，两条命令的哨兵标记交错 → 状态机错乱。
         synchronized(runLock) {
@@ -565,7 +586,11 @@ fetch_bash(){
             // 一次 poll 只做一次全文快照：状态机扫描与显示剥离共用，
             // 空闲时 dirty=false 直接返回缓存，零大字符串分配。
             val snapshot = rawSnapshot()
-            if (!shellReady && snapshot.contains("SELFTRAN_SHELL_OK")) shellReady = true
+            // 会话死了就不能继续显示就绪：否则用户对着空终端以为还能敲命令。
+            if (shellReady && pty != null && !pty!!.isAlive()) {
+                shellReady = false
+                lastError = "shell 进程已退出，点「重建」重开会话"
+            }
             // 扫描累积输出里的完成标记：只认当前序号，命中即翻转状态。
             if (busy) {
                 val hit = SessionProtocol.exitCodeOf(snapshot, seq, pendingSalt[seq].orEmpty())
@@ -667,6 +692,11 @@ fetch_bash(){
             if (outBuf.length > 384 * 1024) outBuf.delete(0, outBuf.length - 384 * 1024)
             visibleDirty = true
             lastOutputAt = System.currentTimeMillis()
+            // 🔴 探针检测放在数据入缓冲处，ensure() 自己的等待循环、poll()、run() 都能命中；
+            //    只在 poll() 里判会导致「poll 还没启动 → ensure 等满 3 秒误判失败」。
+            if (!shellReady && s.contains("4242") && outBuf.indexOf(PROBE_OUT) >= 0) {
+                shellReady = true
+            }
         }
     }
 
@@ -774,7 +804,7 @@ fetch_bash(){
         appendLine("ptyLib=${Pty.loadError ?: "ok"}")
         appendLine("ptyJni=${runCatching { "ok(${Pty.jniSelfTest()})" }.getOrElse { "${it::class.java.simpleName}:${it.message}" }}")
         appendLine("ptyAlive=${pty?.isAlive() == true}")
-        appendLine("shellReady=$shellReady")
+        appendLine("shellReady=$shellReady probeOut=$PROBE_OUT")
         appendLine("ptyFlags=${pty?.terminalFlags() ?: -1} bytesAvail=${pty?.availableBytes() ?: -1}")
         appendLine("stage=$stage")
         appendLine("--- 会话状态机 ---")
@@ -785,7 +815,9 @@ fetch_bash(){
             "silentS=${if (lastOutputAt > 0) (now - lastOutputAt) / 1000 else -1} " +
             "pending=${pendingSalt.keys.sorted()}")
         appendLine("lastCmd=$lastCmd")
-        appendLine("markerHit=${SessionProtocol.exitCodeOf(outBuf.toString(), seq, pendingSalt[seq].orEmpty()) != null}")
+        val salt = pendingSalt[seq]
+        appendLine("markerHit=" + if (salt == null) "n/a(无待判定命令)"
+                   else SessionProtocol.exitCodeOf(outBuf.toString(), seq, salt).toString())
         appendLine("lastError=$lastError")
     }
 

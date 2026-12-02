@@ -428,7 +428,7 @@ private fun RowScope.TermKey(label: String, fg: Color, onClick: () -> Unit) {
  */
 private fun renderAnsi(out: String): AnnotatedString {
     // 先滤掉协议标记行
-    val cleaned = out.replace(Regex("(?m)^(LOGIN_SUCCESSFUL|TERMINAL_READY|PREPARE_DONE|SELFTRAN_SHELL_OK)\\s*$"), "")
+    val cleaned = out.replace(Regex("(?m)^(LOGIN_SUCCESSFUL|TERMINAL_READY|PREPARE_DONE|RDY_4242)\\s*$"), "")
     return buildAnnotatedString {
         var color: Color? = null
         var bold = false
