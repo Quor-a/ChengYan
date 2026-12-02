@@ -136,16 +136,25 @@ fun TerminalScreen(onBack: () -> Unit) {
 
     fun send(cmd: String) {
         if (cmd.isBlank()) return
-        history = history + cmd
-        histIdx = -1
+        // 🔴 只在真正发出去之后才清空输入框：旧实现在点击瞬间就 input=""，
+        //    命令被会话忙拒绝时用户打的字直接消失，只能重打。
         scope.launch(Dispatchers.IO) {
             val r = LinuxBridge.run(cmd)
-            error = if (r < 0) {
-                when {
-                    r == -3L -> "会话忙：上一条命令还在运行（等退出或点「重建」）"
-                    else -> LinuxBridge.lastError.ifBlank { "启动失败（$r）" }
+            withContext(Dispatchers.Main) {
+                if (r >= 0) {
+                    input = ""
+                    history = history + cmd
+                    histIdx = -1
+                    error = null
+                } else {
+                    error = if (r == -3L) {
+                        // 桥层已给出「跑了多久 / 静默多久 / 怎么脱困」，别再覆盖成一句空白。
+                        LinuxBridge.lastError.ifBlank { "会话忙：上一条命令还没结束（点 ^C 中断）" }
+                    } else {
+                        LinuxBridge.lastError.ifBlank { "启动失败（$r）" }
+                    }
                 }
-            } else null
+            }
         }
     }
 

@@ -1162,7 +1162,7 @@ private fun ComposerBar(vm: ChatViewModel) {
  * 底下还铺一行「将下发：adb_shell, ask_user, calculator…」的工具名长串。
  * 用户原话：「不是点进去就看到所有的 Skills/MCP/连接点，而是分类组件」。
  *
- * 现在：三张分类入口卡（技能 / MCP 服务器 / 连接器），概览页只报数量；
+ * 现在：三张分类入口卡（技能 / MCP / 连接器），概览页只报数量；
  * 点进去才是这一类自己的清单（带搜索 + 全选）。底部只留一条事实：下发 N 个工具。
  */
 @Composable
@@ -1196,7 +1196,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(
-                    when (cat) { "skill" -> "技能"; "mcp" -> "MCP 服务器"; "conn" -> "连接器"; else -> "能力" },
+                    when (cat) { "skill" -> "技能"; "mcp" -> "MCP"; "conn" -> "连接器"; else -> "能力" },
                     fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink,
                     modifier = Modifier.weight(1f),
                 )
@@ -1215,7 +1215,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                         accent = skillOn > 0,
                     ) { cat = "skill" }
                     PickerCategoryCard(
-                        title = "MCP 服务器",
+                        title = "MCP",
                         detail = if (mcpAll.isEmpty()) "未接入" else "已选 $mcpPicked / ${mcpAll.size}",
                         accent = mcpPicked > 0,
                     ) { cat = "mcp" }
@@ -1267,7 +1267,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                         if (list.isEmpty()) {
                             item {
                                 Text(
-                                    if (cat == "mcp") "还没接入 MCP 服务器 —— 去 设置 › MCP 服务 加一个。"
+                                    if (cat == "mcp") "还没接入 MCP —— 去 设置 › MCP 服务 加一个。"
                                     else "还没连接任何连接器 —— 去 设置 › 连接器 授权。",
                                     fontSize = 12.sp, color = Ink3,
                                     modifier = Modifier.padding(top = 12.dp),

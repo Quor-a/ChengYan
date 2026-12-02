@@ -100,7 +100,7 @@ object Tools {
                 put("parameters", buildJsonObject {
                     put("type", "object")
                     put("properties", buildJsonObject {
-                        put("action", buildJsonObject { put("type", "string"); put("description", "run=启动命令（立即返回）/ poll=查状态与输出 / wait=等退出（限时）/ restart=重建会话 / info=现场自检（so 加载通路、原生窗口、会话句柄、内存）") })
+                        put("action", buildJsonObject { put("type", "string"); put("description", "run=启动命令（立即返回）/ poll=查状态与输出 / wait=等退出（限时）/ interrupt=中断当前命令并解锁（会话忙时用）/ restart=重建会话 / info=现场自检（so 加载通路、原生窗口、会话句柄、内存）") })
                         put("command", buildJsonObject { put("type", "string"); put("description", "run 时的命令（busybox ash 语法，POSIX 而非 bash），如 `ls /`、`echo hi > a.txt`、`wc -c a.txt`；支持引号包裹参数" ) })
                         put("timeout_secs", buildJsonObject { put("type", "number"); put("description", "wait 的最长等待秒数（默认 60，上限 600）" ) })
                     })
@@ -173,7 +173,10 @@ object LinuxTool {
                         ?: return "错误：run 需要 command（busybox 命令，如 `ls /rootfs`、`cat 文件`）"
                     val task = LinuxBridge.run(cmd)
                     when {
-                        task == -3L -> "会话忙：上一个命令还在跑。先 poll 看状态，或 wait 等退出。"
+                        // 忙时不能只回一句「忙」：模型需要知道下一步能做什么（interrupt 解锁 / wait 等）。
+                        task == -3L -> "会话忙，命令未发出。\n" +
+                            LinuxBridge.lastError.ifBlank { "上一个命令还在跑。" } +
+                            "\\n要么 action=wait 等它结束，要么 action=interrupt 中断它再重发。"
                         // 失败必须带全文原因：只回一个 -10 等于让模型瞎猜（真机事故教训）。
                         task < 0 -> "启动失败（task=$task）\n" +
                             LinuxBridge.lastError.ifBlank { "（无详细原因，改用 action=info 看现场）" }
@@ -206,6 +209,14 @@ object LinuxTool {
                 }
                 "restart" -> if (LinuxBridge.restart()) "会话已重建（硬中断，一切清空）。"
                     else "重建失败\n" + LinuxBridge.lastError.ifBlank { "（无详细原因，改用 action=info 看现场）" }
+                // 轻量解锁：只对当前命令发 SIGINT 并复位状态机，不销毁会话、不清输出。
+                // 没有它，命令卡住（等输入 / heredoc 未闭合）时模型只能 restart 把整个现场丢掉。
+                "interrupt" -> {
+                    LinuxBridge.interrupt()
+                    Thread.sleep(150)
+                    val s = LinuxBridge.poll()
+                    "已发送 ^C，会话解锁（busy=${s.busy} exit=${s.exit}）。"
+                }
                 // 现场自检：so 加载通路 / 原生窗口 / 会话句柄 / 内存。真机出问题时先跑这个。
                 "info", "diag" -> LinuxBridge.diag()
                 else -> "未知 action：$action（可用：run / poll / wait / restart / info）"

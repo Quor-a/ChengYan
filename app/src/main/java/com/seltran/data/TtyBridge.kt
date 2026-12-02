@@ -62,6 +62,8 @@ object TtyBridge {
     private val runLock = Any()          // run() 状态机互斥：busy 检查+置位+seq 自增必须原子
     @Volatile private var startingPid = -1   // 正在启动、尚未成为正式会话的 pty（清扫跳过它）
     private var cmdStartMs = 0L          // 命令起始时间，用于超时兜底
+    @Volatile private var lastOutputAt = 0L   // 最后一次读到字节的时刻（判断「静默多久」）
+    @Volatile private var lastCmd = ""        // 最近一条命令的首行（诊断/忙时提示用）
     private const val CMD_TIMEOUT_MS = 600_000L   // 单命令 10 分钟超时兜底
 
     private val filesDir: File get() = ctx!!.filesDir
@@ -464,19 +466,33 @@ fetch_bash(){
         // 🔴 busy 检查+置位+seq 自增原子化：旧实现两线程（终端 UI + AI 工具循环）可同时通过
         //    if (busy)，两条命令的哨兵标记交错 → 状态机错乱。
         synchronized(runLock) {
-            if (busy) { lastError = "上一条命令尚未完成"; return -3L }
+            if (busy) {
+                // 🔴 先做一次真实读取再判忙。
+                // 旧实现直接 return -3：而 busy 只由 poll() 清，终端页 150ms 轮询还好，
+                // 工具循环/后台路径里「标记其实已经到了但没人 poll」就会永远显示忙。
+                pumpStdout()
+                val hit = SessionProtocol.exitCodeOf(rawSnapshot(), seq, pendingSalt[seq].orEmpty())
+                if (hit != null) {
+                    lastExit = hit
+                    busy = false
+                    pendingSalt.remove(seq)
+                } else {
+                    lastError = busyReason()
+                    return -3L
+                }
+            }
             val id = ++seq
             return try {
-                // 哨兵协议：命令照原样交给 shell，尾部追加一条只回显退出码的 printf。
-                //   <cmd>; __cy_rc=$?; printf '\n__CY_DONE_<id>_<salt>_%d__\n' "$__cy_rc"
-                // salt 为随机数：防业务输出（cat/echo）恰好含标记字符串造成假完成。
+                // 哨兵协议：命令原样交给 shell，**另起一行**打印退出码标记（详见 SessionProtocol.wrap）。
                 val salt = Integer.toHexString(java.util.concurrent.ThreadLocalRandom.current().nextInt(0x100000))
                 pendingSalt[id] = salt
                 val line = SessionProtocol.wrap(cmd, id, salt)
+                lastCmd = cmd.lineSequence().firstOrNull().orEmpty().take(120)
                 pty!!.stdin.write(line.toByteArray())
                 pty!!.stdin.flush()
                 busy = true
                 cmdStartMs = System.currentTimeMillis()
+                lastError = ""
                 id
             } catch (e: Throwable) {
                 pendingSalt.remove(id)
@@ -486,21 +502,19 @@ fetch_bash(){
         }
     }
 
+    /** 忙时的可读原因：跑了多久、输出静默了多久、怎么脱困。绝不只给一句「尚未完成」。 */
+    private fun busyReason(): String {
+        val now = System.currentTimeMillis()
+        val age = ((now - cmdStartMs) / 1000).coerceAtLeast(0)
+        val silent = ((now - lastOutputAt) / 1000).coerceAtLeast(0)
+        val head = lastCmd.ifBlank { "（未知）" }
+        return "上一条命令未结束：${age}s 前已发出「$head」，输出已静默 ${silent}s。" +
+            "点 ^C 中断并解锁；卡在续行提示符（>）时 ^C 会自动补一个回车复位。"
+    }
+
     fun poll(): State {
         synchronized(readLock) {
-            try {
-                val s = pty?.stdout
-                if (s != null) {
-                    // 一次 read 只取当前可用字节，PTY 是被行规程按块喂的，
-                    // 标记可能被拆到两次 read —— 所以扫描必须针对累积的 outBuf。
-                    val n = s.available()
-                    if (n > 0) {
-                        val buf = ByteArray(minOf(n, 1 shl 16))
-                        val got = s.read(buf)
-                        if (got > 0) append(String(buf, 0, got))
-                    }
-                }
-            } catch (_: Throwable) {}
+            pumpStdout()
 
             // 一次 poll 只做一次全文快照：状态机扫描与显示剥离共用，
             // 空闲时 dirty=false 直接返回缓存，零大字符串分配。
@@ -517,7 +531,8 @@ fetch_bash(){
                     // 否则 UI 一直「运行中」、工具的 wait 永远等下去。
                     busy = false
                     lastExit = -1
-                    append("[timeout] 命令超过 ${CMD_TIMEOUT_MS / 1000}s 未完成\n")
+                    pendingSalt.remove(seq)
+                    append("[timeout] 命令超过 ${CMD_TIMEOUT_MS / 1000}s 未完成，已解锁（可点 ^C 清掉残留）\n")
                 }
             }
             if (visibleDirty) {
@@ -531,12 +546,53 @@ fetch_bash(){
         }
     }
 
-    /** ^C：往 PTY 主端写 0x03，线路规程转成 SIGINT 发前台进程组；同时立即结束本命令状态。 */
+    /**
+     * 把 PTY 主端当前可用字节读进 outBuf。内部自己持 readLock（synchronized 可重入，
+     * poll() 已持锁时再进一次无害）。
+     *
+     * 抽出来是因为它有两个调用者：poll()（150ms 轮询）和 run()（判忙之前先读一次，
+     * 避免「标记已到但没人 poll → 永远显示忙」）。
+     */
+    private fun pumpStdout() {
+        synchronized(readLock) {
+            try {
+                val s = pty?.stdout ?: return
+                // 一次 read 只取当前可用字节，PTY 是被行规程按块喂的，
+                // 标记可能被拆到两次 read —— 所以扫描必须针对累积的 outBuf。
+                val n = s.available()
+                if (n > 0) {
+                    val buf = ByteArray(minOf(n, 1 shl 16))
+                    val got = s.read(buf)
+                    if (got > 0) append(String(buf, 0, got))
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    /**
+     * ^C：往 PTY 主端写 0x03，线路规程转成 SIGINT 发前台进程组；同时立即结束本命令状态。
+     *
+     * 旧实现只写 0x03 + 清 busy，两个洞：
+     *  1. shell 卡在续行提示符（PS2 `>`，例如未闭合的引号 / heredoc）时，SIGINT 只取消当前行，
+     *     提示符仍是 `>`，下一条命令会被当成续行内容拼上去 —— 必须补一个回车复位。
+     *  2. pendingSalt 没清，旧标记后续到达时会被新命令的扫描误当作「本次完成」。
+     */
     fun interrupt() {
         try { pty?.stdin?.write(0x03); pty?.stdin?.flush() } catch (_: Throwable) {}
-        if (busy) {
+        // 等 shell 处理掉 SIGINT，再补回车（若停在 PS2，回车给出干净的 PS1）。
+        // 🔴 不能在调用线程里 sleep：^C 是点击事件，主线程卡 80ms 会掉帧。
+        val p = pty
+        if (p != null) {
+            Thread {
+                runCatching { Thread.sleep(80) }
+                runCatching { p.stdin.write('\n'.code); p.stdin.flush() }
+            }.also { it.isDaemon = true }.start()
+        }
+        synchronized(runLock) {
             busy = false
+            pendingSalt.clear()
             lastExit = 130   // 128 + SIGINT(2)，与 POSIX shell 一致
+            lastError = ""
         }
     }
 
@@ -555,6 +611,7 @@ fetch_bash(){
             outBuf.append(s)
             if (outBuf.length > 384 * 1024) outBuf.delete(0, outBuf.length - 384 * 1024)
             visibleDirty = true
+            lastOutputAt = System.currentTimeMillis()
         }
     }
 
@@ -664,6 +721,12 @@ fetch_bash(){
         appendLine("stage=$stage")
         appendLine("--- 会话状态机 ---")
         appendLine("busy=$busy lastExit=$lastExit seq=$seq rawLen=${outBuf.length}")
+        // 忙的原因必须一次说清：命令跑多久、输出静默多久 —— 「尚未完成」这种文案无法定位问题。
+        val now = System.currentTimeMillis()
+        appendLine("cmdAgeS=${if (cmdStartMs > 0) (now - cmdStartMs) / 1000 else -1} " +
+            "silentS=${if (lastOutputAt > 0) (now - lastOutputAt) / 1000 else -1} " +
+            "pending=${pendingSalt.keys.sorted()}")
+        appendLine("lastCmd=$lastCmd")
         appendLine("markerHit=${SessionProtocol.exitCodeOf(outBuf.toString(), seq, pendingSalt[seq].orEmpty()) != null}")
         appendLine("lastError=$lastError")
     }
