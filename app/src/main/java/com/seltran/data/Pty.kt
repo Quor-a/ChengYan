@@ -106,6 +106,13 @@ class Pty(
         private external fun waitFor(pid: Int): Int
         private external fun killGroup(pid: Int, sig: Int): Int
         private external fun waitPidTimeout(pid: Int, timeoutMs: Int): Int
+
+        /**
+         * JNI 符号自检：正常返回 42。
+         * 改包名/类名后 C 侧符号没同步改，这里会抛 UnsatisfiedLinkError ——
+         * 必须在 forkpty 之前先跑一次，把「原生库不可用」和「forkpty 真失败」区分开。
+         */
+        internal external fun jniSelfTest(): Int
     }
 
     fun setWindowSize(rows: Int, cols: Int): Boolean = setPtyWindowSize(masterFdInt, rows, cols) == 0

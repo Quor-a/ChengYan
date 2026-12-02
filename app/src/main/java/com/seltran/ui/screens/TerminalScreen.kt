@@ -86,24 +86,35 @@ fun TerminalScreen(onBack: () -> Unit) {
     // 而这期间输出区是空的 → 直接落到 motd()，屏幕上写着 "Welcome to Seltran terminal"，
     // 看起来已经好了；用户敲命令没反应，就判定为坏。这里把启动态显式画出来。
     var booting by remember { mutableStateOf(true) }
+    var stage by remember { mutableStateOf("") }
     val outScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
 
     // ensure 有解压 rootfs(最长 600s)+forkpty，阻塞 → IO 线程。
     LaunchedEffect(Unit) {
+        val thrown = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
         val r = withContext(Dispatchers.IO) {
             runCatching { LinuxBridge.ensure() }.getOrElse {
-                error = "会话启动失败：${it.javaClass.simpleName} ${it.message}"
-                return@withContext -10L
+                thrown.set(it)
+                -10L
             }
         }
         booting = false
-        if (r <= 0) error = LinuxBridge.lastError.ifBlank { "会话启动失败（$r）" }
+        if (r <= 0) {
+            // 🔴 优先级：桥层记录的真实原因 > 抛出的异常原文 > 裸错误码。
+            //    旧实现先写异常原文、再被 ifBlank 兜底覆盖成「会话启动失败（-10）」，
+            //    把「libpty.so 的 JNI 符号名不匹配」这条唯一线索擦掉了。
+            error = LinuxBridge.lastError.ifBlank {
+                thrown.get()?.let { "会话启动失败：${it.javaClass.simpleName} ${it.message}" }
+                    ?: "会话启动失败（$r）"
+            }
+        }
     }
     // 150ms 轮询读 PTY，切 IO。
     LaunchedEffect(Unit) {
         while (true) {
             delay(150)
+            stage = com.seltran.data.TtyBridge.stage
             withContext(Dispatchers.IO) {
                 runCatching { LinuxBridge.poll() }.onFailure { error = it.message }
             }
@@ -199,7 +210,7 @@ fun TerminalScreen(onBack: () -> Unit) {
             val window = st.output.drop(from).let { if (it.length > 12_000) it.takeLast(12_000) else it }
             val rendered = remember(window) { renderAnsi(window) }
             if (booting && window.isBlank()) {
-                BootNotice()
+                BootNotice(stage)
             } else {
                 Text(
                     rendered.ifBlank { motd() },
@@ -343,7 +354,7 @@ fun TerminalScreen(onBack: () -> Unit) {
  * 现在把"正在解压 / 大约多久 / 卡住怎么办"直接写在输出区，坏不坏一眼能分辨。
  */
 @Composable
-private fun BootNotice() {
+private fun BootNotice(stage: String) {
     var dots by remember { mutableStateOf(1) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -356,6 +367,14 @@ private fun BootNotice() {
             "正在准备 Linux 运行环境" + ".".repeat(dots),
             color = TermTheme.Fg, fontSize = 12.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
         )
+        // 桥层真实阶段（解压 rootfs / 启动 shell）：有就报，别让用户对着转圈猜
+        if (stage.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stage,
+                color = TermTheme.Prompt, fontSize = 11.sp, fontFamily = Mono, lineHeight = 17.sp,
+            )
+        }
         Spacer(Modifier.height(10.dp))
         Text(
             "首次进入要解压 Alpine rootfs，通常 30 秒到 2 分钟；已经解压过则是秒开。",

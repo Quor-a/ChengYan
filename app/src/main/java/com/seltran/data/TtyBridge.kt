@@ -34,6 +34,14 @@ object TtyBridge {
     var lastError: String = ""
         private set
 
+    /**
+     * 启动阶段文案（终端启动态显示用）。
+     * 首次进入要解压 Alpine rootfs，真机 30~90 秒，光转圈用户只会判定「终端坏了」。
+     */
+    @Volatile
+    var stage: String = ""
+        private set
+
     private var ctx: Context? = null
     private val lock = Any()
     private val readLock = Any()
@@ -238,10 +246,10 @@ fetch_bash(){
   CDN=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64
   APKIDX=${'$'}TMPDIR/APKINDEX
   # APKINDEX 尽力拉取（失败不影响，走目录页兜底）
-  wget -qO "${'$'}TMPDIR/apkidx.tar.gz" "${'$'}CDN/APKINDEX.tar.gz" 2>/dev/null \
+  wget -T 10 -qO "${'$'}TMPDIR/apkidx.tar.gz" "${'$'}CDN/APKINDEX.tar.gz" 2>/dev/null \
     && busybox tar xzf "${'$'}TMPDIR/apkidx.tar.gz" -O APKINDEX > "${'$'}APKIDX" 2>/dev/null
   rm -f "${'$'}TMPDIR/apkidx.tar.gz"
-  page=${'$'}(wget -qO- "${'$'}CDN/" 2>/dev/null)
+  page=${'$'}(wget -T 10 -qO- "${'$'}CDN/" 2>/dev/null)
   # resolve_pkg NAME -> 文件名；APKINDEX 精确行匹配 P:NAME/V:；目录页锚定 href=" 且包名后紧跟数字（排 -dbg/-dev 等）
   resolve_pkg(){
     name=${'$'}1
@@ -254,8 +262,8 @@ fetch_bash(){
   for name in bash libncursesw ncurses-terminfo-base; do
     f=${'$'}(resolve_pkg "${'$'}name")
     [ -n "${'$'}f" ] || continue
-    wget -qO "${'$'}TMPDIR/${'$'}f" "${'$'}CDN/${'$'}f" 2>/dev/null \
-      || wget -qO "${'$'}TMPDIR/${'$'}f" "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/main/aarch64/${'$'}f" 2>/dev/null \
+    wget -T 10 -qO "${'$'}TMPDIR/${'$'}f" "${'$'}CDN/${'$'}f" 2>/dev/null \
+      || wget -T 10 -qO "${'$'}TMPDIR/${'$'}f" "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/main/aarch64/${'$'}f" 2>/dev/null \
       || continue
     # 🔴 apk 是多段 gzip 拼接（签名+控制+数据），tar xzf 只解第一段必须 gzip -dc | tar
     gzip -dc "${'$'}TMPDIR/${'$'}f" | busybox tar -x -C "${'$'}GUEST_PATH" 2>/dev/null
@@ -353,7 +361,23 @@ fetch_bash(){
 
     // ---------------- 对外 API（LinuxBridge 依赖）----------------
 
-    fun ensure(): Long {
+    /**
+     * 建会话入口。**任何异常都不许外泄**：
+     * 旧实现里 Pty.start 抛的 UnsatisfiedLinkError 一路冒到 UI，被 runCatching 接住后
+     * 只剩一句「会话启动失败（-10）」—— 真正的 JNI 符号名不匹配被彻底吞掉，排查花了很久。
+     */
+    fun ensure(): Long = try {
+        ensureInner()
+    } catch (t: Throwable) {
+        val frame = t.stackTrace.firstOrNull()?.let { "${it.fileName}:${it.lineNumber}" } ?: "-"
+        lastError = "会话启动异常：${t::class.java.simpleName} ${t.message} @ $frame"
+        stage = ""
+        runCatching { pty?.destroyForcibly() }
+        pty = null
+        -10L
+    }
+
+    private fun ensureInner(): Long {
         synchronized(lock) {
             if (pty != null) {
                 if (pty!!.isAlive()) return 1L
@@ -362,24 +386,46 @@ fetch_bash(){
                 pty = null
             }
             if (ctx == null) { lastError = "TtyBridge.init 未调用"; return -10L }
-            if (!ensureInit()) return -10L
+            stage = "初始化运行环境…"
+            if (!ensureInit()) { stage = ""; return -10L }
             // 启动自检：扫杀历史泄漏的 proot/ash 进程（同 uid 可杀），防 load 累积
             val swept = killOrphanRuntimes()
             if (swept > 0) lastError = "self-check: 清理残留运行时进程 $swept 个"
         }
         // 🔴 rootfs 准备（最长 600s 阻塞）移出锁：旧实现持 lock 阻塞数分钟，
         //    restart/shutdown/其他 run 调用方全部被串行卡死。
-        if (!prepareGuestRootfs()) return -10L
+        stage = "准备 Linux 运行环境（首次需解压根文件系统，约 30~90 秒）…"
+        if (!prepareGuestRootfs()) { stage = ""; return -10L }
         synchronized(lock) {
             // 并发竞态：锁外准备期间另一线程可能已建好会话
-            if (pty != null && pty!!.isAlive()) return 1L
+            if (pty != null && pty!!.isAlive()) { stage = ""; return 1L }
+            stage = "启动 shell…"
+            // 先验原生库：libpty.so 的 JNI 符号必须与 com.seltran.data.Pty 对齐
+            val jniOk = runCatching { Pty.jniSelfTest() == 42 }.getOrElse {
+                lastError = "原生 PTY 库不可用（${it::class.java.simpleName}: ${it.message}）"
+                stage = ""
+                return -10L
+            }
+            if (!jniOk) { lastError = "原生 PTY 库自检失败（符号返回值异常）"; stage = ""; return -10L }
             val env = prootEnv()
             val cmd = buildProotLaunch()
             // 🔴 startingPid 保护：防 init 自检清扫/上一轮 killOrphanRuntimes 误杀新 pty
             var p = try {
                 Pty.start(cmd, env, filesDir)
-            } catch (t: Throwable) {
-                Pty.start(fallback(t.message ?: "forkpty 失败"), env, filesDir)
+            } catch (first: Throwable) {
+                // 分清「原生库没加载」和「forkpty 真失败」：前者重试也无意义，直接报明原因
+                if (first is UnsatisfiedLinkError || first is NoClassDefFoundError) {
+                    lastError = "原生 PTY 库不可用（${first::class.java.simpleName}: ${first.message}）"
+                    stage = ""
+                    return -10L
+                }
+                try {
+                    Pty.start(fallback(first.message ?: "forkpty 失败"), env, filesDir)
+                } catch (second: Throwable) {
+                    lastError = "PTY 创建失败：${second::class.java.simpleName} ${second.message}"
+                    stage = ""
+                    return -10L
+                }
             }
             startingPid = p.pid
             try {
@@ -397,9 +443,10 @@ fetch_bash(){
                 startingPid = -1
             }
             pty = p
-            append("上游 terminal ready (Alpine 3.24 musl + bash/ash, via proot + real PTY)\n")
+            stage = ""
+            append("Seltran terminal ready (Alpine 3.24 musl + bash/ash, via proot + real PTY)\n")
             append("[tip] 首次联网启动会自动从 Alpine 官方源安装 bash（BASH_OK=成功）；python3/gcc 等用 `apk add` 装；下载用 busybox wget\n")
-            append("[build] v1.9.37 (37) · ${com.seltran.BuildConfig.BUILD_STAMP}\n")
+            append("[build] v${com.seltran.BuildConfig.VERSION_NAME} (${com.seltran.BuildConfig.VERSION_CODE}) · ${com.seltran.BuildConfig.BUILD_STAMP}\n")
             return 1L
         }
     }
@@ -469,7 +516,10 @@ fetch_bash(){
                 visibleCache = SessionProtocol.stripMarkers(snapshot)
                 visibleDirty = false
             }
-            return State(pty?.isAlive() == true, lastExit, visibleCache, visibleCache.length)
+            // 🔴 第一字段是 busy（命令是否还在跑），不是 pty 是否存活：
+            //    旧写法把 isAlive 塞进 busy，导致状态灯永远 RUN，
+            //    更致命的是 Tools.kt 的 wait 循环 `while (s.busy)` 永远等不到结束。
+            return State(busy, lastExit, visibleCache, visibleCache.length)
         }
     }
 
@@ -591,13 +641,17 @@ fetch_bash(){
 
     fun diag(): String = buildString {
         appendLine("runtime=Alpine Linux 3.24 rootfs + proot + real PTY")
-        appendLine("[build] v1.9.37 (37) · ${com.seltran.BuildConfig.BUILD_STAMP}")
+        appendLine("[build] v${com.seltran.BuildConfig.VERSION_NAME} (${com.seltran.BuildConfig.VERSION_CODE}) · ${com.seltran.BuildConfig.BUILD_STAMP}")
         appendLine("rootfs=${File(usrDir, "var/lib/proot-distro/installed-rootfs/alpine").absolutePath}")
         appendLine("tarball=${File(filesDir, ALPINE_FILENAME).let { "${it.exists()} ${it.length()}" }}")
         appendLine("cyBash=${File(binDir, "cy-bash").let { "${it.exists()} ${it.canExecute()}" }}")
         appendLine("proot=${File(binDir, "proot").let { "${it.exists()} ${it.canExecute()}" }}")
         appendLine("loader=${File(binDir, "loader").let { "${it.exists()} ${it.canExecute()}" }}")
+        // 原生库自检：只看 loadLibrary 不够（能加载但符号名不匹配照样 UnsatisfiedLinkError），
+        // 真正调一次 native 才算过。
+        appendLine("ptyJni=${runCatching { "ok(${Pty.jniSelfTest()})" }.getOrElse { "${it::class.java.simpleName}:${it.message}" }}")
         appendLine("ptyAlive=${pty?.isAlive() == true}")
+        appendLine("stage=$stage")
         appendLine("--- 会话状态机 ---")
         appendLine("busy=$busy lastExit=$lastExit seq=$seq rawLen=${outBuf.length}")
         appendLine("markerHit=${SessionProtocol.exitCodeOf(outBuf.toString(), seq, pendingSalt[seq].orEmpty()) != null}")

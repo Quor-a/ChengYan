@@ -20,7 +20,7 @@
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
 
 JNIEXPORT jintArray JNICALL
-Java_com_seltran_app_data_Pty_00024Companion_createSubprocess(JNIEnv *env, jobject thiz,
+Java_com_seltran_data_Pty_00024Companion_createSubprocess(JNIEnv *env, jobject thiz,
                                                                           jobjectArray cmdarray,
                                                                           jobjectArray envarray,
                                                                           jstring workingDir) {
@@ -104,7 +104,7 @@ Java_com_seltran_app_data_Pty_00024Companion_createSubprocess(JNIEnv *env, jobje
 }
 
 JNIEXPORT jint JNICALL
-Java_com_seltran_app_data_Pty_00024Companion_waitFor(JNIEnv *env, jobject thiz, jint pid) {
+Java_com_seltran_data_Pty_00024Companion_waitFor(JNIEnv *env, jobject thiz, jint pid) {
     int status;
     waitpid(pid, &status, 0);
     if (WIFEXITED(status)) {
@@ -114,19 +114,29 @@ Java_com_seltran_app_data_Pty_00024Companion_waitFor(JNIEnv *env, jobject thiz, 
 }
 
 /**
+ * JNI 符号自检：返回固定魔数。
+ * 用途只有一条 —— 包名/类名改动后，若 C 侧符号没跟着改，这里会抛 UnsatisfiedLinkError，
+ * 终端启动前就能报出「原生库不可用」，而不是让 forkpty 的失败被吞成一句 -10。
+ */
+JNIEXPORT jint JNICALL
+Java_com_seltran_data_Pty_00024Companion_jniSelfTest(JNIEnv *env, jobject thiz) {
+    return 42;
+}
+
+/**
  * 杀整个进程组。forkpty→login_tty→setsid 使子进程成为 session/group leader，
  * pgid == pid，kill(-pid) 会同时命中 proot 及其在 Alpine 里拉起的全部 sh/子进程。
  * 这是进程泄漏（每次 restart 残留一组 proot+sh）的根治点：只 SIGHUP proot 本人
  * 杀不掉被 reparent 的孙进程。
  */
 JNIEXPORT jint JNICALL
-Java_com_seltran_app_data_Pty_00024Companion_killGroup(JNIEnv *env, jclass clazz, jint pid, jint sig) {
+Java_com_seltran_data_Pty_00024Companion_killGroup(JNIEnv *env, jclass clazz, jint pid, jint sig) {
     return kill(-(pid_t)pid, sig);
 }
 
 /** 带超时的 waitpid（WNOHANG 轮询）：0=已回收，-1=错误/已不存在，-2=超时仍活着 */
 JNIEXPORT jint JNICALL
-Java_com_seltran_app_data_Pty_00024Companion_waitPidTimeout(JNIEnv *env, jclass clazz, jint pid, jint timeoutMs) {
+Java_com_seltran_data_Pty_00024Companion_waitPidTimeout(JNIEnv *env, jclass clazz, jint pid, jint timeoutMs) {
     int status;
     int waited = 0;
     while (waited < timeoutMs) {
@@ -148,7 +158,7 @@ Java_com_seltran_app_data_Pty_00024Companion_waitPidTimeout(JNIEnv *env, jclass 
  *  bit 3: IEXTEN - enable extended input processing
  */
 JNIEXPORT jint JNICALL
-Java_com_seltran_app_data_Pty_00024Companion_getTerminalFlags(JNIEnv *env, jobject thiz, jint fd) {
+Java_com_seltran_data_Pty_00024Companion_getTerminalFlags(JNIEnv *env, jobject thiz, jint fd) {
     struct termios tt;
     if (tcgetattr(fd, &tt) != 0) {
         LOGE("tcgetattr failed for fd %d", fd);
@@ -176,7 +186,7 @@ Java_com_seltran_app_data_Pty_00024Companion_getTerminalFlags(JNIEnv *env, jobje
  * 返回值：可读字节数，-1 表示错误
  */
 JNIEXPORT jint JNICALL
-Java_com_seltran_app_data_Pty_00024Companion_getAvailableBytes(JNIEnv *env, jobject thiz, jint fd) {
+Java_com_seltran_data_Pty_00024Companion_getAvailableBytes(JNIEnv *env, jobject thiz, jint fd) {
     int available = 0;
     if (ioctl(fd, FIONREAD, &available) != 0) {
         LOGE("ioctl FIONREAD failed for fd %d", fd);
@@ -194,7 +204,7 @@ Java_com_seltran_app_data_Pty_00024Companion_getAvailableBytes(JNIEnv *env, jobj
  * 返回值：0 表示成功，-1 表示失败
  */
 JNIEXPORT jint JNICALL
-Java_com_seltran_app_data_Pty_setPtyWindowSize(JNIEnv *env, jobject thiz, jint fd, jint rows, jint cols) {
+Java_com_seltran_data_Pty_setPtyWindowSize(JNIEnv *env, jobject thiz, jint fd, jint rows, jint cols) {
     struct winsize ws;
     ws.ws_row = rows;
     ws.ws_col = cols;
