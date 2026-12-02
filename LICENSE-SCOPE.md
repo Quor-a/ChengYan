@@ -1,18 +1,18 @@
 # 许可证作用域（Multi-License Scope）
 
-Seltran mo Seltran mo 是**多协议**项目：不同部分按各自来源与用途使用不同许可证，**不是一个许可证覆盖全部**。
+Seltran Seltran 是**多协议**项目：不同部分按各自来源与用途使用不同许可证，**不是一个许可证覆盖全部**。
 下表是唯一权威口径，`LICENSE` 只是「原创代码主体」那一条，不代表全仓库。
 
 | # | 范围 | 路径 / 构件 | 许可证 | 依据 |
 |---|---|---|---|---|
 | 1 | 应用原创代码（主体） | `app/src/main/java/com/seltran/app/**`、`app/src/main/cpp/**`、`app/build.gradle.kts`、根构建脚本 | **GPL-3.0-or-later** | 本项目原创；全文见 `LICENSE` / `LICENSES/GPL-3.0.txt` |
-| 2 | 移植模块：后台虚拟屏 | `showerclient/**`（`:showerclient`，namespace `com.ai.assistance.showerclient`） | **Apache-2.0**（保留上游） | 移植自作者另一项目 ZorvAI（Apache-2.0）。依 Apache-2.0 §4 保留署名；本仓库已修改：命名空间、依赖裁剪、接入方式改为 `com.seltran.mo` 集成。全文见 `LICENSES/Apache-2.0.txt` |
+| 2 | 移植模块：后台虚拟屏 | `showerclient/**`（`:showerclient`，namespace `com.ai.assistance.showerclient`） | **Apache-2.0**（保留上游） | 移植自作者另一项目 ZorvAI（Apache-2.0）。依 Apache-2.0 §4 保留署名；本仓库已修改：命名空间、依赖裁剪、接入方式改为 `com.seltran` 集成。全文见 `LICENSES/Apache-2.0.txt` |
 | 3 | 构建 / 运维脚本 | `scripts/**`、`*.sh` | **GPL-3.0-or-later** | 与本项目代码同源 |
-| 4 | 文档与说明 | `README.md`、`HANDOFF.md`、`docs/**`、`*.md`（本文件、`THIRD-PARTY-NOTICES.md` 除外） | **CC BY-4.0** | 允许转载/改编，须署名「Seltran mo Seltran mo」并附原文链接 |
+| 4 | 文档与说明 | `README.md`、`HANDOFF.md`、`docs/**`、`*.md`（本文件、`THIRD-PARTY-NOTICES.md` 除外） | **CC BY-4.0** | 允许转载/改编，须署名「Seltran Seltran」并附原文链接 |
 | 5 | 技能剧本 / 连接器清单 | `app/src/main/assets/cluster-skills/**`、`app/src/main/assets/connectors/**` | **GPL-3.0-or-later** | 本项目原创的结构化数据与文案 |
 | 6 | 内嵌 Linux 运行时（二进制，聚合分发） | `app/src/main/assets/alpine-minirootfs-*.tar.gz`、`app/src/main/assets/linux_env/**` | **各自原协议**（GPL-3.0-or-later / GPL-2.0 / MIT / X11） | 逐项见 `THIRD-PARTY-NOTICES.md` §3。它们是与本应用**独立**的可执行文件集合（mere aggregation），不改变第 1 条的授权 |
 | 7 | 第三方图标 | `app/src/main/assets/connector_icons/**` | **仅标识用途，不授权** | 第三方品牌图标/商标归各厂商，仅用于标识所对接的服务，不得单独再分发 |
-| 8 | 应用名 / Logo | 「Seltran mo」「Seltran mo」名称与图标 | **保留全部权利（商标）** | GPL-3.0 §7 明确不授予商标权；fork 后必须改名换标 |
+| 8 | 应用名 / Logo | 「Seltran」「Seltran」名称与图标 | **保留全部权利（商标）** | GPL-3.0 §7 明确不授予商标权；fork 后必须改名换标 |
 | 9 | 第三方依赖库 | Gradle 依赖（AndroidX / Compose / OkHttp / Shizuku / Bouncy Castle / kotlinx 等） | **各自原协议**（Apache-2.0 / MIT / Bouncy Castle License） | 逐项见 `THIRD-PARTY-NOTICES.md` §2，全部为宽松协议 |
 
 ## 为什么主体是 GPL-3.0 而不是 Apache-2.0 / MIT

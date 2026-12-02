@@ -1,4 +1,4 @@
-# Seltran mo 终端 — 新环境接手文档
+# Seltran 终端 — 新环境接手文档
 
 > 最后更新：2026-11-27。目标：另一个环境 clone 后能直接构建、理解架构、继续开发。
 > 工程根：本仓库根目录（GitHub `Quor-a/…`，main 分支）。本地路径随机器不同，文档内一律用仓库相对路径。
@@ -66,7 +66,7 @@ TerminalScreen (Compose UI，保留原样)
 
 ## UI 说明（终端页）
 `TerminalScreen.kt` 保持形态：顶栏 / 输出区 / 快捷键行 / 输入行。
-视觉为Seltran mo原创暖墨终端配色（TermTheme）：三层底色递进、状态徽章、等宽输出字、
+视觉为Seltran原创暖墨终端配色（TermTheme）：三层底色递进、状态徽章、等宽输出字、
 快捷键横向滚动（防挤压）、重建键危险色。所有阻塞 API（ensure/poll/run/restart）已在 IO 线程调用，
 **新增任何调 LinuxBridge 的代码必须切 IO，否则 ANR**。
 
@@ -89,7 +89,7 @@ python scripts/gate-userspace.py    # 门禁：验 APK 内全套 so 是 aarch64 
 
 ## 4. 当前状态 / 待验证
 
-- APK：`Seltran mo-v1.9.12-Alpine3.24完整架构-20261127.apk`（35MB，含 3.9MB Alpine rootfs），已放桌面
+- APK：`Seltran-v1.9.12-Alpine3.24完整架构-20261127.apk`（35MB，含 3.9MB Alpine rootfs），已放桌面
 - 版本 **1.9.12 / versionCode 12**（未动，按用户铁律）
 - **待真机验证**：这套完整架构尚未真机跑过。首启动会解压 3.9MB Alpine rootfs（秒级），解压完进 Alpine ash 登录 shell。
 - 之前失败的根因已消除：不再用 Ubuntu（用户要求 Alpine 3.24），不再用 830KB 自编译 busybox 拼凑，不再用 ProcessBuilder 管道，proot 直挂真 PTY。

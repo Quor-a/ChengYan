@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图标底色：深墨垂直渐变（#1C1F25 → #0E1013）。
+     纯平色在桌面上是一块死板，极浅的渐变让方块有"受光"的方向感。
+     🔴 这张图只做背景层，必须不含任何图形 —— 图形在前景 PNG 里。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr xmlns:aapt="http://schemas.android.com/aapt" name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="0"
+                android:endX="54"
+                android:endY="108">
+                <item android:offset="0" android:color="#1C1F25" />
+                <item android:offset="1" android:color="#0E1013" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Seltran mo 图标：深墨底 + 浅灰 S 字母标（详见 drawable/ic_launcher_foreground.xml 的取舍说明）。
-     🔴 底色必须用专用的 @color/ic_launcher_background，不能引用 @color/accent ——
-     accent 会随 UI 换肤变化，一旦变成浅色/白色，前景笔画就看不见了。 -->
+<!-- Seltran 图标：内置人格卡「Sela」的猫脸（深墨渐变底 + 橘色猫头）。
+     前景/单色都用 mipmap 位图（多密度 108dp），因为猫脸是曲线造型，
+     用矢量描摹反而会在小尺寸出现台阶；按密度出图在 48dp 下最干净。 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
 </adaptive-icon>

@@ -147,8 +147,8 @@
             android:name=".shower.ShowerBinderReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.ai.assistance.seltran.action.SHOWER_BINDER_READY" />
-                <action android:name="com.seltran.mo.action.SHOWER_BINDER_READY" />
+                <action android:name="seltran.action.SHOWER_BINDER_READY" />
+                <action android:name="com.seltran.action.SHOWER_BINDER_READY" />
             </intent-filter>
         </receiver>
 

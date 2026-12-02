@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.seltran.mo"
+    namespace = "com.seltran"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.seltran.mo"
+        applicationId = "com.seltran"
         minSdk = 26
         targetSdk = 34
         versionCode = 48
@@ -38,9 +38,9 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file("seltran-release.keystore")
-            storePassword = "seltranmo2026"
+            storePassword = "seltran2026"
             keyAlias = "seltran"
-            keyPassword = "seltranmo2026"
+            keyPassword = "seltran2026"
         }
     }
 
