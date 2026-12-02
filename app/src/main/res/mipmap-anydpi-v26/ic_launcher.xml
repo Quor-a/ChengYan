@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 澄言原创图标：暖橙底上的白色星形笔触（落笔成言）。
-     🔴 底色必须用专用的 @color/ic_launcher_background，不能引用 @color/accent。
-     accent 是 UI 强调色，换肤时会被改（曾经改成纯白），图标就变成
-     "白底 + 白笔触"糊成一团——所以图标配色必须与 UI 换肤解耦。 -->
+<!-- Seltran mo 图标：深墨底 + 浅灰 S 字母标（详见 drawable/ic_launcher_foreground.xml 的取舍说明）。
+     🔴 底色必须用专用的 @color/ic_launcher_background，不能引用 @color/accent ——
+     accent 会随 UI 换肤变化，一旦变成浅色/白色，前景笔画就看不见了。 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>

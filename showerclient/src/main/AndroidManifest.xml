@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!--
-      Shower 虚拟屏客户端（后台虚拟屏的完整移植，原样取自 ZorvAI :showerclient）。
+      Shower 虚拟屏客户端（后台虚拟屏的完整移植，原样取自 Seltran :showerclient）。
 
       只提供客户端能力，不声明任何组件：
       - AIDL com.ai.assistance.shower.IShowerService / IShowerVideoSink

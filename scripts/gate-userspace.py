@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""构建后门禁：验证 APK 内含 ZorvAI 完整终端运行时资产。失败即非零退出。"""
+"""构建后门禁：验证 APK 内含 Seltran 完整终端运行时资产。失败即非零退出。"""
 import sys, zipfile, struct, os
 
 APK = os.path.join(os.path.dirname(__file__), "..", "app", "build", "outputs", "apk", "release", "app-release.apk")

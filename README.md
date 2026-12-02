@@ -1,10 +1,10 @@
-# 澄言 ChengYan — Android AI 助手
+# Seltran mo Seltran mo — Android AI 助手
 
 原创设计的原生 Android AI 对话客户端：暖纸 × 墨色 × 陶土橙视觉体系，纯 Kotlin / Jetpack Compose 实现，不依赖任何 WebView 外壳。
 
 支持任意 OpenAI 兼容接口（DeepSeek / 硅基流动 / 通义千问 / OpenAI / Ollama 等），并内置终端、虚拟屏、MCP、插件等本地能力。
 
-**当前版本：v1.9.48（versionCode 48）** · 包名 `com.chengyan.app` · minSdk 26 / targetSdk 34
+**当前版本：v1.9.48（versionCode 48）** · 包名 `com.seltran.mo` · minSdk 26 / targetSdk 34
 
 ## 构建
 
@@ -34,13 +34,13 @@
 - 内置 Alpine + PRoot 无 root Linux 终端（bash / busybox / PTY）
 - 后台虚拟屏（悬浮窗 + H.264 流）、内网穿透（IPv6 / UPnP-IGD / NAT-PMP）
 - 对外可连的 MCP HTTP 服务端，MCP 客户端支持增删改与握手
-- **APK 插件架构**：第三方 App 通过 meta-data + ContentProvider（`list_tools` / `invoke`）把工具注册进澄言，工具名自动命名空间化
+- **APK 插件架构**：第三方 App 通过 meta-data + ContentProvider（`list_tools` / `invoke`）把工具注册进Seltran mo，工具名自动命名空间化
 - Root / Shizuku 高权限通道，12 项运行时权限可视化开关
 
 ## 结构
 
 ```
-app/src/main/java/com/chengyan/app/
+app/src/main/java/com/seltran/app/
 ├── MainActivity.kt            入口
 ├── data/                      模型配置、灵魂、记忆、推理方言引擎、插件管理、会话持久化
 ├── net/                       OpenAI SSE 客户端、工具目录、MCP、域名与远程访问、电话/设备工具
@@ -60,7 +60,7 @@ showerclient/                  后台虚拟屏客户端模块（移植，Apache-
 | 文档 | **CC BY-4.0** |
 | 内嵌 Linux 二进制（bash / proot / Alpine / busybox…） | **各自原协议**（GPL-3.0 / GPL-2.0 / MIT / X11） |
 | 第三方依赖（AndroidX / Compose / OkHttp / Shizuku / Bouncy Castle…） | **Apache-2.0 / MIT / Bouncy Castle** |
-| 「澄言 / ChengYan」名称与图标 | **保留商标权，不随代码授权** |
+| 「Seltran mo / Seltran mo」名称与图标 | **保留商标权，不随代码授权** |
 
 全部第三方组件、版本、协议与源码获取方式见 **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**；协议全文在 `LICENSES/`。
 

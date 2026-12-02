@@ -63,7 +63,7 @@ object ShowerServerManager {
         val appContext = context.applicationContext
 
         // 1) 解包 jar 到**本 App 私有外部目录**。
-        //    上游用的是 /sdcard/Download/Calw OS，那需要 MANAGE_EXTERNAL_STORAGE（用户手动开启
+        //    上游用的是 /sdcard/Download/Seltran OS，那需要 MANAGE_EXTERNAL_STORAGE（用户手动开启
         //    "所有文件访问"）才写得进去；本 App 只有清单声明、没有该授权，write 抛异常 →
         //    整个虚拟屏死在第一步。私有目录零权限可写，shell 侧同样可读。
         val jarFile = try {

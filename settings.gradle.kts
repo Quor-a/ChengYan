@@ -18,6 +18,6 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "ChengYan"
+rootProject.name = "SeltranMo"
 include(":app")
 include(":showerclient")

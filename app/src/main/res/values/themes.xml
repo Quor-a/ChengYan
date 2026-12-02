@@ -1,7 +1,7 @@
 <resources>
     <!-- 磨砂黑主题：状态栏/导航栏/窗口底色全部对齐 #2C2F35，
          状态栏图标改为浅色（windowLightStatusBar=false），否则白字看不见。 -->
-    <style name="Theme.ChengYan" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Seltran" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/paper</item>
         <item name="android:statusBarColor">@color/paper</item>
         <item name="android:windowLightStatusBar">true</item>

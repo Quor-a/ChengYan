@@ -15,12 +15,12 @@
 #include <util.h>
 #endif
 
-#define TAG "ChengYanPty"
+#define TAG "SeltranPty"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
 
 JNIEXPORT jintArray JNICALL
-Java_com_chengyan_app_data_Pty_00024Companion_createSubprocess(JNIEnv *env, jobject thiz,
+Java_com_seltran_app_data_Pty_00024Companion_createSubprocess(JNIEnv *env, jobject thiz,
                                                                           jobjectArray cmdarray,
                                                                           jobjectArray envarray,
                                                                           jstring workingDir) {
@@ -104,7 +104,7 @@ Java_com_chengyan_app_data_Pty_00024Companion_createSubprocess(JNIEnv *env, jobj
 }
 
 JNIEXPORT jint JNICALL
-Java_com_chengyan_app_data_Pty_00024Companion_waitFor(JNIEnv *env, jobject thiz, jint pid) {
+Java_com_seltran_app_data_Pty_00024Companion_waitFor(JNIEnv *env, jobject thiz, jint pid) {
     int status;
     waitpid(pid, &status, 0);
     if (WIFEXITED(status)) {
@@ -120,13 +120,13 @@ Java_com_chengyan_app_data_Pty_00024Companion_waitFor(JNIEnv *env, jobject thiz,
  * 杀不掉被 reparent 的孙进程。
  */
 JNIEXPORT jint JNICALL
-Java_com_chengyan_app_data_Pty_00024Companion_killGroup(JNIEnv *env, jclass clazz, jint pid, jint sig) {
+Java_com_seltran_app_data_Pty_00024Companion_killGroup(JNIEnv *env, jclass clazz, jint pid, jint sig) {
     return kill(-(pid_t)pid, sig);
 }
 
 /** 带超时的 waitpid（WNOHANG 轮询）：0=已回收，-1=错误/已不存在，-2=超时仍活着 */
 JNIEXPORT jint JNICALL
-Java_com_chengyan_app_data_Pty_00024Companion_waitPidTimeout(JNIEnv *env, jclass clazz, jint pid, jint timeoutMs) {
+Java_com_seltran_app_data_Pty_00024Companion_waitPidTimeout(JNIEnv *env, jclass clazz, jint pid, jint timeoutMs) {
     int status;
     int waited = 0;
     while (waited < timeoutMs) {
@@ -148,7 +148,7 @@ Java_com_chengyan_app_data_Pty_00024Companion_waitPidTimeout(JNIEnv *env, jclass
  *  bit 3: IEXTEN - enable extended input processing
  */
 JNIEXPORT jint JNICALL
-Java_com_chengyan_app_data_Pty_00024Companion_getTerminalFlags(JNIEnv *env, jobject thiz, jint fd) {
+Java_com_seltran_app_data_Pty_00024Companion_getTerminalFlags(JNIEnv *env, jobject thiz, jint fd) {
     struct termios tt;
     if (tcgetattr(fd, &tt) != 0) {
         LOGE("tcgetattr failed for fd %d", fd);
@@ -176,7 +176,7 @@ Java_com_chengyan_app_data_Pty_00024Companion_getTerminalFlags(JNIEnv *env, jobj
  * 返回值：可读字节数，-1 表示错误
  */
 JNIEXPORT jint JNICALL
-Java_com_chengyan_app_data_Pty_00024Companion_getAvailableBytes(JNIEnv *env, jobject thiz, jint fd) {
+Java_com_seltran_app_data_Pty_00024Companion_getAvailableBytes(JNIEnv *env, jobject thiz, jint fd) {
     int available = 0;
     if (ioctl(fd, FIONREAD, &available) != 0) {
         LOGE("ioctl FIONREAD failed for fd %d", fd);
@@ -194,7 +194,7 @@ Java_com_chengyan_app_data_Pty_00024Companion_getAvailableBytes(JNIEnv *env, job
  * 返回值：0 表示成功，-1 表示失败
  */
 JNIEXPORT jint JNICALL
-Java_com_chengyan_app_data_Pty_setPtyWindowSize(JNIEnv *env, jobject thiz, jint fd, jint rows, jint cols) {
+Java_com_seltran_app_data_Pty_setPtyWindowSize(JNIEnv *env, jobject thiz, jint fd, jint rows, jint cols) {
     struct winsize ws;
     ws.ws_row = rows;
     ws.ws_col = cols;

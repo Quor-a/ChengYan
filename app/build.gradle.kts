@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.chengyan.app"
+    namespace = "com.seltran.mo"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.chengyan.app"
+        applicationId = "com.seltran.mo"
         minSdk = 26
         targetSdk = 34
         versionCode = 48
@@ -37,10 +37,10 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("chengyan-release.keystore")
-            storePassword = "chengyan2026"
-            keyAlias = "chengyan"
-            keyPassword = "chengyan2026"
+            storeFile = file("seltran-release.keystore")
+            storePassword = "seltranmo2026"
+            keyAlias = "seltran"
+            keyPassword = "seltranmo2026"
         }
     }
 
@@ -73,7 +73,7 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.05.00")
     implementation(composeBom)
 
-    // 后台虚拟屏：ZorvAI 的 Shower 客户端（app_process 服务 + AIDL + H.264 视频流）
+    // 后台虚拟屏：Seltran 的 Shower 客户端（app_process 服务 + AIDL + H.264 视频流）
     implementation(project(":showerclient"))
 
     implementation("androidx.core:core-ktx:1.13.1")
@@ -84,7 +84,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    // ZorvAI 虚拟屏悬浮窗原样引用了这套图标别名（TI），不加就整份编不过
+    // Seltran 虚拟屏悬浮窗原样引用了这套图标别名（TI），不加就整份编不过
     implementation("br.com.devsrsouza.compose.icons:tabler-icons-android:1.1.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 

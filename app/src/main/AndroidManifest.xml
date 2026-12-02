@@ -81,13 +81,13 @@
          而不是直接从 APK 里 mmap。后者要求 APK 内 so 严格页对齐，一旦被第三方安装器
          重新打包/对齐就会 dlopen 失败。解包路径最稳。 -->
     <application android:usesCleartextTraffic="true"
-        android:name=".ChengYanApp"
+        android:name=".SeltranApp"
         android:extractNativeLibs="true"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ChengYan">
+        android:theme="@style/Theme.Seltran">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -137,9 +137,9 @@
         </receiver>
 
         <!--
-          Shower 后台虚拟屏的 Binder 握手入口（原样取自 ZorvAI `ShowerBinderReceiver`）。
+          Shower 后台虚拟屏的 Binder 握手入口（原样取自 上游 `ShowerBinderReceiver`）。
           服务端是独立 app_process 进程，不注册系统服务，而是把 IShowerService 的 Binder
-          用广播回传。两个 action 都要注册：jar 内部硬编码的是上游 `operit` 品牌名，
+          用广播回传。两个 action 都要注册：jar 内部硬编码的是上游 `seltran` 品牌名，
           另一个是本 App 自己的名字（日后替换自编译 jar 时用）。
           exported=true 是必须的：广播来自另一个 uid 的独立进程。
         -->
@@ -147,14 +147,14 @@
             android:name=".shower.ShowerBinderReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.ai.assistance.operit.action.SHOWER_BINDER_READY" />
-                <action android:name="com.chengyan.app.action.SHOWER_BINDER_READY" />
+                <action android:name="com.ai.assistance.seltran.action.SHOWER_BINDER_READY" />
+                <action android:name="com.seltran.mo.action.SHOWER_BINDER_READY" />
             </intent-filter>
         </receiver>
 
         <!-- 无障碍服务（真实能力：屏幕读取 + 全局动作） -->
         <service
-            android:name=".service.ChengYanAccessibilityService"
+            android:name=".service.SeltranAccessibilityService"
             android:exported="false"
             android:label="@string/a11y_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

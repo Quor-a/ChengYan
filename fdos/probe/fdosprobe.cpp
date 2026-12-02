@@ -365,7 +365,7 @@ static void build_json(const char *extra) {
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_chengyan_app_data_FdosProbe_runAll(JNIEnv *env, jclass, jstring dataDir, jstring libDir,
+Java_com_seltran_mo_data_FdosProbe_runAll(JNIEnv *env, jclass, jstring dataDir, jstring libDir,
                                             jboolean debugAppdata) {
     const char *dd = env->GetStringUTFChars(dataDir, NULL);
     const char *ld = env->GetStringUTFChars(libDir, NULL);
