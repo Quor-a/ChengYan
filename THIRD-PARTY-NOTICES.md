@@ -1,17 +1,17 @@
 # 第三方组件与许可证清单（THIRD-PARTY NOTICES）
 
-本文件列出Seltran Seltran **实际随包分发**与**编译期使用**的全部第三方构件，并交代各自许可证与合规义务。
+本文件列出Seltran **实际随包分发**与**编译期使用**的全部第三方构件，并交代各自许可证与合规义务。
 作用域划分见 `LICENSE-SCOPE.md`；协议全文见 `LICENSES/`。
 
 对应版本：Seltran **v1.9.48**（versionCode 48）。
 
 ---
 
-## 1. 移植 / 借鉴的上游源码
+## 1. 自有 / 借鉴代码
 
-| 构件 | 上游 | 协议 | 处理方式 |
+| 构件 | 来源 | 协议 | 处理方式 |
 |---|---|---|---|
-| `:showerclient` 后台虚拟屏客户端（app_process 服务 + AIDL + H.264 视频流，6 个 Kotlin 文件） | 作者另一项目 **ZorvAI**（github.com/Quor-a/ZorvAI） | Apache-2.0 | 保留原 namespace `com.ai.assistance.showerclient`；本仓库修改：依赖裁剪、集成到 `com.seltran`，按 Apache-2.0 §4(b) 在此声明 |
+| `:showerclient` 后台虚拟屏客户端（app_process 服务 + AIDL + H.264 视频流） | 本项目自有代码 | Apache-2.0 | 随模块内置，依赖已裁剪并集成到 `com.seltran` |
 | 虚拟屏悬浮窗 / 内网穿透（UPnP IGD、NAT-PMP、mDNS）实现思路 | 同类公开实现与协议规范（UPnP-IGD、RFC 6886、RFC 6762） | 协议规范无版权限制 | 独立以 Kotlin 重写，未复制源码 |
 | MCP 服务端（对外 HTTP 通道） | MCP 规范 2025-03-26 | 规范本身无版权限制 | 按规范自实现 |
 | 技能剧本 / 连接器清单 / 图标内置方案 | 本项目原创 | GPL-3.0-or-later | — |
@@ -74,7 +74,7 @@ GPL 二进制分发义务：提供或指明对应源码的获取方式（上表�
 |---|---|---|
 | `app/src/main/assets/connector_icons/**` | 第三方服务品牌图标（供连接器列表显示） | 商标与图形版权归各厂商；**仅作标识用途**，不随本项目授权，不得单独再分发 |
 | `app/src/main/assets/connectors/*.json`、`cluster-skills/*.md` | 连接器端点清单、技能剧本 | 本项目原创，GPL-3.0-or-later |
-| 应用图标 / 启动图 / 视觉体系（暖纸 × 墨色 × 陶土橙） | 本项目原创设计 | 本项目原创，GPL-3.0-or-later；「Seltran / Seltran」名称为保留商标 |
+| 应用图标 / 启动图 / 视觉体系（暖纸 × 墨色 × 陶土橙） | 本项目原创设计 | 本项目原创，GPL-3.0-or-later；「Seltran」名称为保留商标 |
 
 ---
 

@@ -1835,8 +1835,8 @@ private fun AboutContent(context: android.content.Context) {
             LibLic("Bouncy Castle bcprov / bcpkix", "1.70", "Bouncy Castle License"),
             LibLic(
                 "Shower 虚拟屏客户端（:showerclient 模块）", "", "Apache-2.0",
-                note = "移植自作者另一项目 Seltran（Apache-2.0）。依 §4(b) 保留署名；" +
-                    "本仓库修改了命名空间接入方式、裁剪依赖。详见 THIRD-PARTY-NOTICES.md。",
+                note = "本项目自有模块，按 Apache-2.0 授权；依赖已裁剪并集成到 com.seltran。" +
+                    "详见 THIRD-PARTY-NOTICES.md。",
             ),
             // ── 内嵌 Linux 运行时（独立进程聚合分发，各自原协议） ──
             LibLic(
@@ -1866,7 +1866,7 @@ private fun AboutContent(context: android.content.Context) {
     val selfScopes = remember {
         listOf(
             "应用原创代码（app/、构建脚本、技能与连接器数据）" to "GPL-3.0",
-            "showerclient/ 移植模块（源自 上游）" to "Apache-2.0",
+            "showerclient/ 后台虚拟屏模块（自有）" to "Apache-2.0",
             "文档与说明（README / docs）" to "CC BY 4.0",
             "内嵌 Linux 二进制（bash / proot / Alpine）" to "各自原协议",
             "「Seltran / Seltran」名称与图标" to "保留全部权利",

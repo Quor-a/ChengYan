@@ -1,4 +1,4 @@
-# Seltran Seltran — Android AI 助手
+# Seltran — Android AI 助手
 
 原创设计的原生 Android AI 对话客户端：暖纸 × 墨色 × 陶土橙视觉体系，纯 Kotlin / Jetpack Compose 实现，不依赖任何 WebView 外壳。
 
@@ -56,11 +56,11 @@ showerclient/                  后台虚拟屏客户端模块（移植，Apache-
 | 范围 | 许可证 |
 |---|---|
 | 应用原创代码、构建脚本、技能/连接器数据 | **GPL-3.0-or-later**（[LICENSE](LICENSE)） |
-| `showerclient/` 移植模块（源自 ZorvAI） | **Apache-2.0** |
+| `showerclient/` 后台虚拟屏模块（自有代码） | **Apache-2.0** |
 | 文档 | **CC BY-4.0** |
 | 内嵌 Linux 二进制（bash / proot / Alpine / busybox…） | **各自原协议**（GPL-3.0 / GPL-2.0 / MIT / X11） |
 | 第三方依赖（AndroidX / Compose / OkHttp / Shizuku / Bouncy Castle…） | **Apache-2.0 / MIT / Bouncy Castle** |
-| 「Seltran / Seltran」名称与图标 | **保留商标权，不随代码授权** |
+| 「Seltran」名称与图标 | **保留商标权，不随代码授权** |
 
 全部第三方组件、版本、协议与源码获取方式见 **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**；协议全文在 `LICENSES/`。
 
