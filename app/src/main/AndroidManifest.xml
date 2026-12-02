@@ -139,15 +139,22 @@
         <!--
           Shower 后台虚拟屏的 Binder 握手入口（原样取自 上游 `ShowerBinderReceiver`）。
           服务端是独立 app_process 进程，不注册系统服务，而是把 IShowerService 的 Binder
-          用广播回传。两个 action 都要注册：jar 内部硬编码的是上游 `seltran` 品牌名，
-          另一个是本 App 自己的名字（日后替换自编译 jar 时用）。
+          用广播回传。
+
+          🔴 第一条 action 是 shower-server.jar（预编译件）里**硬编码的协议常量**，
+          不是品牌。它写成 com.ai.assistance.operit.action.* 是那个 jar 的原始命名：
+          dex 的 string_ids 必须按 UTF-16 排序、且代码全按索引引用字符串，
+          改名会同时破坏排序与索引 —— 只能由接收端去匹配发送端。曾把它当品牌替换成
+          seltran.* 之后，发送方与接收方差一个字符串，Binder 永远收不到，
+          后台虚拟屏从此停在「未创建」。
+          第二条是本 App 自己的名字，留作日后换成自编译 jar 时用。
           exported=true 是必须的：广播来自另一个 uid 的独立进程。
         -->
         <receiver
             android:name=".shower.ShowerBinderReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="seltran.action.SHOWER_BINDER_READY" />
+                <action android:name="com.ai.assistance.operit.action.SHOWER_BINDER_READY" />
                 <action android:name="com.seltran.action.SHOWER_BINDER_READY" />
             </intent-filter>
         </receiver>

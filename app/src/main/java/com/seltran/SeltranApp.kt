@@ -49,5 +49,28 @@ class SeltranApp : Application() {
         // 历史数据自愈：旧版本"连接"过的 MCP/连接器 toolsJson 恒为 "[]"（当时只写存储
         // 不拉工具表），启动时后台补一次握手，否则用户升级后仍看到"连了但 0 个工具"。
         runCatching { com.seltran.net.McpAutoHeal.healAsync(this) }
+        // 后台虚拟屏的 Binder 握手双保险：清单里的 Receiver 负责「进程没起也能被拉起」，
+        // 这里再动态注册一份，保证 setPackage 型的隐式广播同样能落到本进程。
+        runCatching { registerShowerHandoffReceiver() }
     }
+
+    private fun registerShowerHandoffReceiver() {
+        val filter = android.content.IntentFilter().apply {
+            addAction(com.seltran.shower.ShowerBinderReceiver.ACTION_FROM_JAR)
+            addAction(com.seltran.shower.ShowerBinderReceiver.ACTION_SHOWER_BINDER_READY)
+        }
+        val receiver = com.seltran.shower.ShowerBinderReceiver()
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            // 广播来自 shell uid 的独立进程（app_process），必须声明为 EXPORTED，
+            // 否则系统按「未导出接收器」直接丢弃。
+            registerReceiver(receiver, filter, android.content.Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(receiver, filter)
+        }
+        showerHandoffReceiver = receiver
+    }
+
+    /** 动态注册的 Receiver 需要静态强引用，避免被回收后广播丢失。 */
+    private var showerHandoffReceiver: android.content.BroadcastReceiver? = null
 }

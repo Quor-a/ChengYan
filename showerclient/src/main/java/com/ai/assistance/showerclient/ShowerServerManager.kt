@@ -138,6 +138,12 @@ object ShowerServerManager {
         val tailText = logTail?.stdout?.trim().orEmpty()
         lastError = buildString {
             append("服务进程 10 秒内没有回传 Binder。")
+            append("\n握手广播接收次数=" + ShowerBinderRegistry.receiveCount)
+            if (ShowerBinderRegistry.receiveCount == 0) {
+                append("（广播没到接收端：action 不匹配，或系统拦了跨 uid 广播）")
+            } else {
+                append("（广播到了但 Binder 已死：服务进程可能已被杀）")
+            }
             if (tailText.isBlank()) {
                 append("\n服务日志为空：app_process 没跑起来（jar 路径不可执行 / shell 被拒）。")
             } else {

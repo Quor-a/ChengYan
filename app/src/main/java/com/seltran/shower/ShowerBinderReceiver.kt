@@ -17,15 +17,17 @@ import com.ai.assistance.showerclient.ShowerBinderRegistry
  * 而是把 `IShowerService` 的 Binder 装进 [ShowerBinderContainer] 用广播发回来。
  * 所以这个 Receiver 是**唯一**的握手入口，缺了它客户端永远拿不到服务。
  *
- * ⚠️ action 兼容：jar 内部硬编码的是上游包名 `seltran.action.SHOWER_BINDER_READY`
- * （实测扫 jar 的 classes.dex 字符串池只有这一个 ACTION）。上游 自己 manifest 注册的是
- * `...seltran.os.action...`，两边对不上就永远收不到 —— 这里把三个都收，保证任何一边发来都能接。
+ * ⚠️ action：jar 的 classes.dex 字符串池里只有一个 SHOWER_BINDER_READY，
+ * 就是 `com.ai.assistance.operit.action.SHOWER_BINDER_READY`。那是预编译件里的协议常量，
+ * 不是品牌，不能跟着改名改（dex 的 string_ids 有排序约束、字节码按索引引用字符串）。
+ * 详见 [ACTION_FROM_JAR] 的注释。
  */
 class ShowerBinderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         if (action !in ACTIONS) return
+        ShowerBinderRegistry.noteReceive()
 
         val container: ShowerBinderContainer? = if (Build.VERSION.SDK_INT >= 33) {
             intent.getParcelableExtra(EXTRA_BINDER_CONTAINER, ShowerBinderContainer::class.java)
@@ -36,7 +38,7 @@ class ShowerBinderReceiver : BroadcastReceiver() {
         val binder = container?.binder
         val service = binder?.let { IShowerService.Stub.asInterface(it) }
         val alive = service?.asBinder()?.isBinderAlive == true
-        Log.d(TAG, "onReceive: action=$action service=$service alive=$alive")
+        Log.d(TAG, "onReceive: action=$action binder=$binder alive=$alive")
         ShowerBinderRegistry.setService(service)
     }
 
@@ -44,14 +46,22 @@ class ShowerBinderReceiver : BroadcastReceiver() {
         private const val TAG = "ShowerBinderReceiver"
         const val EXTRA_BINDER_CONTAINER = "binder_container"
 
-        /** jar 实际发出的（上游 上游 品牌名，未随去品牌化改动）。 */
-        const val ACTION_SHOWER_BINDER_READY_LEGACY = "seltran.action.SHOWER_BINDER_READY"
+        /**
+         * jar 实际发出的 action —— **预编译件内部的协议常量，不是品牌**。
+         *
+         * `shower-server.jar` 是预编译件，语料写在其 dex 的字符串表里；dex 的 string_ids
+         * 必须按 UTF-16 排序、且字节码全按索引引用字符串，改一个字符就要重排并重写全部索引
+         * （等于重建 dex）。所以只能由接收端去匹配发送端。
+         * 上一轮「品牌改名」把这行也替换成了 seltran.*，发送方与接收方差一个字符串，
+         * Binder 永远收不到 —— 后台虚拟屏就停在「未创建」。
+         */
+        const val ACTION_FROM_JAR = "com.ai.assistance.operit.action.SHOWER_BINDER_READY"
 
-        /** 本 App 自己的（manifest 里注册，便于日后替换成自编译 jar）。 */
+        /** 本 App 自己的（manifest 里同样注册，便于日后替换成自编译 jar）。 */
         const val ACTION_SHOWER_BINDER_READY = "com.seltran.action.SHOWER_BINDER_READY"
 
         private val ACTIONS = setOf(
-            ACTION_SHOWER_BINDER_READY_LEGACY,
+            ACTION_FROM_JAR,
             ACTION_SHOWER_BINDER_READY,
         )
     }

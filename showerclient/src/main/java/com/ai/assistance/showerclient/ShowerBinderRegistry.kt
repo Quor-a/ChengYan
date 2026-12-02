@@ -16,6 +16,22 @@ object ShowerBinderRegistry {
     @Volatile
     private var service: IShowerService? = null
 
+    /**
+     * 收到握手广播的次数（诊断用）。
+     *
+     * 0 = 服务端发出的广播根本没有到达接收端（action 不匹配 / 被系统拦）；
+     * >0 但 hasAliveService()=false = 广播到了，但里面的 Binder 已经死了。
+     * 这两类失败的修法完全不同，所以必须能分开看到。
+     */
+    @Volatile
+    var receiveCount: Int = 0
+        private set
+
+    fun noteReceive() {
+        receiveCount++
+        ShowerLog.d(TAG, "handoff broadcast received, count=$receiveCount")
+    }
+
     fun setService(newService: IShowerService?) {
         service = newService
         val alive = newService?.asBinder()?.isBinderAlive == true
