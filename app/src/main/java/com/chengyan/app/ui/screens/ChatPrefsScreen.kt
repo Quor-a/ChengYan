@@ -64,14 +64,14 @@ fun ChatPrefsScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 title = { Text("外观与对话", fontWeight = FontWeight.SemiBold, fontSize = 19.sp) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
             )
         }
     ) { pad ->
@@ -125,7 +125,7 @@ fun ChatPrefsScreen(
 
             // 保存（陶土色块）
             Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Accent)
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
                     .clickable {
                         onSave(config)
                         onBack()
@@ -133,7 +133,7 @@ fun ChatPrefsScreen(
                     .padding(14.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("保存配置", fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("保存配置", fontSize = 15.sp, color = OnAccent, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(22.dp))
 
@@ -158,7 +158,7 @@ fun ChatPrefsScreen(
                 },
                 enabled = !testing,
                 shape = RoundedCornerShape(10.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2)
             ) { Text(if (testing) "测试中…" else "测试当前接入点") }
             Spacer(Modifier.height(18.dp))
@@ -177,13 +177,13 @@ fun ChatPrefsScreen(
                         context.startActivity(android.content.Intent.createChooser(intent, "导出备份"))
                     },
                     shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                    border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2)
                 ) { Text("导出全部对话") }
                 OutlinedButton(
                     onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                     shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                    border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2)
                 ) { Text("从文件恢复") }
             }
@@ -203,7 +203,7 @@ private fun ChapterLabel(num: String, title: String, sub: String = "") {
 private fun InfoBox(text: String, tone: Color = AccentInk) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(AccentSoft.copy(alpha = 0.5f)).padding(12.dp),
+            .background(AccentSoft).padding(12.dp),
     ) {
         Text(text, fontSize = 13.sp, color = tone, lineHeight = 18.sp)
     }

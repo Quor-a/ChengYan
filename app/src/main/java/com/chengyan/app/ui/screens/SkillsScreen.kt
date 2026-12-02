@@ -40,6 +40,12 @@ import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.chengyan.app.ui.theme.GlassAlertDialog
+import androidx.compose.ui.graphics.Color
+import com.chengyan.app.ui.theme.Accent
+import com.chengyan.app.ui.theme.Ink
+import com.chengyan.app.ui.theme.OnAccent
+import com.chengyan.app.ui.components.GlassSwitch
 
 /**
  * 技能 SKILL 管理页（忠实移植自 Zorv AI 的 QuroSkillsScreen.kt，字符串改为澄言内置中文）。
@@ -234,9 +240,9 @@ fun ChengYanSkillsScreen(context: Context) {
         SmallFloatingActionButton(
             onClick = { showGithubImport = true },
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 92.dp),
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            containerColor = Color(0xFFF2F3F5),
         ) {
-            Icon(Icons.Filled.FileDownload, "从 GitHub 导入技能", tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Icon(Icons.Filled.FileDownload, "从 GitHub 导入技能", tint = Ink)
         }
         val packageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             if (uri == null) return@rememberLauncherForActivityResult
@@ -256,17 +262,17 @@ fun ChengYanSkillsScreen(context: Context) {
         SmallFloatingActionButton(
             onClick = { packageLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 152.dp),
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            containerColor = Color(0xFFF2F3F5),
         ) {
-            Icon(Icons.Filled.FileUpload, "导入技能包（ZIP/.skill）", tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Icon(Icons.Filled.FileUpload, "导入技能包（ZIP/.skill）", tint = Ink)
         }
 
         FloatingActionButton(
             onClick = { editing = null; showEditor = true },
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            containerColor = MaterialTheme.colorScheme.primary,
+            containerColor = Accent,
         ) {
-            Icon(Icons.Filled.Add, contentDescription = "新建技能", tint = MaterialTheme.colorScheme.onPrimary)
+            Icon(Icons.Filled.Add, contentDescription = "新建技能", tint = OnAccent)
         }
     }
 
@@ -274,7 +280,7 @@ fun ChengYanSkillsScreen(context: Context) {
         var ghUrl by remember { mutableStateOf("") }
         var importing by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { if (!importing) showGithubImport = false },
             title = { Text("从 GitHub 导入技能", fontWeight = FontWeight.SemiBold) },
             text = {
@@ -322,7 +328,7 @@ fun ChengYanSkillsScreen(context: Context) {
 
     if (showExportPicker) {
         var selected by remember(showExportPicker) { mutableStateOf(skills.map { it.id }.toSet()) }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { showExportPicker = false },
             confirmButton = {
                 Button(onClick = {
@@ -394,7 +400,7 @@ fun ChengYanSkillsScreen(context: Context) {
     }
 
     if (showAuthorGuide) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { showAuthorGuide = false },
             confirmButton = { TextButton(onClick = { showAuthorGuide = false }) { Text("知道了") } },
             title = { Text("如何添加技能") },
@@ -487,7 +493,7 @@ private fun SkillEditorDialog(
     var callable by remember { mutableStateOf(initial?.callable ?: true) }
     var alwaysOn by remember { mutableStateOf(initial?.alwaysOn ?: true) }
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
             Button(onClick = {
@@ -541,12 +547,12 @@ private fun SkillEditorDialog(
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("可作为工具调用（function calling）", modifier = Modifier.weight(1f))
-                    Switch(checked = callable, onCheckedChange = { callable = it })
+                    GlassSwitch(checked = callable, onCheckedChange = { callable = it })
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("常驻技能目录（Skills Catalog）", modifier = Modifier.weight(1f))
-                    Switch(checked = alwaysOn, onCheckedChange = { alwaysOn = it })
+                    GlassSwitch(checked = alwaysOn, onCheckedChange = { alwaysOn = it })
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(

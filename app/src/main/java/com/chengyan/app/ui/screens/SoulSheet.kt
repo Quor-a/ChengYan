@@ -54,6 +54,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.chengyan.app.data.SoulCard
 import com.chengyan.app.ui.theme.*
+import com.chengyan.app.ui.components.GlassSwitch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
@@ -72,7 +73,7 @@ fun SoulInjectionSheet(
     onManageMemory: () -> Unit = {},   // 记忆库入口（ZorvAI onManageMemory）
     onManageTags: () -> Unit = {},     // 全局标签管理入口
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Paper) {
+    GlassSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 20.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column {
@@ -135,9 +136,9 @@ private fun SoulSmallCard(
     onDelete: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = if (isActive) AccentSoft else Card,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (isActive) Accent.copy(alpha = 0.45f) else Line),
+        border = androidx.compose.foundation.BorderStroke(0.4.dp, if (isActive) Accent.copy(alpha = 0.45f) else Line),
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
     ) {
         Column(Modifier.padding(12.dp)) {
@@ -172,7 +173,7 @@ private fun SoulSmallCard(
                             onClick = {},
                             label = { Text(tag, fontSize = 11.sp, color = Ink2) },
                             shape = RoundedCornerShape(8.dp),
-                            colors = AssistChipDefaults.assistChipColors(containerColor = Card),
+                            colors = AssistChipDefaults.assistChipColors(containerColor = Color(0xFFF2F3F5)),
                             modifier = Modifier.height(26.dp),
                         )
                         Spacer(Modifier.width(4.dp))
@@ -212,7 +213,7 @@ fun SoulAvatar(soul: SoulCard, size: Int) {
         Box(
             Modifier.size(size.dp).clip(CircleShape)
                 .background(AccentSoft)
-                .border(1.dp, Color(0xFFEBD2B8), CircleShape),
+                .border(0.4.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Text(soul.name.take(1).ifBlank { "灵" }, fontSize = (size * 0.42).sp, color = AccentInk, fontFamily = FontFamily.Serif)
@@ -325,7 +326,15 @@ fun SoulEditDialog(
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Paper) {
+        // 🔴 全屏覆盖层必须自己铺一块**不透明**的磨砂底。
+        //    之前这里是 Surface(color = Color.Transparent) —— 整页完全透明，
+        //    底下的聊天内容从头到尾透上来：标题压在消息上、卡片之间漏出正文。
+        //    用户看到的就是"很多东西都是透明"。磨砂感来自颗粒，不来自"看得见后面"。
+        com.chengyan.app.ui.theme.DialogWindowTheme()
+        Surface(
+            Modifier.fillMaxSize().background(Paper).frostGrain(1f),
+            color = Color.Transparent,
+        ) {
             Column(Modifier.fillMaxSize()) {
                 TopAppBar(
                     title = {
@@ -344,7 +353,7 @@ fun SoulEditDialog(
                             }
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
                 Column(
                     Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(18.dp),
@@ -357,7 +366,7 @@ fun SoulEditDialog(
                         OutlinedButton(
                             onClick = { imagePicker.launch("image/*") },
                             shape = RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2),
                         ) {
                             Icon(if (avatarUri.isBlank()) Icons.Rounded.Add else Icons.Rounded.Edit, null, Modifier.size(15.dp))
@@ -524,7 +533,7 @@ fun SoulEditDialog(
                                     progress = { pct },
                                     modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
                                     color = Accent,
-                                    trackColor = Paper3,
+                                    trackColor = Paper2,
                                 )
                                 Text(
                                     when {
@@ -563,7 +572,7 @@ fun SoulEditDialog(
                         // ── 说明卡（旧版是一段裸文字，读起来像条款；给它一个容器和图标）──
                         Surface(
                             shape = RoundedCornerShape(10.dp), color = Paper3,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line),
                         ) {
                             Row(Modifier.padding(10.dp)) {
                                 Icon(
@@ -638,7 +647,7 @@ fun SoulEditDialog(
                         Spacer(Modifier.height(6.dp))
                         Surface(
                             shape = RoundedCornerShape(10.dp), color = Paper3,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line),
                         ) {
                             Row(Modifier.padding(3.dp).fillMaxWidth()) {
                                 // 五档（v1.9.51）：旧版只有 低/中/高，缺「关」——
@@ -653,7 +662,7 @@ fun SoulEditDialog(
                                             shape = RoundedCornerShape(7.dp),
                                             color = if (on) Card else Color.Transparent,
                                             border = if (on) {
-                                                androidx.compose.foundation.BorderStroke(1.dp, Line)
+                                                androidx.compose.foundation.BorderStroke(0.4.dp, Line)
                                             } else null,
                                             modifier = Modifier.weight(1f).height(28.dp)
                                                 .clickable { reasoningLevel = v },
@@ -679,7 +688,7 @@ fun SoulEditDialog(
                             onClick = { exportLauncher.launch("chengyan_persona_${name.ifBlank { "soul" }}.json") },
                             enabled = !isNew && memRepo != null,
                             shape = RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2),
                         ) {
                             Icon(Icons.Rounded.FileDownload, null, Modifier.size(15.dp))
@@ -690,7 +699,7 @@ fun SoulEditDialog(
                             onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) },
                             enabled = memRepo != null,
                             shape = RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2),
                         ) {
                             Icon(Icons.Rounded.FileUpload, null, Modifier.size(15.dp))
@@ -701,7 +710,7 @@ fun SoulEditDialog(
 
                     Spacer(Modifier.height(6.dp))
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Accent)
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
                             .clickable {
                                 val now = System.currentTimeMillis()
                                 val soulId = initial?.id ?: java.util.UUID.randomUUID().toString()
@@ -755,7 +764,7 @@ fun SoulEditDialog(
                             .padding(14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("保存灵魂卡", fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("保存灵魂卡", fontSize = 15.sp, color = OnAccent, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.height(20.dp))
                 }
@@ -794,7 +803,7 @@ private fun SoulSlidingParam(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (enabled) Card else Paper3,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (enabled) Line2 else Line),
+        border = androidx.compose.foundation.BorderStroke(0.4.dp, if (enabled) Line2 else Line),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -812,10 +821,7 @@ private fun SoulSlidingParam(
                     } else Modifier,
                 )
                 Spacer(Modifier.weight(1f))
-                Switch(
-                    checked = enabled, onCheckedChange = onEnabled,
-                    modifier = Modifier.size(width = 42.dp, height = 25.dp),
-                )
+                GlassSwitch(checked = enabled, onCheckedChange = onEnabled)
             }
             // 滑块：关闭时禁用（disabled 态 M3 自带灰化，配合整卡的 dim 已足够明确）
             Box(Modifier.fillMaxWidth().alpha(dim)) {
@@ -825,10 +831,10 @@ private fun SoulSlidingParam(
                     colors = SliderDefaults.colors(
                         thumbColor = Accent,
                         activeTrackColor = Accent,
-                        inactiveTrackColor = Line,
+                        inactiveTrackColor = Paper2,
                         disabledThumbColor = Ink4,
-                        disabledActiveTrackColor = Line2,
-                        disabledInactiveTrackColor = Line,
+                        disabledActiveTrackColor = Ink4,
+                        disabledInactiveTrackColor = Paper2,
                     ),
                 )
             }
@@ -863,11 +869,7 @@ private fun SoulSwitchRow(
             }
         }
         Spacer(Modifier.width(10.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            modifier = Modifier.size(width = 44.dp, height = 26.dp),
-        )
+        GlassSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
 

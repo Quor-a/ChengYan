@@ -67,6 +67,7 @@ import com.chengyan.app.net.OpenAiClient
 import com.chengyan.app.ui.components.SettingNavRow
 import com.chengyan.app.ui.components.SettingsGroupTitle
 import com.chengyan.app.ui.theme.*
+import com.chengyan.app.ui.components.GlassSwitch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,7 +110,7 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         topBar = {
             // 顶栏：返回 + 眉标 + 衬线大标题（QuroModelConfigScreen 同款结构）
             TopAppBar(
@@ -122,7 +123,7 @@ fun SettingsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 actions = {
                     TextButton(onClick = onOpenPrefs) { Text("对话设置", color = AccentInk) }
                 }
@@ -150,7 +151,7 @@ fun SettingsScreen(
                     Card(
                         onClick = { vm.applyQuroProfile(profile); cfg = vm.quroConfig },
                         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        colors = CardDefaults.cardColors(containerColor = if (inUse) Paper2 else MaterialTheme.colorScheme.background),
+                        colors = CardDefaults.cardColors(containerColor = if (inUse) Color(0xFFF2F3F5) else Color(0xFFF2F3F5)),
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             ProviderAvatar(profile.name.ifBlank { "?" }.firstOrNull()?.uppercase() ?: "?", 34.dp)
@@ -247,7 +248,7 @@ fun SettingsScreen(
                 value = cfg.temperature.coerceIn(0f, 1f),
                 onValueChange = { v -> update { c -> c.copy(temperature = v) } },
                 valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Line2),
+                colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Paper2),
             )
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -291,7 +292,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(12.dp))
             // 云端工具调用开关（v453 补回逻辑，QuroModelConfigScreen 同款）
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(checked = cfg.enableTools, onCheckedChange = { v -> update { c -> c.copy(enableTools = v) } })
+                GlassSwitch(checked = cfg.enableTools, onCheckedChange = { v -> update { c -> c.copy(enableTools = v) } })
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text("工具调用", style = MaterialTheme.typography.bodyMedium)
@@ -303,7 +304,7 @@ fun SettingsScreen(
 
             // 保存配置（陶土强调色块，QuroModelConfigScreen 同款）
             Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Accent)
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
                     .clickable {
                         vm.saveQuroConfig(cfg)
                         onSave(config.copy(url = cfg.baseUrl, key = cfg.apiKey, model = cfg.model, temperature = cfg.temperature))
@@ -312,7 +313,7 @@ fun SettingsScreen(
                     .padding(14.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("保存配置", fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("保存配置", fontSize = 15.sp, color = OnAccent, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(22.dp))
 
@@ -353,7 +354,7 @@ fun SettingsScreen(
     // ====== 保存预设弹窗 ======
     if (showSaveDialog) {
         var presetName by remember { mutableStateOf("") }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { showSaveDialog = false },
             confirmButton = {
                 Button(onClick = {
@@ -375,7 +376,7 @@ fun SettingsScreen(
     // ====== 编辑预设弹窗（QuroModelConfigScreen 同款） ======
     if (showEditProfileDialog && editingProfile != null) {
         val ep = editingProfile!!
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { showEditProfileDialog = false; editingProfile = null },
             confirmButton = {
                 Button(onClick = {
@@ -405,7 +406,7 @@ fun SettingsScreen(
     if (ml != null) {
         when (ml) {
             is QuroModelListResult.Success -> {
-                AlertDialog(onDismissRequest = { modelListResult = null }, confirmButton = {},
+                GlassAlertDialog(onDismissRequest = { modelListResult = null }, confirmButton = {},
                     title = { Text("选择模型（${ml.models.size}）") },
                     text = {
                         if (ml.models.isEmpty()) Text("接入点未返回任何模型")
@@ -434,7 +435,7 @@ fun SettingsScreen(
                     })
             }
             is QuroModelListResult.Error -> {
-                AlertDialog(onDismissRequest = { modelListResult = null },
+                GlassAlertDialog(onDismissRequest = { modelListResult = null },
                     confirmButton = { TextButton(onClick = { modelListResult = null }) { Text("确定") } },
                     title = { Text("拉取失败") }, text = { Text(ml.message) })
             }
@@ -474,7 +475,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
     }
     LaunchedEffect(Unit) { refresh() }
 
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Paper2)) {
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFFF2F3F5))) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // ---- 无障碍屏幕服务（真实能力：屏幕读取 + 全局动作） ----
             var a11yOn by remember { mutableStateOf(com.chengyan.app.service.ChengYanAccessibilityService.instance != null) }
@@ -793,7 +794,7 @@ private fun StepperField(
         Text(label, fontSize = 12.sp, color = Ink4, modifier = Modifier.padding(bottom = 4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(30.dp).clip(CircleShape).border(1.dp, Line, CircleShape)
+                Modifier.size(30.dp).clip(CircleShape).border(0.4.dp, Line, CircleShape)
                     .clickable { if (value > 0) onValueChange(value - 1) },
                 contentAlignment = Alignment.Center,
             ) { Text("−", fontSize = 18.sp, color = cs.onSurface) }
@@ -804,7 +805,7 @@ private fun StepperField(
             Box(
                 Modifier.size(30.dp).clip(CircleShape).background(Accent).clickable { onValueChange(value + 1) },
                 contentAlignment = Alignment.Center,
-            ) { Text("+", fontSize = 18.sp, color = Color.White, fontWeight = FontWeight.SemiBold) }
+            ) { Text("+", fontSize = 18.sp, color = OnAccent, fontWeight = FontWeight.SemiBold) }
         }
     }
 }
@@ -814,7 +815,7 @@ private fun StepperField(
 private fun InfoBox(text: String, tone: Color = AccentInk) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(AccentSoft.copy(alpha = 0.5f)).padding(12.dp),
+            .background(AccentSoft).padding(12.dp),
     ) {
         Text(text, fontSize = 13.sp, color = tone, lineHeight = 18.sp)
     }
@@ -824,7 +825,7 @@ private fun InfoBox(text: String, tone: Color = AccentInk) {
 @Composable
 private fun ProviderAvatar(mark: String, size: androidx.compose.ui.unit.Dp) {
     Box(Modifier.size(size).clip(CircleShape).background(AccentSoft), contentAlignment = Alignment.Center) {
-        Text(mark.ifBlank { "?" }, fontSize = 14.sp, color = Accent, fontWeight = FontWeight.SemiBold)
+        Text(mark.ifBlank { "?" }, fontSize = 14.sp, color = AccentInk, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -905,7 +906,7 @@ private fun ApiProviderDialogWithCustom(
         var cName by remember { mutableStateOf("") }
         var cUrl by remember { mutableStateOf("") }
         var cModel by remember { mutableStateOf("") }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { showCustomForm = false },
             confirmButton = {
                 Button(enabled = cName.trim().isNotEmpty() && cUrl.trim().isNotEmpty(), onClick = {
@@ -936,7 +937,7 @@ private fun ApiProviderDialogWithCustom(
             },
         )
     } else {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = onDismissRequest,
             confirmButton = {
                 TextButton(onClick = { showCustomForm = true }) {

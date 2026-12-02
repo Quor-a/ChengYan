@@ -113,7 +113,7 @@ fun ConnectorStoreScreen(
                     .padding(horizontal = if (embedded) 0.dp else 16.dp, vertical = 8.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .background(Card)
-                    .border(1.dp, Line, RoundedCornerShape(28.dp))
+                    .border(0.4.dp, Line, RoundedCornerShape(28.dp))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -222,7 +222,7 @@ fun ConnectorStoreScreen(
         body(PaddingValues(0.dp))
     } else {
         Scaffold(
-            containerColor = Paper,
+            containerColor = Color.Transparent,
             topBar = {
                 TopAppBar(
                     title = { Text("连接器", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
@@ -234,7 +234,7 @@ fun ConnectorStoreScreen(
                             Text("管理（${connected.size}）", fontSize = 12.sp, color = AccentInk)
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
             },
         ) { pad -> body(pad) }
@@ -243,9 +243,8 @@ fun ConnectorStoreScreen(
     // API Key 输入弹窗
     pendingKeyConnector?.let { c ->
         var key by remember(c.id) { mutableStateOf("") }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { pendingKeyConnector = null },
-            containerColor = Card,
             title = { Text("连接 ${c.name}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column {
@@ -292,9 +291,8 @@ fun ConnectorStoreScreen(
 
     // OAuth 第二阶段：浏览器授权后粘贴回调 URL → 兑换 token → 注册
     oauthPending?.let { c ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { if (!oauthBusy) { oauthPending = null; oauthCallback = "" } },
-            containerColor = Card,
             title = { Text("授权 ${c.name}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column {
@@ -392,7 +390,7 @@ private fun ConnectorIcon(id: String, name: String) {
     }
     Box(
         Modifier.size(40.dp).background(Card, RoundedCornerShape(10.dp))
-            .border(1.dp, Line2, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)),
+            .border(0.4.dp, Line2, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)),
         contentAlignment = Alignment.Center,
     ) {
         if (bmp != null) Image(bmp!!.asImageBitmap(), name, Modifier.fillMaxSize())
@@ -409,7 +407,7 @@ private fun ConnectorRow(
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
-    Surface(shape = RoundedCornerShape(14.dp), color = Card, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = RoundedCornerShape(12.dp), color = Card, modifier = Modifier.fillMaxWidth()) {
         Row(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -427,7 +425,7 @@ private fun ConnectorRow(
                     }
                     Text(
                         connector.signInLabel, fontSize = 9.sp, color = badgeColor, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.border(1.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                        modifier = Modifier.border(0.4.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                 }

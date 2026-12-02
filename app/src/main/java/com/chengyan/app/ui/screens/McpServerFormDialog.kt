@@ -20,6 +20,7 @@ import com.chengyan.app.ui.theme.Ink2
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
+import com.chengyan.app.ui.theme.GlassAlertDialog
 
 /** 添加 / 编辑 MCP 服务器共用表单。initial=null 为新增，否则预填现有配置。 */
 @Composable
@@ -49,7 +50,7 @@ fun McpServerFormDialog(
         }
     }
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "添加 MCP 服务器" else "编辑 MCP 服务器", fontSize = 16.sp) },
         text = {

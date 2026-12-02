@@ -274,7 +274,7 @@ fun ActivityDetailSheet(
     onDismiss: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Paper) {
+    GlassSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().heightIn(max = 520.dp).padding(horizontal = 16.dp).padding(bottom = 20.dp)
         ) {
@@ -332,7 +332,7 @@ private fun StatusRow(entry: ActivityEntry) {
             entry.result.isNullOrBlank() -> "执行中" to Ink3
             else -> "完成" to Ok
         }
-        Surface(color = color.copy(alpha = 0.14f), shape = RoundedCornerShape(6.dp)) {
+        Surface(color = Paper2, shape = RoundedCornerShape(6.dp)) {
             Text(label, fontSize = 10.sp, color = color, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
         }
         if (entry.durationMs > 0) {

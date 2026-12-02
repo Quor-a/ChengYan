@@ -41,15 +41,15 @@ import kotlinx.coroutines.withContext
  * 无障碍：所有可点区域 ≥48dp、带 contentDescription、文字随系统 fontScale。
  */
 private object TermTheme {
-    val Bg = Color(0xFF171310)            // 全屏底（更深、更平）
-    val BgAlt = Color(0xFF1F1A15)         // 功能行底（快捷键/输入行）
-    val Line = Color(0xFF332C24)          // 发丝分隔线
-    val Fg = Color(0xFFE9E0CE)            // 输出主文字
-    val FgDim = Color(0xFF9C9080)         // 次文字
-    val Prompt = Color(0xFFD99A5B)        // 提示符/强调
-    val Ok = Color(0xFF8FBF7A)
-    val Err = Color(0xFFE07A5F)
-    val KeyFg = Color(0xFFC9BDA8)
+    val Bg = Color(0xFF262A30)            // 全屏底（与 App 磨砂黑同族，比页面底再深半档）
+    val BgAlt = Color(0xFF2D3138)         // 功能行底（快捷键/输入行）
+    val Line = Color(0x24FFFFFF)          // 发丝分隔线（白 14%）
+    val Fg = Color(0xFFF0F2F5)            // 输出主文字
+    val FgDim = Color(0xFF8F949D)         // 次文字
+    val Prompt = Color(0xFFFFFFFF)        // 提示符/强调：纯白（旧陶土橙在新体系里是唯一杂色）
+    val Ok = Color(0xFF7ED3A5)
+    val Err = Color(0xFFE8685C)
+    val KeyFg = Color(0xFFC3C7CE)
     // ANSI 8+8 色（暖色化）
     val Ansi = listOf(
         Color(0xFF5A5044), Color(0xFFE07A5F), Color(0xFF8FBF7A), Color(0xFFD9B45B),
@@ -197,7 +197,7 @@ fun TerminalScreen(onBack: () -> Unit) {
             if (!follow) {
                 Text(
                     "⤓ 最新",
-                    color = Color(0xFF171310),
+                    color = Color(0xFF262A30),
                     fontSize = 12.sp,
                     fontFamily = Mono,
                     fontWeight = FontWeight.SemiBold,
@@ -218,7 +218,7 @@ fun TerminalScreen(onBack: () -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF2E1A14))
+                    .background(Color(0xFFF2F3F5))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

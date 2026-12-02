@@ -111,7 +111,7 @@ private fun InstalledSkills(ctx: Context, onOpen: (SkillManager.Skill) -> Unit) 
             Surface(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onOpen(s) },
                 shape = RoundedCornerShape(12.dp), color = Paper2,
-                border = BorderStroke(1.dp, Line2),
+                border = BorderStroke(0.4.dp, Line2),
             ) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(7.dp).background(if (s.enabled) Ok else Ink4, CircleShape))
@@ -203,7 +203,7 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
                 item(key = "src_${src.id}") {
                     Surface(
                         shape = RoundedCornerShape(12.dp), color = Paper2,
-                        border = BorderStroke(1.dp, Line2), modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(0.4.dp, Line2), modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -242,7 +242,7 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
                 item(key = "entry_${e.sourceId}_${e.id}") {
                     Surface(
                         shape = RoundedCornerShape(12.dp), color = Card,
-                        border = BorderStroke(1.dp, Line2), modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(0.4.dp, Line2), modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -365,7 +365,7 @@ private fun ImportTab(ctx: Context, scope: CoroutineScope) {
 private fun ImportCard(title: String, desc: String, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp), color = Paper2,
-        border = BorderStroke(1.dp, Line2),
+        border = BorderStroke(0.4.dp, Line2),
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {

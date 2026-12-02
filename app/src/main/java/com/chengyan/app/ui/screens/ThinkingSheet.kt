@@ -83,7 +83,7 @@ import java.util.concurrent.TimeUnit
  *   · 回执：上一轮 AI 消息端点自报的 `reasoning_tokens`，这是档位生效的硬证据。
  */
 /** 提醒色：与主题里的 WarnTone 同值，但那个是文件私有常量，本文件自备一份。 */
-private val WarnInk = Color(0xFFB25A29)
+private val WarnInk = AccentInk
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,7 +106,7 @@ fun ThinkingSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Unit) {
         vm.current?.messages?.lastOrNull { it.role == "assistant" && !it.isError }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Paper) {
+    GlassSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -169,7 +169,7 @@ fun ThinkingSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Unit) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(Paper3)
-                    .border(1.dp, Line, RoundedCornerShape(10.dp))
+                    .border(0.4.dp, Line, RoundedCornerShape(10.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 if (spec.wirePreview.isBlank()) {
@@ -351,7 +351,7 @@ private fun DialectBadge(spec: ReasoningSpec) {
         else -> AccentInk
     }
     val bg = when {
-        !ok -> Color(0xFFFBF0E4)
+        !ok -> Paper2
         spec.uncertain -> Paper3
         else -> AccentSoft
     }
@@ -421,7 +421,7 @@ private fun LevelSegmented(
             .fillMaxWidth()
             .clip(RoundedCornerShape(11.dp))
             .background(Paper3)
-            .border(1.dp, Line, RoundedCornerShape(11.dp))
+            .border(0.4.dp, Line, RoundedCornerShape(11.dp))
             .padding(3.dp),
     ) {
         val w = maxWidth
@@ -464,7 +464,7 @@ private fun LevelSegmented(
                         fontSize = 12.sp,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                         // 选中态白字压 Accent 底；未选中中灰。用 alpha 混合做过渡，避免颜色硬切
-                        color = if (on) Color.White else Ink3.copy(alpha = 1f - textColor * 0.3f),
+                        color = if (on) OnAccent else Ink3.copy(alpha = 1f - textColor * 0.3f),
                     )
                 }
             }
@@ -501,7 +501,7 @@ private fun ProbeSection(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (probing) Paper3 else AccentSoft)
-                .border(1.dp, if (probing) Line else Accent.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                .border(0.4.dp, if (probing) Line else Accent.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
                 .pressable({ onProbe() }, context, enabled = !probing)
                 .padding(vertical = 11.dp),
             contentAlignment = Alignment.Center,
@@ -568,10 +568,10 @@ private fun ForceDialectRow(cfg: ModelConfig, context: Context, onChange: (Strin
                         .size(14.dp)
                         .clip(CircleShape)
                         .background(if (on) Accent else Color.Transparent)
-                        .border(1.dp, if (on) Accent else Line, CircleShape),
+                        .border(0.4.dp, if (on) Accent else Line, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (on) Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White))
+                    if (on) Box(Modifier.size(5.dp).clip(CircleShape).background(OnAccent))
                 }
                 Spacer(Modifier.width(9.dp))
                 Text(
@@ -617,7 +617,7 @@ private fun CustomJsonField(value: String, context: Context, onApply: (String) -
                     1.dp,
                     when {
                         blank -> Line
-                        parsed == null -> Color(0xFFC0503A)
+                        parsed == null -> Err
                         else -> Accent.copy(alpha = 0.4f)
                     },
                     RoundedCornerShape(9.dp),
@@ -657,7 +657,7 @@ private fun CustomJsonField(value: String, context: Context, onApply: (String) -
                 fontSize = 10.sp,
                 color = when {
                     blank -> Ink4
-                    parsed == null -> Color(0xFFC0503A)
+                    parsed == null -> Err
                     else -> Ok
                 },
                 modifier = Modifier.weight(1f),
@@ -684,7 +684,7 @@ private fun CustomJsonField(value: String, context: Context, onApply: (String) -
                     Text(
                         "应用",
                         fontSize = 11.sp,
-                        color = if (valid) Color.White else Ink4,
+                        color = if (valid) OnAccent else Ink4,
                         fontWeight = FontWeight.Medium,
                     )
                 }

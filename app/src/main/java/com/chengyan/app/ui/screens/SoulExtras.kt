@@ -52,9 +52,13 @@ import com.chengyan.app.ui.theme.Ink
 import com.chengyan.app.ui.theme.Ink2
 import com.chengyan.app.ui.theme.Ink3
 import com.chengyan.app.ui.theme.Ink4
+import com.chengyan.app.ui.theme.OnAccent
 import com.chengyan.app.ui.theme.Line
 import com.chengyan.app.ui.theme.Paper
+import com.chengyan.app.ui.theme.Paper3
+import com.chengyan.app.ui.theme.frostGrain
 import kotlinx.coroutines.launch
+import com.chengyan.app.ui.theme.GlassAlertDialog
 
 /* ==================== 记忆库（全屏） ==================== */
 
@@ -90,7 +94,15 @@ fun MemoryDialog(
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Paper) {
+        // 🔴 全屏覆盖层必须自己铺一块**不透明**的磨砂底。
+        //    之前这里是 Surface(color = Color.Transparent) —— 整页完全透明，
+        //    底下的聊天内容从头到尾透上来：标题压在消息上、卡片之间漏出正文。
+        //    用户看到的就是"很多东西都是透明"。磨砂感来自颗粒，不来自"看得见后面"。
+        com.chengyan.app.ui.theme.DialogWindowTheme()
+        Surface(
+            Modifier.fillMaxSize().background(Paper).frostGrain(1f),
+            color = Color.Transparent,
+        ) {
             Column(Modifier.fillMaxSize()) {
                 TopAppBar(
                     title = {
@@ -105,7 +117,7 @@ fun MemoryDialog(
                         IconButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }) { Icon(Icons.Rounded.FileUpload, "导入", tint = Ink2) }
                         IconButton(onClick = { showAdd = true }) { Icon(Icons.Rounded.Add, "新增", tint = Ink2) }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
                 OutlinedTextField(
                     query, { query = it },
@@ -129,7 +141,7 @@ fun MemoryDialog(
                     items(shown, key = { it.id }) { e ->
                         Card(
                             shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                            colors = CardDefaults.cardColors(containerColor = Paper3),
                             modifier = Modifier.fillMaxWidth().clickable { editing = e },
                         ) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -182,7 +194,7 @@ fun MemoryEditDialog(
     var group by remember { mutableStateOf(initial.group) }
     var tags by remember { mutableStateOf(initial.tags.joinToString(",")) }
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("记忆条目", fontSize = 17.sp) },
         text = {
@@ -238,7 +250,15 @@ fun TagManageScreen(
     LaunchedEffect(Unit) { reload() }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Paper) {
+        // 🔴 全屏覆盖层必须自己铺一块**不透明**的磨砂底。
+        //    之前这里是 Surface(color = Color.Transparent) —— 整页完全透明，
+        //    底下的聊天内容从头到尾透上来：标题压在消息上、卡片之间漏出正文。
+        //    用户看到的就是"很多东西都是透明"。磨砂感来自颗粒，不来自"看得见后面"。
+        com.chengyan.app.ui.theme.DialogWindowTheme()
+        Surface(
+            Modifier.fillMaxSize().background(Paper).frostGrain(1f),
+            color = Color.Transparent,
+        ) {
             Column(Modifier.fillMaxSize()) {
                 TopAppBar(
                     title = {
@@ -248,7 +268,7 @@ fun TagManageScreen(
                         }
                     },
                     navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) } },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -263,7 +283,7 @@ fun TagManageScreen(
                         Button(
                             onClick = { if (newName.isNotBlank()) scope.launch { repo.add(newName) }; newName = ""; reload() },
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = OnAccent),
                             enabled = newName.isNotBlank(),
                         ) { Text("创建") }
                     }
@@ -293,7 +313,7 @@ fun TagManageScreen(
     }
 
     editingTag?.let { t ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { editingTag = null },
             title = { Text("重命名标签", fontSize = 17.sp) },
             text = {

@@ -37,7 +37,7 @@ fun A2uiSurface(surface: A2uiParser.Surface, onAction: (label: String, action: o
     androidx.compose.material3.Surface(
         shape = RoundedCornerShape(12.dp),
         color = Paper2.copy(alpha = 0.6f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+        border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp)) {
@@ -90,7 +90,7 @@ private fun TextFieldOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
             onValueChange = { text = it; if (path.isNotBlank()) dm.putAtPath(path, it) },
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
             decorationBox = { inner ->
-                Box(Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(8.dp)).border(1.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp)) {
+                Box(Modifier.fillMaxWidth().background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp)) {
                     if (text.isBlank() && hint.isNotBlank()) Text(hint, fontSize = 12.sp, color = Ink4)
                     inner()
                 }
@@ -124,7 +124,7 @@ private fun TabsOf(s: A2uiParser.Surface, c: org.json.JSONObject, dm: org.json.J
                     fontSize = 13.sp,
                     color = if (i == sel) AccentInk else Ink3,
                     fontWeight = if (i == sel) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.clickable { sel = i }.background(if (i == sel) AccentSoft else Paper2, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.clickable { sel = i }.background(if (i == sel) AccentSoft else Color(0xFFF2F3F5), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
         }
@@ -140,7 +140,7 @@ private fun ProgressOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
     val v = ((if (path.isNotBlank()) dm.optAsNum(path) else c.optDouble("value", 0.0)) / (c.optDouble("max", 100.0))).toFloat().coerceIn(0f, 1f)
     Column {
         if (c.optString("label").isNotBlank()) Text(c.optString("label"), fontSize = 12.sp, color = Ink3)
-        Box(Modifier.fillMaxWidth().height(6.dp).background(Ink.copy(alpha = 0.08f), RoundedCornerShape(3.dp))) {
+        Box(Modifier.fillMaxWidth().height(6.dp).background(Paper3, RoundedCornerShape(3.dp))) {
             Box(Modifier.fillMaxWidth(v).height(6.dp).background(Accent, RoundedCornerShape(3.dp)))
         }
     }
@@ -158,7 +158,7 @@ private fun SelectOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
                 Text(
                     o, fontSize = 12.sp,
                     color = if (i == sel) AccentInk else Ink2,
-                    modifier = Modifier.clickable { sel = i }.background(if (i == sel) AccentSoft else Paper2, RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.clickable { sel = i }.background(if (i == sel) AccentSoft else Color(0xFFF2F3F5), RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
         }
@@ -230,7 +230,7 @@ private fun CardOf(s: A2uiParser.Surface, c: org.json.JSONObject, dm: org.json.J
     androidx.compose.material3.Surface(
         shape = RoundedCornerShape(12.dp),
         color = Paper2,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+        border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
     ) {
         Column(Modifier.padding(14.dp)) {

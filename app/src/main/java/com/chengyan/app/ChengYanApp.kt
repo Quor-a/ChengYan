@@ -27,6 +27,8 @@ class ChengYanApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // 🔴 必须最先装：冷启闪退时这是唯一能拿到堆栈的途径（用户不会 adb logcat）。
+        runCatching { com.chengyan.app.core.CrashCatcher.install(this) }
         instance = this
         LinuxBridge.init(this)
         // 后台虚拟屏（ZorvAI Shower）：客户端要 shell 通道来起 app_process 服务，

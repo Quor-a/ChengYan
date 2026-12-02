@@ -55,6 +55,7 @@ import androidx.compose.material3.DrawerValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -77,6 +78,8 @@ import com.chengyan.app.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.focus.onFocusChanged
 
 private val dayFmt = SimpleDateFormat("M月d日", Locale.getDefault())
 
@@ -115,8 +118,9 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
         gesturesEnabled = true,
         drawerContent = {
             ModalDrawerSheet(
-                drawerContainerColor = Paper2,
-                drawerTonalElevation = 8.dp,
+                drawerContainerColor = Color(0xE814161A),
+                drawerTonalElevation = 0.dp,
+                drawerShape = RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp),
                 windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
             ) {
                 ConversationDrawer(
@@ -135,7 +139,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
         }
     ) {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 title = {
@@ -210,12 +214,40 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                     }
                     Spacer(Modifier.width(6.dp))
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
             )
         }
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            ChatArea(vm, Modifier.weight(1f), onEdit = { editing = it; editText = it.content })
+            // 顶端同理：第一行消息从雾里升起，而不是被顶栏切掉 —— 上下两头都对上"朦胧"。
+            Box(Modifier.weight(1f)) {
+                ChatArea(vm, Modifier.fillMaxSize(), onEdit = { editing = it; editText = it.content })
+                Box(
+                    Modifier.fillMaxWidth().height(26.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Paper,
+                                1f to Color.Transparent,
+                            )
+                        )
+                )
+            }
+            // 🔴 「朦胧」唯一真正的来源就在这里。
+            //    之前每一版都只在调色值，但**所有边界都是硬边**：消息列表被一个硬断点
+            //    切断，紧接着一块硬边圆角输入条 —— 无论灰调得多准，眼睛看到的都是
+            //    "几张不透明的板子拼在一起"，也就是用户说的"没有朦胧透明玻璃感"。
+            //    加一条 30dp 的竖直渐隐（透明 → 本体灰），最后一行消息会**逐渐消失**
+            //    在雾里，而不是撞在一条线上。这一条比调二十个色值都管用。
+            Box(
+                Modifier.fillMaxWidth().height(30.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            1f to Paper,
+                        )
+                    )
+            )
             ComposerBar(vm)
         }
     }
@@ -223,7 +255,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
 
     
     if (confirmClear) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("清空当前对话") },
             text = { Text("将删除当前对话的全部消息，对话本身保留。确定继续？") },
@@ -235,7 +267,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
     }
 
     editing?.let { m ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { editing = null },
             title = { Text("编辑消息") },
             text = {
@@ -255,7 +287,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
     }
 
     if (renaming) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { renaming = false },
             title = { Text("重命名对话") },
             text = {
@@ -277,7 +309,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
 
     // 手机能力授权引导（完整权限按领域聚合为 6 个工具）
     if (phoneDialog) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { phoneDialog = false; vm.markPhoneAsked() },
             title = { Text("启用手机能力？", fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
             text = {
@@ -318,7 +350,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
     val askReq by com.chengyan.app.data.AskUserBridge.pending.collectAsState()
     askReq?.let { req ->
         var askText by remember(req.id) { mutableStateOf("") }
-        androidx.compose.material3.AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { com.chengyan.app.data.AskUserBridge.skip() },
             confirmButton = {
                 TextButton(onClick = {
@@ -345,7 +377,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                         onValueChange = { askText = it },
                         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
                         decorationBox = { inner ->
-                            Box(Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(8.dp)).padding(10.dp)) {
+                            Box(Modifier.fillMaxWidth().background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).padding(10.dp)) {
                                 if (askText.isBlank()) Text("输入你的回答…", fontSize = 13.sp, color = Ink4)
                                 inner()
                             }
@@ -419,9 +451,12 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
         }
         // 简易 toast 条
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            Surface(shape = RoundedCornerShape(50), color = Ink, shadowElevation = 6.dp,
-                modifier = Modifier.padding(bottom = 90.dp)) {
-                Text(msg, color = Paper, style = MaterialTheme.typography.labelMedium,
+            Box(
+                Modifier.padding(bottom = 96.dp)
+                    .clip(RoundedCornerShape(50))
+                    .frost(GlassLevel.Raised, 12.dp, baseAlpha = 0.08f)
+            ) {
+                Text(msg, color = Ink, style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
             }
         }
@@ -433,7 +468,7 @@ private fun ModelChip(config: com.chengyan.app.data.ModelConfig, onClick: () -> 
     Surface(
         shape = RoundedCornerShape(50),
         color = Card,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+        border = androidx.compose.foundation.BorderStroke(0.4.dp, Color.White.copy(alpha = 0.045f)),
         onClick = onClick
     ) {
         Row(
@@ -468,8 +503,8 @@ private fun ConversationDrawer(
     var pendingDeleteId by remember { mutableStateOf<Long?>(null) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxHeight().width(300.dp).background(Paper2)
-            .border(1.dp, Color.Black.copy(alpha = 0.08f), RoundedCornerShape(0.dp))
+        Modifier.fillMaxHeight().width(300.dp).background(Paper)
+            .border(0.4.dp, Color.White.copy(alpha = 0.045f), RoundedCornerShape(0.dp))
     ) {
         Row(
             Modifier.fillMaxWidth().padding(16.dp, 16.dp, 16.dp, 8.dp),
@@ -514,7 +549,7 @@ private fun ConversationDrawer(
                 }
                 Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                        .background(Ink.copy(alpha = 0.06f)).pressable(onSoul).padding(horizontal = 12.dp, vertical = 12.dp),
+                        .background(Paper2).pressable(onSoul).padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = Ink2)
@@ -602,7 +637,7 @@ private fun ConversationDrawer(
     }
 
     if (pendingDeleteId != null) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { pendingDeleteId = null },
             title = { Text("删除对话") },
             text = { Text("确定删除这条对话？删除后不可恢复。") },
@@ -617,7 +652,7 @@ private fun ConversationDrawer(
         )
     }
     if (showDeleteAllConfirm) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { showDeleteAllConfirm = false },
             title = { Text("清空全部对话") },
             text = { Text("确定删除全部对话记录？此操作不可恢复。") },
@@ -744,7 +779,7 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
                     }
                 },
                 shape = androidx.compose.foundation.shape.CircleShape,
-                color = Card, shadowElevation = 4.dp, border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                color = Card, shadowElevation = 4.dp, border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).size(38.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -778,7 +813,7 @@ private fun WelcomeView(config: com.chengyan.app.data.ModelConfig, onSend: (Stri
         verticalArrangement = Arrangement.Center) {
         Box(
             Modifier.size(64.dp).background(AccentSoft, RoundedCornerShape(20.dp))
-                .border(1.dp, Color(0xFFEBD2B8), RoundedCornerShape(20.dp)),
+                .border(0.4.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f), RoundedCornerShape(20.dp)),
             contentAlignment = Alignment.Center
         ) {
             Text("言", fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontSize = 30.sp, color = AccentInk)
@@ -796,10 +831,11 @@ private fun WelcomeView(config: com.chengyan.app.data.ModelConfig, onSend: (Stri
         SUGGESTIONS.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
                 row.forEach { s ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp), color = Card,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                        onClick = { onSend(s.prefix) }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .frost(GlassLevel.Standard, 10.dp, baseAlpha = 0.05f)
+                            .glassPress(onClick = { onSend(s.prefix) })
                     ) {
                         Row(Modifier.padding(12.dp)) {
                             Column {
@@ -818,6 +854,7 @@ private fun WelcomeView(config: com.chengyan.app.data.ModelConfig, onSend: (Stri
 @Composable
 private fun ComposerBar(vm: ChatViewModel) {
     var text by remember { mutableStateOf("") }
+    var composerFocused by remember { mutableStateOf(false) }
     val prefill by vm.composerPrefill.collectAsState()
     LaunchedEffect(prefill) {
         prefill?.let { text = it; vm.composerPrefill.value = null }
@@ -878,8 +915,14 @@ private fun ComposerBar(vm: ChatViewModel) {
         }
     }
 
-    Surface(color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+    // 🔴 外层**不画任何底色**。
+    //    旧版给这一层铺了一条 Sunken 深色带，然后在里面再放一个 Standard 圆角框 ——
+    //    同一位置出现两个不同明度的面，就是用户反复说的"双层"。
+    //    现在整条输入区只有**一个**面（下面那个圆角框），其余全是渐隐下来的雾。
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
             // 已选定向工具胶囊（对标 LobeChat：选中工具显示在输入框上方，随请求生效）
             val activeIds = vm.current?.enabledTools.orEmpty()
             if (activeIds.isNotEmpty()) {
@@ -894,21 +937,36 @@ private fun ComposerBar(vm: ChatViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     activeIds.forEach { t ->
-                        Surface(shape = RoundedCornerShape(14.dp), color = AccentSoft,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Accent.copy(alpha = 0.3f))) {
+                        Surface(shape = RoundedCornerShape(12.dp), color = AccentSoft,
+                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Accent.copy(alpha = 0.3f))) {
                             Text("⚙ " + (labels[t] ?: t), fontSize = 11.sp, color = AccentInk,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                         }
                     }
                     Text(if (n > 0) "本轮 $n 个工具" else "本轮 0 个工具", fontSize = 10.sp,
-                        color = if (n > 0) Ink4 else Color(0xFFD9534F))
+                        color = if (n > 0) Ink4 else Err)
                     Text("清除", fontSize = 11.sp, color = AccentInk,
                         modifier = Modifier.clickable { vm.setEnabledTools(emptyList()) })
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(18.dp), color = Card,
-                border = androidx.compose.foundation.BorderStroke(1.5.dp, Line)
+            // 🔴 未聚焦时**完全无描边**。
+            // 旧版常年挂着白 11% 的圈，等于在磨砂面上画了一条"玻璃片轮廓线" ——
+            // 用户一眼就是"双层 + 透明玻璃"。现在只有拿到焦点才亮起一圈极淡的边，
+            // 而且只到白 18%：这是"被点亮"，不是"多了个边框"。
+            val rim by animateFloatAsState(
+                if (composerFocused) 0.18f else 0f,
+                animationSpec = androidx.compose.animation.core.tween(220),
+                label = "composerRim",
+            )
+            Box(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .frost(GlassLevel.Standard, 12.dp)
+                    .then(
+                        if (rim > 0.001f) Modifier.border(
+                            0.5.dp, Ink.copy(alpha = rim), RoundedCornerShape(12.dp),
+                        ) else Modifier
+                    )
             ) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     // 统一附件预览栏
@@ -925,7 +983,8 @@ private fun ComposerBar(vm: ChatViewModel) {
                     BasicTextField(
                         value = text, onValueChange = { text = it },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 26.dp, max = 150.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 26.dp, max = 150.dp)
+                            .onFocusChanged { composerFocused = it.isFocused },
                         keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { doSend() }),
                         maxLines = 6,
@@ -961,7 +1020,6 @@ private fun ComposerBar(vm: ChatViewModel) {
                             Box {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp), color = Paper3,
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Line),
                                     modifier = Modifier.size(30.dp)
                                         .pressable({ showAttachMenu = true }, context),
                                 ) {
@@ -1015,7 +1073,6 @@ private fun ComposerBar(vm: ChatViewModel) {
                             // ── 工作区 ──
                             Surface(
                                 shape = RoundedCornerShape(10.dp), color = Paper3,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Line),
                                 modifier = Modifier.height(30.dp)
                                     .pressable({ showWorkspace = true }, context),
                             ) {
@@ -1041,9 +1098,6 @@ private fun ComposerBar(vm: ChatViewModel) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (toolsOn) AccentSoft else Paper3,
-                                border = androidx.compose.foundation.BorderStroke(
-                                    1.dp, if (toolsOn) Accent.copy(alpha = 0.35f) else Line
-                                ),
                                 modifier = Modifier.size(30.dp)
                                     .pressable({ showToolPicker = true }, context),
                             ) {
@@ -1060,27 +1114,38 @@ private fun ComposerBar(vm: ChatViewModel) {
                             // 尺寸固定不参与压缩，窄屏由上面的 compact 让位给它。
                             if (vm.streaming) {
                                 Surface(
-                                    shape = CircleShape, color = Ink2,
+                                    shape = CircleShape, color = Paper3,
                                     modifier = Modifier.size(36.dp).pressable({ vm.stop() }, context),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Rounded.Stop, "停止", tint = Paper,
+                                        Icon(Icons.Rounded.Stop, "停止", tint = Ink,
                                             modifier = Modifier.size(18.dp))
                                     }
                                 }
                             } else {
                                 val canSend = text.isNotBlank() || pending.isNotEmpty()
+                                // 颜色**渐变**而不是跳变：输入第一个字时按钮从灰底变成墨底，
+                                // 硬切会被读成"重绘了一下"，渐变才是"它活了"。
+                                val sendBg by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (canSend) Accent else Paper3,
+                                    animationSpec = androidx.compose.animation.core.tween(180),
+                                    label = "sendBg",
+                                )
+                                val sendFg by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (canSend) OnAccent else Ink4,
+                                    animationSpec = androidx.compose.animation.core.tween(180),
+                                    label = "sendFg",
+                                )
                                 Surface(
                                     shape = CircleShape,
-                                    color = if (canSend) Accent else Paper3,
-                                    border = if (canSend) null else androidx.compose.foundation.BorderStroke(1.dp, Line),
+                                    color = sendBg,
                                     modifier = Modifier.size(36.dp)
                                         .pressable({ doSend() }, context, enabled = canSend),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             Icons.AutoMirrored.Rounded.Send, "发送",
-                                            tint = if (canSend) Card else Ink4,
+                                            tint = sendFg,
                                             modifier = Modifier.size(17.dp)
                                         )
                                     }
@@ -1090,7 +1155,6 @@ private fun ComposerBar(vm: ChatViewModel) {
                     }
                 }
             }
-        }
     }
 }
 
@@ -1113,14 +1177,14 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
     val selList = selected.toList()
     val preview = remember(selList) { vm.previewToolNames(selList) }
 
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+    GlassSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
             Text("可选来源", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
             Text(
                 "内置工具、手机能力、视觉与生成 是基础能力，始终可用，不在这里选。" +
                     "下面勾了哪个来源，就把该来源的工具一并给 AI。当前下发 ${preview.size} 个工具。",
                 fontSize = 12.sp,
-                color = if (preview.isEmpty()) Color(0xFFD9534F) else Ink3,
+                color = if (preview.isEmpty()) Err else Ink3,
                 lineHeight = 16.sp,
                 modifier = Modifier.padding(top = 4.dp),
             )
@@ -1188,7 +1252,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
             } else {
                 Text(
                     "所选来源没有可用工具 —— 勾了 MCP/连接器却显示 0，说明它没连上或没拉到工具表，去设置里点「刷新 / 重新连接」。",
-                    fontSize = 10.sp, color = Color(0xFFD9534F), lineHeight = 14.sp,
+                    fontSize = 10.sp, color = Err, lineHeight = 14.sp,
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
@@ -1228,7 +1292,7 @@ private fun SourceRow(
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(32.dp).background(
-                    if (on) Accent.copy(alpha = 0.18f) else Ink.copy(alpha = 0.06f), RoundedCornerShape(9.dp)
+                    if (on) AccentSoft else Paper2, RoundedCornerShape(9.dp)
                 ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1247,15 +1311,15 @@ private fun SourceRow(
                 Text(
                     if (s.ready) s.count.toString() + " 个工具 · " + s.detail.take(44) else s.detail.take(64),
                     fontSize = 10.sp,
-                    color = if (s.ready) Ink4 else Color(0xFFD9534F).copy(alpha = 0.85f),
+                    color = if (s.ready) Ink4 else Err.copy(alpha = 0.85f),
                     maxLines = 2, lineHeight = 13.sp,
                 )
             }
             Box(
-                Modifier.size(20.dp).background(if (on) Accent else Paper3, androidx.compose.foundation.shape.CircleShape),
+                Modifier.size(20.dp).background(if (on) Accent else Color(0xFFE4E6E9), androidx.compose.foundation.shape.CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                if (on) Text("✓", fontSize = 12.sp, color = Paper, fontWeight = FontWeight.Bold)
+                if (on) Text("✓", fontSize = 12.sp, color = OnAccent, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1265,8 +1329,7 @@ private fun SourceRow(
 @Composable
 private fun AttachmentChip(a: com.chengyan.app.data.Attachment, onRemove: () -> Unit) {
     Box {
-        Surface(shape = RoundedCornerShape(10.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-            color = Paper3) {
+        Surface(shape = RoundedCornerShape(10.dp), color = Paper3) {
             when (a.type) {
                 "image" -> {
                     if (a.base64 != null) {
@@ -1314,7 +1377,7 @@ private fun WorkspaceSheet(
             tick++; onChanged()
         }
     }
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+    GlassSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 26.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("工作区", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
@@ -1327,8 +1390,8 @@ private fun WorkspaceSheet(
             )
             Spacer(Modifier.height(14.dp))
             Surface(
-                Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Paper2,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Paper2,
+                border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
             ) {
                 Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(

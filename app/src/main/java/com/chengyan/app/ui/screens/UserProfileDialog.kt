@@ -31,6 +31,7 @@ import com.chengyan.app.ui.theme.Ink4
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
+import com.chengyan.app.ui.theme.GlassAlertDialog
 
 @Composable
 fun UserProfileDialog(
@@ -64,7 +65,7 @@ fun UserProfileDialog(
         }
     }
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("用户资料", fontSize = 17.sp) },
         text = {

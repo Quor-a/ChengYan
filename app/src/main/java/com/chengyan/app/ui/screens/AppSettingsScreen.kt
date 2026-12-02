@@ -46,6 +46,7 @@ import com.chengyan.app.ui.components.SettingsHint
 import com.chengyan.app.ui.components.SettingsPrimaryButton
 import com.chengyan.app.ui.components.SettingsSegTabs
 import com.chengyan.app.ui.theme.*
+import com.chengyan.app.ui.components.GlassSwitch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -95,7 +96,15 @@ fun AppSettingsSheet(
         onDismissRequest = { if (!goBackOnce()) onClose() },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        // 🔴 全屏覆盖层必须自己铺一块**不透明**的磨砂底。
+        //    之前这里是 Surface(color = Color.Transparent) —— 整页完全透明，
+        //    底下的聊天内容从头到尾透上来：标题压在消息上、卡片之间漏出正文。
+        //    用户看到的就是"很多东西都是透明"。磨砂感来自颗粒，不来自"看得见后面"。
+        com.chengyan.app.ui.theme.DialogWindowTheme()
+        Surface(
+            Modifier.fillMaxSize().background(Paper).frostGrain(1f),
+            color = Color.Transparent,
+        ) {
             Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 8.dp)) {
                 // 顶栏：非主页时 ← 返回上一层
                 // 模型配置 / 外观与对话 是自带顶栏的整页，外壳不再叠一层（否则返回层级会乱）
@@ -247,11 +256,11 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
                     Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { openId = p.id },
                     shape = RoundedCornerShape(12.dp),
                     color = Paper2,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                    border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                 ) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            Modifier.size(38.dp).background(if (ready) AccentSoft else Ink.copy(alpha = 0.06f), RoundedCornerShape(10.dp)),
+                            Modifier.size(38.dp).background(if (ready) AccentSoft else Paper2, RoundedCornerShape(10.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(p.name.firstOrNull()?.uppercase() ?: "?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (ready) AccentInk else Ink3)
@@ -286,7 +295,7 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
             var addErr by remember { mutableStateOf("") }
             if (showAdd) {
                 var draft by remember { mutableStateOf("") }
-                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Paper2, border = androidx.compose.foundation.BorderStroke(1.dp, Line2)) {
+                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Paper2, border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2)) {
                     Column(Modifier.padding(14.dp)) {
                         Text("添加连接器 · 粘贴 JSON 清单", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                         Text("schema：id/name/category/desc/auth/credentials/tools（参考内置清单格式）", fontSize = 11.sp, color = Ink4, modifier = Modifier.padding(top = 2.dp))
@@ -294,7 +303,7 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
                             value = draft,
                             onValueChange = { draft = it },
                             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, color = Ink, fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).background(MaterialTheme.colorScheme.background, RoundedCornerShape(8.dp)).border(1.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp).height(140.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp).height(140.dp),
                         )
                         if (addErr.isNotBlank()) Text(addErr, fontSize = 12.sp, color = Err, modifier = Modifier.padding(top = 6.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
@@ -311,7 +320,7 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
                 Surface(
                     Modifier.fillMaxWidth().clickable { showAdd = true },
                     shape = RoundedCornerShape(12.dp), color = Paper2,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Accent.copy(alpha = 0.4f)),
+                    border = androidx.compose.foundation.BorderStroke(0.4.dp, Accent.copy(alpha = 0.4f)),
                 ) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(38.dp).background(AccentSoft, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
@@ -367,9 +376,9 @@ private fun ConnectorDetail(context: android.content.Context, p: com.chengyan.ap
             Text("‹ 返回目录", fontSize = 13.sp, color = AccentInk, modifier = Modifier.clickable { onBack() })
         }
         // 头卡：身份 + 状态
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Paper2, border = androidx.compose.foundation.BorderStroke(1.dp, Line2)) {
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Paper2, border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2)) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(46.dp).background(if (ready) AccentSoft else Ink.copy(alpha = 0.06f), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(46.dp).background(if (ready) AccentSoft else Paper2, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                     Text(p.name.firstOrNull()?.uppercase() ?: "?", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = if (ready) AccentInk else Ink3)
                 }
                 Spacer(Modifier.width(14.dp))
@@ -424,7 +433,7 @@ private fun ConnectorDetail(context: android.content.Context, p: com.chengyan.ap
     // 授权弹窗：大号用户码 + 自动等待
     flow?.let { df ->
         if (flowStatus == "pending" || flowStatus == "等待授权") {
-            androidx.compose.material3.AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = { flow = null; flowStatus = "" },
                 confirmButton = {
                     TextButton(onClick = {
@@ -460,7 +469,7 @@ private fun KeyForm(context: android.content.Context, p: com.chengyan.app.net.Co
             onValueChange = { draft[f.key] = it; draft = draft.toMutableMap() },
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
             decorationBox = { inner ->
-                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, RoundedCornerShape(8.dp)).border(1.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp)) {
+                Box(Modifier.fillMaxWidth().background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp)) {
                     if ((draft[f.key] ?: f.def).isBlank()) Text(f.placeholder, fontSize = 12.sp, color = Ink4)
                     inner()
                 }
@@ -539,12 +548,12 @@ private fun McpContent(context: android.content.Context) {
                 Modifier.fillMaxWidth().padding(vertical = 5.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = Paper2,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { if (toolCount > 0) expanded = !expanded }) {
                         Box(
-                            Modifier.size(40.dp).background(if (toolCount > 0 && c.enabled) AccentSoft else Ink.copy(alpha = 0.06f), RoundedCornerShape(10.dp)),
+                            Modifier.size(40.dp).background(if (toolCount > 0 && c.enabled) AccentSoft else Paper2, RoundedCornerShape(10.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             val av = remember(c.avatarPath) {
@@ -667,7 +676,7 @@ internal fun McpField(label: String, value: String, onChange: (String) -> Unit) 
         onValueChange = onChange,
         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
         decorationBox = { inner ->
-            Box(Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(8.dp)).padding(10.dp)) { inner() }
+            Box(Modifier.fillMaxWidth().background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).padding(10.dp)) { inner() }
         },
         modifier = Modifier.fillMaxWidth(),
     )
@@ -693,8 +702,8 @@ internal fun OutlinedField(label: String, value: String, onValue: (String) -> Un
         value = value, onValueChange = onValue,
         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-            .background(MaterialTheme.colorScheme.background, RoundedCornerShape(8.dp))
-            .border(1.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp),
+            .background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp))
+            .border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp),
     )
 }
 
@@ -776,9 +785,9 @@ private fun WirelessAdbSection(context: android.content.Context) {
         // ── ① 常驻特权状态（本页最重要的一块：它决定「关网后还有没有权限」）──
         Surface(
             Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             color = if (bootAlive) AccentSoft else Paper2,
-            border = androidx.compose.foundation.BorderStroke(1.dp, if (bootAlive) Accent.copy(alpha = 0.4f) else Line2),
+            border = androidx.compose.foundation.BorderStroke(0.4.dp, if (bootAlive) Accent.copy(alpha = 0.4f) else Line2),
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -863,7 +872,7 @@ private fun WirelessAdbSection(context: android.content.Context) {
         }
         Surface(
             Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             color = if (svcAlive || pairSvc == "succeed") AccentSoft else Paper2,
             border = androidx.compose.foundation.BorderStroke(
                 1.dp,
@@ -1096,8 +1105,8 @@ private fun VirtualScreenSection() {
         Spacer(Modifier.height(12.dp))
 
         Surface(
-            shape = RoundedCornerShape(14.dp), color = Paper2,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+            shape = RoundedCornerShape(12.dp), color = Paper2,
+            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1141,14 +1150,14 @@ private fun VirtualScreenSection() {
                     ) {
                         Text(
                             if (busy) "…" else if (displayId == null) "创建" else "重建",
-                            fontSize = 13.sp, color = AccentInk,
+                            fontSize = 13.sp, color = OnAccent,
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
                         )
                     }
                     if (displayId != null) {
                         Surface(
                             shape = RoundedCornerShape(10.dp), color = Paper2,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                             onClick = {
                                 com.chengyan.app.shower.ShowerScreen.destroy(context)
                                 msg = "已销毁"
@@ -1163,7 +1172,7 @@ private fun VirtualScreenSection() {
                         }
                         Surface(
                             shape = RoundedCornerShape(10.dp), color = Paper2,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                             onClick = { showPicker = true },
                         ) {
                             Text(
@@ -1205,8 +1214,8 @@ private fun VirtualScreenSection() {
                     Spacer(Modifier.height(8.dp))
                     val bmp = preview!!
                     Surface(
-                        shape = RoundedCornerShape(12.dp), color = Ink.copy(alpha = 0.04f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                        shape = RoundedCornerShape(12.dp), color = Paper2,
+                        border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                     ) {
                         androidx.compose.foundation.Image(
                             bitmap = remember(bmp) { bmp.asImageBitmap() },
@@ -1239,7 +1248,7 @@ private fun VirtualScreenSection() {
 
     if (showPicker) {
         val apps = remember { com.chengyan.app.shower.ShowerScreen.launchableApps(context) }
-        androidx.compose.material3.AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { showPicker = false },
             title = { Text("选择要拉进虚拟屏的应用", fontSize = 15.sp) },
             text = {
@@ -1271,7 +1280,7 @@ private fun VirtualScreenSection() {
     }
 
     if (showLog) {
-        androidx.compose.material3.AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { showLog = false },
             title = { Text("服务日志 /data/local/tmp/shower.log", fontSize = 14.sp) },
             text = {
@@ -1371,7 +1380,7 @@ private fun UsbAdbSection(context: android.content.Context) {
             Spacer(Modifier.height(10.dp))
             Surface(
                 Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = AccentSoft,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Accent.copy(alpha = 0.35f)),
+                border = androidx.compose.foundation.BorderStroke(0.4.dp, Accent.copy(alpha = 0.35f)),
             ) {
                 Column(Modifier.padding(12.dp)) {
                     Text("● 正在控制：" + com.chengyan.app.net.UsbAdbManager.targetLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
@@ -1463,8 +1472,8 @@ private fun PluginsContent(context: android.content.Context) {
         val active = plugins.count { it.enabled }
         val toolTotal = plugins.filter { it.enabled }.sumOf { it.toolCount }
         Surface(
-            shape = RoundedCornerShape(14.dp), color = Paper3,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+            shape = RoundedCornerShape(12.dp), color = Paper3,
+            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp)) {
@@ -1507,9 +1516,9 @@ private fun PluginsContent(context: android.content.Context) {
             contentAlignment = Alignment.Center,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Add, null, Modifier.size(17.dp), tint = Color.White)
+                Icon(Icons.Rounded.Add, null, Modifier.size(17.dp), tint = OnAccent)
                 Spacer(Modifier.width(6.dp))
-                Text("安装插件 APK", fontSize = 14.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                Text("安装插件 APK", fontSize = 14.sp, color = OnAccent, fontWeight = FontWeight.Medium)
             }
         }
         Text(
@@ -1597,7 +1606,7 @@ private fun PluginsContent(context: android.content.Context) {
                                 )
                             },
                             shape = RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2),
                         ) {
                             Icon(Icons.Rounded.ContentCopy, null, Modifier.size(14.dp))
@@ -1663,7 +1672,7 @@ private fun PluginRow(
                     fontSize = 11.sp,
                     color = when {
                         !p.enabled -> Ink4
-                        !p.hasBridge || p.error.isNotBlank() -> Color(0xFFB25A29)
+                        !p.hasBridge || p.error.isNotBlank() -> AccentInk
                         else -> Ink3
                     },
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1671,10 +1680,7 @@ private fun PluginRow(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Switch(
-                checked = p.enabled, onCheckedChange = onToggleEnabled,
-                modifier = Modifier.size(width = 42.dp, height = 25.dp),
-            )
+            GlassSwitch(checked = p.enabled, onCheckedChange = onToggleEnabled)
         }
         if (expanded) {
             Column(
@@ -1708,7 +1714,7 @@ private fun PluginRow(
                 }
                 if (p.error.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
-                    Text(p.error, fontSize = 10.sp, color = Color(0xFFB25A29), lineHeight = 15.sp)
+                    Text(p.error, fontSize = 10.sp, color = AccentInk, lineHeight = 15.sp)
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1874,7 +1880,7 @@ private fun AboutContent(context: android.content.Context) {
         Spacer(Modifier.height(6.dp))
         Surface(
             shape = RoundedCornerShape(18.dp), color = Card,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
@@ -1973,8 +1979,8 @@ private fun AboutContent(context: android.content.Context) {
         // 概览卡：旧版这里只有一句「共 16 项，按许可证分组」，用户看完仍不知道
         // 「这些许可会不会限制我」「到底装了些什么」。用一张卡把结论先给出。
         Surface(
-            shape = RoundedCornerShape(14.dp), color = Paper3,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+            shape = RoundedCornerShape(12.dp), color = Paper3,
+            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp)) {

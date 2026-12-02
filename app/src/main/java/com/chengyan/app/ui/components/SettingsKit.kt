@@ -13,6 +13,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,27 +43,28 @@ fun SettingsGroupTitle(text: String) {
     )
 }
 
-/** 一个分组的容器卡片：圆角 14、1dp 描边、Card 底色。 */
+/**
+ * 一个分组的容器：**同一块磨砂玻璃上磨亮 4 个明度的地方**（10dp 圆角 + 上沿细刻痕）。
+ *
+ * 🔴 不是"贴上来的玻璃片"：不填充半透明白、不画整圈亮边、不做竖向渐变。
+ * 一旦加上那三件套，无论多淡都会被读成"底 + 一层透明玻璃"＝用户说的双层。
+ * 层级感靠 4 个明度差 + 留白，不靠描边。
+ */
 @Composable
 fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = Card,
-        border = BorderStroke(1.dp, Line),
+    FrostCard(
+        modifier = Modifier.fillMaxWidth(),
+        level = GlassLevel.Standard,
+        radius = 10.dp,
     ) {
         Column(Modifier.padding(vertical = 2.dp), content = content)
     }
 }
 
-/** 行与行之间的细线（左右留白，与标题对齐）。 */
+/** 行与行之间的细线：磨砂面上的暗刻痕（亮线会被读成贴片边缘）。 */
 @Composable
 fun SettingDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 14.dp),
-        thickness = 0.7.dp,
-        color = Line,
-    )
+    GlassDivider(startPadding = 14.dp)
 }
 
 /**
@@ -118,16 +121,10 @@ fun SettingSwitchRow(
                 Text(subtitle, fontSize = 11.sp, color = Ink3, maxLines = 2, modifier = Modifier.padding(top = 1.dp))
             }
         }
-        Switch(
-            checked = checked, onCheckedChange = onCheckedChange, enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Card,
-                checkedTrackColor = Accent,
-                uncheckedThumbColor = Card,
-                uncheckedTrackColor = Line2,
-                uncheckedBorderColor = Line2,
-            ),
-            modifier = Modifier.height(26.dp),
+        GlassSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
         )
     }
 }
@@ -151,8 +148,10 @@ fun SettingActionRow(
 }
 
 /**
- * 分段控件（替代满屏药丸按钮）：一条底槽 + 选中格的实心块。
- * 尺寸固定 34dp，字 13sp，最多 4 项。
+ * 分段控件：直接委托给 [GlassSegTabs]。
+ *
+ * 保留这个壳是因为设置子页有十几处在用；真正的实现（滑动指示块 + 曲线）
+ * 只有一份，改一次全 App 一致。
  */
 @Composable
 fun SettingsSegTabs(
@@ -161,27 +160,7 @@ fun SettingsSegTabs(
     modifier: Modifier = Modifier,
     onChange: (Int) -> Unit,
 ) {
-    Row(
-        modifier.fillMaxWidth().background(Line.copy(alpha = 0.45f), RoundedCornerShape(10.dp)).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        labels.forEachIndexed { i, label ->
-            val on = i == index
-            Box(
-                Modifier.weight(1f).height(30.dp)
-                    .background(if (on) Card else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(8.dp))
-                    .pressable({ onChange(i) }, scale = 0.96f),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label,
-                    fontSize = 13.sp,
-                    fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                    color = if (on) Ink else Ink3,
-                )
-            }
-        }
-    }
+    GlassSegTabs(labels = labels, index = index, modifier = modifier, onChange = onChange)
 }
 
 /** 页面顶部的一句说明：小字灰、最多两行。不要再写段落。 */
@@ -202,9 +181,10 @@ fun SettingsHint(text: String) {
 @Composable
 fun SettingsPrimaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier.fillMaxWidth().height(42.dp)
-            .background(Accent, RoundedCornerShape(11.dp))
-            .pressable(onClick),
+        modifier.fillMaxWidth().height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Accent)
+            .tapSurface(onClick, scale = 0.966f, layer = 0f),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Paper)

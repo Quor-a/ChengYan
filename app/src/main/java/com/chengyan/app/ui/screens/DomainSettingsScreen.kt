@@ -104,7 +104,7 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
         // 现在做成主状态卡：左侧 40dp 状态徽章、右侧主行动；跑起来时直接显示可复制的端点地址。
         SettingsGroupTitle("服务状态")
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             color = if (running) Ok.copy(alpha = 0.07f) else Card,
             border = androidx.compose.foundation.BorderStroke(
                 1.dp, if (running) Ok.copy(alpha = 0.35f) else Line
@@ -688,7 +688,7 @@ private fun DnsResultCard(r: DomainManager.ResolveResult, localIp: String) {
     }
 }
 
-private val WarnTone = androidx.compose.ui.graphics.Color(0xFFB25A29)
+private val WarnTone = AccentInk
 
 /** 一条可管理的解析记录：类型 + FQDN + 值，右侧改/删。 */
 @Composable

@@ -530,11 +530,11 @@ private fun TableView(t: MdNode.Table) {
     }
     Column(
         Modifier.padding(vertical = 8.dp)
-            .border(1.dp, Line, RoundedCornerShape(8.dp))
+            .border(0.4.dp, Line, RoundedCornerShape(8.dp))
             .clip(RoundedCornerShape(8.dp))
             .horizontalScroll(rememberScrollState())
     ) {
-        Row(Modifier.background(Paper2)) {
+        Row(Modifier.background(Color(0xFFE4E6E9))) {
             t.header.forEachIndexed { c, cell ->
                 Box(
                     Modifier.width(widths.getOrElse(c) { 100.dp })
@@ -551,7 +551,7 @@ private fun TableView(t: MdNode.Table) {
         androidx.compose.material3.HorizontalDivider(color = Line)
         t.rows.forEachIndexed { rIdx, row ->
             Row(
-                Modifier.background(if (rIdx % 2 == 1) Paper2.copy(alpha = 0.45f) else Color.Transparent)
+                Modifier.background(if (rIdx % 2 == 1) Paper2 else Color.Transparent)
             ) {
                 row.forEachIndexed { c, cell ->
                     Box(
@@ -654,7 +654,7 @@ private fun CodeBlock(lang: String, code: String) {
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(lang.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFF8A8069))
+            Text(lang.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Ink3)
             Spacer(Modifier.weight(1f))
             if (isMermaid) {
                 Text(
@@ -688,7 +688,7 @@ private fun CodeBlock(lang: String, code: String) {
             Text(
                 if (copied) "已复制" else "复制",
                 fontSize = 11.sp,
-                color = if (copied) Ok else Color(0xFF8A8069),
+                color = if (copied) Ok else Ink3,
                 modifier = Modifier.chip().clickable {
                     clipboard.setText(AnnotatedString(code))
                     copied = true
@@ -739,24 +739,24 @@ private fun CodeBlock(lang: String, code: String) {
             if (isDataBlob) {
                 Text(
                     "（上面是未解析成功的界面协议原文：JSON 不完整时按原文显示，不会丢内容）",
-                    fontSize = 10.sp, color = Color(0xFF8A8069),
+                    fontSize = 10.sp, color = Ink3,
                     modifier = Modifier.padding(start = 14.dp, bottom = 10.dp, end = 14.dp),
                 )
             }
             if (isLong) {
                 Box(Modifier.fillMaxWidth().background(CodeHead, RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).clickable { expanded = !expanded }.padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center) {
-                    Text(if (expanded) "收起 ▲" else "展开全部 ▼", fontSize = 11.sp, color = Color(0xFF8A8069))
+                    Text(if (expanded) "收起 ▲" else "展开全部 ▼", fontSize = 11.sp, color = Ink3)
                 }
             }
         }
         // JS/TS/Node/SQL 运行结果面板
         runState?.let { r ->
-            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp).background(Color(0xFF26221B), RoundedCornerShape(8.dp))) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp).background(CodeHead, RoundedCornerShape(8.dp))) {
                 Text(
                     if (r.output.isBlank()) "(无输出)" else r.output,
                     fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp,
-                    color = if (r.isError) Color(0xFFE08A73) else Color(0xFFB8C9A0),
+                    color = if (r.isError) Err else Ok,
                     modifier = Modifier.padding(10.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState()).fillMaxWidth()
                 )
             }
@@ -768,8 +768,9 @@ private fun CodeBlock(lang: String, code: String) {
             onDismissRequest = { fullscreen = false },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
         ) {
+            com.chengyan.app.ui.theme.DialogWindowTheme()
             Box(
-                Modifier.fillMaxSize().background(Color(0xCC141210)),
+                Modifier.fillMaxSize().background(Paper).frostGrain(1f),
                 contentAlignment = Alignment.Center
             ) {
                 Column(Modifier.fillMaxSize().padding(vertical = 40.dp, horizontal = 8.dp)) {
@@ -778,11 +779,11 @@ private fun CodeBlock(lang: String, code: String) {
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("HTML 预览", color = Color(0xFFD8D2C4), fontSize = 13.sp)
+                        Text("HTML 预览", color = Ink2, fontSize = 13.sp)
                         Spacer(Modifier.weight(1f))
                         Text(
                             "关闭 ✕",
-                            fontSize = 12.sp, color = Color(0xFFD8D2C4),
+                            fontSize = 12.sp, color = Ink2,
                             modifier = Modifier.chip().clickable { fullscreen = false }
                         )
                     }
@@ -990,7 +991,7 @@ private fun runSql(code: String, onDone: (RunResult) -> Unit) {
 }
 
 private fun Modifier.chip() = this.then(
-    Modifier.background(Color(0xFF3A3428), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
+    Modifier.background(Color(0xFFF2F3F5), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
 )
 
 @Composable
@@ -1025,7 +1026,7 @@ fun buildAnnotated(spans: List<MdSpan>): AnnotatedString {
                 ) { append(s.inner) }
                 // ==高亮== / <mark>
                 is MdSpan.Mark -> withStyle(
-                    SpanStyle(background = androidx.compose.ui.graphics.Color(0xFFFFE7A3))
+                    SpanStyle(background = Paper2)
                 ) { append(s.inner) }
                 is MdSpan.Code -> withStyle(androidx.compose.ui.text.SpanStyle(
                     fontFamily = monoSafe(s.inner),
@@ -1087,7 +1088,7 @@ private fun MermaidView(code: String, modifier: Modifier = Modifier) {
     val reload = remember(code) { mutableStateOf(0) }
     if (failed.value) {
         Column(modifier.padding(8.dp)) {
-            Text("图表没渲染出来（mermaid.js CDN 不可达或被墙）", fontSize = 11.sp, color = Color(0xFFE08A73))
+            Text("图表没渲染出来（mermaid.js CDN 不可达或被墙）", fontSize = 11.sp, color = Err)
             Spacer(Modifier.height(4.dp))
             Text(
                 "重试", fontSize = 12.sp, color = Ok,
@@ -1201,7 +1202,7 @@ private fun MathView(tex: String) {
         // KaTeX 拉不到 → Unicode 压平（至少看得懂结构，不留空白）
         Column(
             Modifier.fillMaxWidth().padding(vertical = 6.dp)
-                .background(Paper2, RoundedCornerShape(8.dp)).padding(10.dp)
+                .background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).padding(10.dp)
         ) {
             Text(
                 MathUnicode.blockFallback(tex),

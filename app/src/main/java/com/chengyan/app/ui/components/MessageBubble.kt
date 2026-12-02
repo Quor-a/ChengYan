@@ -55,11 +55,13 @@ import com.chengyan.app.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.foundation.layout.widthIn
 
 private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
 /** 用户正文暖褐色（与 ZorvAI 删除气泡壳后的文字区分一致）。 */
-private val UserInk = Color(0xFF5A3322)
+/** 用户消息文字：磨砂黑底上必须是浅色（原来是米色底上的深棕，换肤后它会彻底消失）。 */
+private val UserInk = Color(0xFF26282C)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -179,7 +181,7 @@ fun MessageBubble(
                     Spacer(Modifier.width(6.dp))
                     TinyChip(
                         onClick = { showActivity = !showActivity },
-                        containerColor = Accent.copy(alpha = 0.12f),
+                        containerColor = Paper2,
                     ) {
                         Text(
                             "${if (showActivity) "收起" else "· ${message.toolCalls.size} 工具" + (if (message.thinking.isNotBlank()) " · 思考" else "")}",
@@ -234,13 +236,22 @@ fun MessageBubble(
                         }
                     }
                 } else if (isUser) {
-                    Text(
-                        message.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = UserInk,
-                        lineHeight = 23.sp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    // 用户消息给一块玻璃：整页助手内容满宽无底时，没有这块的话
+                    // 屏幕就是一整片深色文字，视觉上"一片黑"、也读不出谁在说话。
+                    Box(
+                        Modifier
+                            .widthIn(max = 560.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .frost(GlassLevel.Standard, 10.dp)
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            message.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = UserInk,
+                            lineHeight = 23.sp,
+                        )
+                    }
                 } else {
                     Column(Modifier.fillMaxWidth()) {
                         // A2UI 画布：先摘出 ```a2ui 围栏（Agent-to-UI 协议，声明式组件树）
@@ -293,9 +304,9 @@ fun MessageBubble(
                                 val ctx = androidx.compose.ui.platform.LocalContext.current
                                 sources.forEach { (title, url, idx) ->
                                     androidx.compose.material3.Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = androidx.compose.ui.graphics.Color(0xFFF3EDE2),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFFF2F3F5),
+                                        border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                                         modifier = Modifier.padding(end = 6.dp).clickable {
                                             runCatching {
                                                 ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
@@ -331,7 +342,7 @@ fun MessageBubble(
 
     // 思考过程全量弹层
     if (thinkOpen) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { thinkOpen = false },
             title = {
                 Text(
@@ -462,8 +473,8 @@ private fun ThinkInlineContent(text: String) {
     Column(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(cs.surfaceVariant.copy(alpha = 0.5f))
-            .border(1.dp, Line.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+            .background(Paper2)
+            .border(0.4.dp, Line.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
             .padding(10.dp, 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -528,7 +539,7 @@ private fun BubbleActionButton(label: String, tint: Color, onClick: () -> Unit) 
 private fun AiAvatar(name: String, avatarUri: String, onClick: () -> Unit) {
     Box(
         Modifier.size(28.dp).background(AccentSoft, RoundedCornerShape(9.dp))
-            .border(1.dp, Color(0xFFEBD2B8), RoundedCornerShape(9.dp))
+            .border(0.4.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f), RoundedCornerShape(9.dp))
             // 点 AI 头像 = 编辑当前灵魂角色资料
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -541,7 +552,7 @@ private fun AiAvatar(name: String, avatarUri: String, onClick: () -> Unit) {
 private fun UserAvatar(name: String, avatarUri: String, onClick: () -> Unit) {
     Box(
         Modifier.size(28.dp).background(Paper3, RoundedCornerShape(9.dp))
-            .border(1.dp, Line2, RoundedCornerShape(9.dp))
+            .border(0.4.dp, Line2, RoundedCornerShape(9.dp))
             // 点自己的头像 = 编辑用户资料
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -655,20 +666,20 @@ private fun AttachmentBubble(a: com.chengyan.app.data.Attachment) {
             }
         }
         "video" -> {
-            Surface(shape = RoundedCornerShape(10.dp), color = androidx.compose.ui.graphics.Color(0xFF2A2620),
+            Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF2F3F5),
                 modifier = Modifier.clickable { open() }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("▶", fontSize = 20.sp, color = androidx.compose.ui.graphics.Color(0xFFD99A5B))
+                    Text("▶", fontSize = 20.sp, color = Ink2)
                     Spacer(Modifier.width(8.dp))
                     Column {
-                        Text("视频 · ${a.name}", fontSize = 12.sp, color = androidx.compose.ui.graphics.Color(0xFFEDE4D2), maxLines = 1)
-                        Text("${a.size / 1024}KB · 点击播放", fontSize = 10.sp, color = androidx.compose.ui.graphics.Color(0xFFA89C86))
+                        Text("视频 · ${a.name}", fontSize = 12.sp, color = Ink, maxLines = 1)
+                        Text("${a.size / 1024}KB · 点击播放", fontSize = 10.sp, color = Ink3)
                     }
                 }
             }
         }
         else -> {
-            Surface(shape = RoundedCornerShape(10.dp), color = Paper3,
+            Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF2F3F5),
                 modifier = Modifier.clickable { open() }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (a.type == "audio") "♪" else "📄", fontSize = 18.sp)
@@ -716,11 +727,10 @@ private fun statusLabel(state: String): String {
 @Composable
 private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
     val accent = if (card.tone == "accent" || card.tone == "warn") AccentInk else Ink2
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = androidx.compose.ui.graphics.Color(0xFFFBF7EE),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line2),
-        modifier = Modifier.fillMaxWidth()
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Standard, 10.dp, baseAlpha = 0.05f)
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             if (card.title.isNotBlank()) {
@@ -789,7 +799,7 @@ private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Box(Modifier.size(10.dp).background(accent, CircleShape))
                                 if (i < card.itemsDetailed.lastIndex) {
-                                    Box(Modifier.width(2.dp).height(28.dp).background(Line2))
+                                    Box(Modifier.width(2.dp).height(28.dp).background(Ink4.copy(alpha = 0.45f)))
                                 }
                             }
                             Spacer(Modifier.width(10.dp))
@@ -825,7 +835,7 @@ private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
                                 Surface(
                                     shape = RoundedCornerShape(9.dp),
                                     color = accent.copy(alpha = 0.13f),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                                    border = androidx.compose.foundation.BorderStroke(0.4.dp, accent.copy(alpha = 0.35f)),
                                 ) {
                                     Text(
                                         a, fontSize = 12.sp, color = accent, fontWeight = FontWeight.Medium,
@@ -860,12 +870,12 @@ private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
                                 low.contains("ok") || low.contains("正常") || low.contains("成功") ||
                                     low.contains("完成") || low.contains("success") || low.contains("已") -> Ok
                                 low.contains("warn") || low.contains("警") || low.contains("进行") ||
-                                    low.contains("待") || low.contains("pending") -> Color(0xFFB07B22)
+                                    low.contains("待") || low.contains("pending") -> Color(0xFFE0A94E)
                                 low.contains("err") || low.contains("失败") || low.contains("异常") ||
                                     low.contains("fail") -> Err
                                 else -> Ink2
                             }
-                            Surface(shape = RoundedCornerShape(20.dp), color = fg.copy(alpha = 0.13f)) {
+                            Surface(shape = RoundedCornerShape(20.dp), color = Paper2) {
                                 Text(
                                     statusLabel(st.state), fontSize = 10.sp, color = fg, fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
@@ -887,7 +897,7 @@ private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
                             Surface(
                                 shape = RoundedCornerShape(9.dp),
                                 color = accent.copy(alpha = 0.13f),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                                border = androidx.compose.foundation.BorderStroke(0.4.dp, accent.copy(alpha = 0.35f)),
                             ) {
                                 Text(
                                     b.label, fontSize = 12.sp, color = accent, fontWeight = FontWeight.Medium,
@@ -915,7 +925,7 @@ private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
                                 Spacer(Modifier.height(3.dp))
                                 Box(
                                     Modifier.fillMaxWidth().height(8.dp)
-                                        .background(Ink.copy(alpha = 0.07f), RoundedCornerShape(4.dp)),
+                                        .background(Paper3, RoundedCornerShape(4.dp)),
                                 ) {
                                     Box(
                                         Modifier.fillMaxWidth((it.value / maxV).toFloat().coerceIn(0.02f, 1f))
@@ -932,7 +942,7 @@ private fun UiCardView(card: com.chengyan.app.data.UiCardParser.Card) {
                         val frac = listOf(1f, 0.72f, 0.88f, 0.6f)[i % 4]
                         Box(
                             Modifier.fillMaxWidth(frac).height(11.dp).padding(vertical = 2.dp)
-                                .background(Ink.copy(alpha = 0.09f), RoundedCornerShape(6.dp)),
+                                .background(Paper3, RoundedCornerShape(6.dp)),
                         )
                         Spacer(Modifier.height(6.dp))
                     }

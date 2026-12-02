@@ -41,6 +41,80 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    /**
+     * 原生崩溃报告页（不依赖 Compose / 主题 / 任何自定义绘制）。
+     *
+     * 为什么坚持用原生 View：这一页的用途就是「App 已经坏到起不来」时还能把原因给出来。
+     * 只要它自己用到 Compose，就可能和崩溃原因一起挂掉。所以全部是最朴素的
+     * ScrollView + TextView + 两个系统按钮。
+     */
+    private fun buildCrashReportView(report: String): android.view.View {
+        val d = resources.displayMetrics.density
+        val pad = (14 * d).toInt()
+
+        val tv = android.widget.TextView(this).apply {
+            text = "上次启动崩溃了\n────────────\n\n$report"
+            textSize = 10f
+            setTextIsSelectable(true)
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(0xFF14171A.toInt())
+            setPadding(pad, pad, pad, pad)
+        }
+        val scroll = android.widget.ScrollView(this).apply {
+            setBackgroundColor(0xFFF6F7F9.toInt())
+            addView(tv)
+        }
+
+        val btnCopy = android.widget.Button(this).apply {
+            text = "复制崩溃信息"
+            setOnClickListener {
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("chengyan-crash", report))
+                android.widget.Toast.makeText(
+                    this@MainActivity, "已复制，可直接粘贴发出",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+        val btnClear = android.widget.Button(this).apply {
+            text = "清除并进入 App"
+            setOnClickListener {
+                com.chengyan.app.core.CrashCatcher.clear(this@MainActivity)
+                recreate()
+            }
+        }
+        val path = android.widget.TextView(this).apply {
+            text = "文件路径：" + com.chengyan.app.core.CrashCatcher.hintPath(this@MainActivity)
+            textSize = 9f
+            setTextColor(0xFF6B7280.toInt())
+            setPadding(pad, 0, pad, (6 * d).toInt())
+        }
+        val bar = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            addView(
+                btnCopy,
+                android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            addView(
+                btnClear,
+                android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+        }
+        return android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(0xFFF6F7F9.toInt())
+            addView(bar)
+            addView(path)
+            addView(
+                scroll,
+                android.widget.LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+                ),
+            )
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         // 🔴 onDestroy 在转屏/深色模式/窗口尺寸变化（Activity 重建）时也会触发：
@@ -57,15 +131,41 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 🔴 全屏绘制（edge-to-edge）。
+        //    不这么做的话，状态栏/导航栏是**系统画的一块纯色**（themes.xml 里的 colors/paper），
+        //    而内容区是「同色 + 磨砂颗粒」——两者在屏幕上下各形成一道硬接缝：
+        //    一条平得像塑料的边，下面是带砂的面。用户看到的"两块东西"有一半来自这条缝。
+        //    改成全屏后，颗粒一直铺到屏幕最上/最下沿，整块玻璃是**一整片连续的面**。
+        //    TopAppBar / Scaffold 各自会吃掉系统栏 inset，所以内容不会被顶到条下面。
+        runCatching {
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+            @Suppress("DEPRECATION")
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                @Suppress("DEPRECATION")
+                window.isNavigationBarContrastEnforced = false
+            }
+            androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+                // 浅雾灰底 → 系统图标必须用深色，否则浅字浅底看不见
+                isAppearanceLightStatusBars = true
+                isAppearanceLightNavigationBars = true
+            }
+        }
         val settings = SettingsStore(this)
         val chats = ChatStore(this)
         val appContext = applicationContext
         setContent {
             ChengYanTheme {
-                // 单一界面栈：系统返回键 / 返回手势只 pop 一层，绝不直接 finish Activity。
-                // 旧实现用三个独立 boolean 且无 BackHandler → 返回直接回桌面（严重 bug）。
-                val backStack = remember { mutableStateListOf(Route.CHAT) }
-                val current = backStack.last()
+                // 磨砂底：**整屏就是那块玻璃本身**，不是"背景 + 上面一层玻璃"。
+                // 只在最外层画一次单色底 + 一次颗粒（盖在全部内容之上），
+                // 所有页面的 Scaffold 必须透明才能长在这块玻璃里。
+                com.chengyan.app.ui.theme.AppBackdrop {
+                    // 单一界面栈：系统返回键 / 返回手势只 pop 一层，绝不直接 finish Activity。
+                    // 旧实现用三个独立 boolean 且无 BackHandler → 返回直接回桌面（严重 bug）。
+                    val backStack = remember { mutableStateListOf(Route.CHAT) }
+                    val current = backStack.last()
 
                 fun push(route: Route) {
                     if (backStack.last() != route) backStack.add(route)
@@ -104,6 +204,7 @@ class MainActivity : ComponentActivity() {
                         onOpenPrefs = { push(Route.PREFS) },
                         onOpenTerminal = { push(Route.TERMINAL) }
                     )
+                    }
                 }
             }
         }

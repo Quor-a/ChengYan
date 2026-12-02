@@ -99,7 +99,7 @@ fun FunctionalModelScreen(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                 shape = RoundedCornerShape(12.dp),
                 color = Paper2,
-                border = BorderStroke(1.dp, Line),
+                border = BorderStroke(0.4.dp, Line),
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -174,7 +174,7 @@ fun FunctionalModelScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
                 color = Card,
-                border = BorderStroke(1.dp, Line2),
+                border = BorderStroke(0.4.dp, Line2),
                 onClick = {
                     repo.resetAll()
                     bindings = repo.load()
@@ -253,7 +253,7 @@ private fun FunctionConfigCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
         color = Card,
-        border = BorderStroke(1.dp, Line),
+        border = BorderStroke(0.4.dp, Line),
     ) {
         Column(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp)) {
@@ -299,7 +299,7 @@ private fun FunctionConfigCard(
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = Paper2,
-                            border = BorderStroke(1.dp, Line2),
+                            border = BorderStroke(0.4.dp, Line2),
                             onClick = {
                                 if (testing) return@Surface
                                 testing = true
@@ -435,7 +435,7 @@ private fun SelectRow(
         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
         shape = RoundedCornerShape(8.dp),
         color = if (selected) AccentSoft else Paper2,
-        border = BorderStroke(1.dp, if (selected) Accent.copy(alpha = 0.4f) else Line),
+        border = BorderStroke(0.4.dp, if (selected) Accent.copy(alpha = 0.4f) else Line),
         onClick = onClick,
     ) {
         Row(

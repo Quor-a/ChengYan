@@ -51,6 +51,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chengyan.app.ui.theme.Ink
+import com.chengyan.app.ui.theme.Paper3
+import com.chengyan.app.ui.theme.Ink3
 
 /**
  * 统一交互反馈（澄言自研）。
@@ -59,29 +62,22 @@ import androidx.compose.ui.unit.sp
  * 只在主线程做图形层变换（不触发重组），震动 8~12ms，不干扰连续输入。
  */
 
-/** 按压回弹：按下缩到 0.94，松手用 spring 弹回，带轻震动。 */
+/**
+ * 按压回弹：按下缩到 [scale]，松手弹回，带轻震动。
+ *
+ * 🔴 这个函数现在只是 [tapSurface] 的**兼容外壳**：全 App 21 处调用点靠它一次升级，
+ * 不用挨个改。真正的参数（时长、曲线、变暗量）都在 `ui/theme/Feel.kt`。
+ *
+ * 为什么不在这里保留自己的实现：以前这里有第二套 spring（520/0.55），
+ * 与 `Glass.glassPress` 的第三套（0.988 + MediumLow）同时存在，
+ * 同一个屏幕里两种手感 —— 那才是"拼装感"的来源。
+ */
 fun Modifier.pressable(
     onClick: () -> Unit,
     context: Context? = null,
-    scale: Float = 0.94f,
+    scale: Float = 0.975f,
     enabled: Boolean = true,
-): Modifier = composed {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val s by animateFloatAsState(
-        targetValue = if (pressed && enabled) scale else 1f,
-        animationSpec = spring(stiffness = 520f, dampingRatio = 0.55f),
-        label = "pressScale",
-    )
-    this.graphicsLayer(scaleX = s, scaleY = s).clickable(
-        interactionSource = source,
-        indication = null,
-        enabled = enabled,
-    ) {
-        hapticTick(context)
-        onClick()
-    }
-}
+): Modifier = this.tapSurface(onClick = onClick, enabled = enabled, scale = scale)
 
 /** 长按也能有反馈（用于列表项/拖动把手）。 */
 fun Modifier.longPressFeedback(context: Context? = null, onLongClick: () -> Unit): Modifier =
@@ -149,20 +145,20 @@ fun ExpandableSection(
         ) {
             Text(
                 "▸", fontSize = 13.sp,
-                color = if (titleColor != Color.Unspecified) titleColor else Color(0xFF9D937F),
+                color = if (titleColor != Color.Unspecified) titleColor else Ink3,
                 modifier = Modifier.graphicsLayer(rotationZ = arrow).width(18.dp),
             )
             Column(Modifier.weight(1f)) {
                 Text(
                     title, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                    color = if (titleColor != Color.Unspecified) titleColor else Color(0xFF26221C),
+                    color = if (titleColor != Color.Unspecified) titleColor else Ink,
                 )
                 if (subtitle.isNotBlank()) {
-                    Text(subtitle, fontSize = 11.sp, color = Color(0xFF9D937F), lineHeight = 15.sp)
+                    Text(subtitle, fontSize = 11.sp, color = Ink3, lineHeight = 15.sp)
                 }
             }
             if (trailing.isNotBlank()) {
-                Text(trailing, fontSize = 11.sp, color = Color(0xFF9D937F))
+                Text(trailing, fontSize = 11.sp, color = Ink3)
             }
         }
         AnimatedVisibility(
@@ -186,7 +182,7 @@ fun ExpandableSection(
 fun ShimmerBox(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(8.dp),
-    base: Color = Color(0xFFE7DFCD),
+    base: Color = Paper3,
 ) {
     val transition = rememberInfiniteTransition(label = "shimmer")
     val x by transition.animateFloat(
@@ -208,7 +204,7 @@ fun ShimmerBox(
                     brush = Brush.linearGradient(
                         colors = listOf(
                             Color.Transparent,
-                            Color.White.copy(alpha = 0.42f),
+                            Color.Black.copy(alpha = 0.10f),
                             Color.Transparent,
                         ),
                         start = Offset(x, 0f),

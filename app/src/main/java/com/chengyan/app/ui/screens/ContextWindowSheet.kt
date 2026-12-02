@@ -65,11 +65,7 @@ fun ContextWindowSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Uni
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = Card,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-    ) {
+    GlassSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 24.dp),
         ) {
@@ -111,7 +107,7 @@ fun ContextWindowSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Uni
                 Text(fmt(data.reserve), fontSize = 13.sp, color = Ink2)
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 7.dp)) {
-                Box(Modifier.size(11.dp).background(Paper, RoundedCornerShape(3.dp)))
+                Box(Modifier.size(11.dp).background(Color(0xFFF2F3F5), RoundedCornerShape(3.dp)))
                 Spacer(Modifier.width(10.dp))
                 Text("剩余空间", fontSize = 14.sp, color = Ink, modifier = Modifier.weight(1f))
                 Text(fmt(data.remaining), fontSize = 13.sp, color = Ink2)
@@ -157,11 +153,12 @@ private data class ContextData(
 ) {
     val percent: Int get() = if (total <= 0) 0 else (used * 100 / total)
     val segments: List<Segment> get() = listOf(
-        Segment("工具定义", tool, Color(0xFFE0782A)),
-        Segment("系统提示词", system, Color(0xFF9A9286)),
-        Segment("对话历史", history, Color(0xFF4C7DE8)),
-        Segment("MCP 工具", mcp, Color(0xFF20A8B4)),
-        Segment("技能", skill, Color(0xFFD9A72B)),
+        // 单色白阶：靠透明度区分五种占用，比五种品牌色更"贵"，也不会在磨砂黑上发脏
+        Segment("工具定义", tool, Ink),
+        Segment("系统提示词", system, Ink2),
+        Segment("对话历史", history, Ink3),
+        Segment("MCP 工具", mcp, Color(0xFFB9BEC5)),
+        Segment("技能", skill, Color(0xFFD2D6DB)),
     )
 }
 
@@ -212,9 +209,9 @@ fun ThinkingChip(
     val level = com.chengyan.app.data.ReasoningEngine.normalizeLevel(value)
     val active = level != "auto"
     val tint = when (level) {
-        "high" -> Color(0xFFB25A29)
-        "medium" -> Color(0xFFC0703A)
-        "low" -> Color(0xFFC58A4B)
+        "high" -> AccentInk
+        "medium" -> AccentInk
+        "low" -> Ink2
         "off" -> Ink3
         else -> AccentInk
     }
@@ -238,9 +235,6 @@ fun ThinkingChip(
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = if (thinkingNow || active) AccentSoft else Paper3,
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp, if (thinkingNow || active) Accent.copy(alpha = 0.35f) else Line
-        ),
         modifier = Modifier.height(30.dp).pressable(onClick, context),
     ) {
         Row(
@@ -286,15 +280,12 @@ fun ContextMeterChip(percent: Int, onClick: () -> Unit, context: Context, compac
     val p = percent.coerceIn(0, 100)
     val tone = when {
         p >= 85 -> Err
-        p >= 60 -> Color(0xFFB25A29)
+        p >= 60 -> AccentInk
         else -> Ink2
     }
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (p >= 85) Color(0xFFF6E3E0) else Paper3,
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp, if (p >= 85) Err.copy(alpha = 0.4f) else Line
-        ),
+        color = if (p >= 85) AccentSoft else Paper3,
         modifier = Modifier.height(30.dp).pressable(onClick, context),
     ) {
         Row(
@@ -327,12 +318,12 @@ fun ContextMeterChip(percent: Int, onClick: () -> Unit, context: Context) {
     val p = percent.coerceIn(0, 100)
     val tone = when {
         p >= 85 -> Err
-        p >= 60 -> Color(0xFFB25A29)
+        p >= 60 -> AccentInk
         else -> Ink2
     }
     Surface(
         shape = RoundedCornerShape(10.dp), color = Paper3,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+        border = androidx.compose.foundation.BorderStroke(0.4.dp, Line),
         modifier = Modifier.height(30.dp).pressable(onClick, context),
     ) {
         Row(
