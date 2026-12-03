@@ -35,21 +35,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 终端视觉（v1.9.52 浅色化）：
+ * 终端视觉（v1.9.21 重设计，参考真实终端模拟器形态）：
  * 全屏平铺、无卡片/无圆角浮块/无彩色胶囊——只有背景、文字、发丝分隔线。
- * 一切元素等宽字体；唯一的强调是深墨提示符。
- *
- * 🔴 这里是「终端一片黑」的根因：`TermTheme` 还是给上一代**磨砂黑**主题写的
- * （Bg #262A30、字 #F0F2F5、白 14% 发丝线）。整块 App 翻成浅雾灰之后，
- * 只有这一页还是深色 —— 从设置点进来像跳进了另一个程序。
- *
- * 现在三段式全部对齐浅雾灰：
- * - 输出区 = [Paper]（与全屏磨砂底同值，终端不再是"另一块世界"）；
- * - 功能行/输入行 = 下沉一档（Paper2），靠明度差分层，不描边；
- * - 发丝线 = 深墨 12%（浅底上必须用暗线，白线在浅灰上直接消失）。
- *
- * ANSI 16 色**整套换成浅底版本**：原来的暖色高亮（#F0957A / #E8CC7A）是给深底调的，
- * 白底上会糊成一片荧光；浅底要压暗、去饱和，才能保持等宽文本的可读性。
+ * 一切元素等宽字体；唯一的强调色是陶土橙（提示符与路径）。
+ * 无障碍：所有可点区域 ≥48dp、带 contentDescription、文字随系统 fontScale。
  */
 private object TermTheme {
     val Bg = Color(0xFFECEDEF)            // 输出区：与 Paper 同值
@@ -82,39 +71,23 @@ fun TerminalScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var follow by remember { mutableStateOf(true) }
     var clearAt by remember { mutableStateOf(0) }
-    // 「终端坏了」的真实观感来源：ensure() 首次要解压 rootfs，可能几十秒到两分钟，
-    // 而这期间输出区是空的 → 直接落到 motd()，屏幕上写着 "Welcome to Seltran terminal"，
-    // 看起来已经好了；用户敲命令没反应，就判定为坏。这里把启动态显式画出来。
-    var booting by remember { mutableStateOf(true) }
-    var stage by remember { mutableStateOf("") }
     val outScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
 
     // ensure 有解压 rootfs(最长 600s)+forkpty，阻塞 → IO 线程。
     LaunchedEffect(Unit) {
-        val thrown = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
         val r = withContext(Dispatchers.IO) {
             runCatching { LinuxBridge.ensure() }.getOrElse {
-                thrown.set(it)
-                -10L
+                error = "会话启动失败：${it.javaClass.simpleName} ${it.message}"
+                return@withContext -10L
             }
         }
-        booting = false
-        if (r <= 0) {
-            // 🔴 优先级：桥层记录的真实原因 > 抛出的异常原文 > 裸错误码。
-            //    旧实现先写异常原文、再被 ifBlank 兜底覆盖成「会话启动失败（-10）」，
-            //    把「libpty.so 的 JNI 符号名不匹配」这条唯一线索擦掉了。
-            error = LinuxBridge.lastError.ifBlank {
-                thrown.get()?.let { "会话启动失败：${it.javaClass.simpleName} ${it.message}" }
-                    ?: "会话启动失败（$r）"
-            }
-        }
+        if (r <= 0) error = LinuxBridge.lastError.ifBlank { "会话启动失败（$r）" }
     }
     // 150ms 轮询读 PTY，切 IO。
     LaunchedEffect(Unit) {
         while (true) {
             delay(150)
-            stage = com.seltran.data.TtyBridge.stage
             withContext(Dispatchers.IO) {
                 runCatching { LinuxBridge.poll() }.onFailure { error = it.message }
             }
@@ -136,25 +109,16 @@ fun TerminalScreen(onBack: () -> Unit) {
 
     fun send(cmd: String) {
         if (cmd.isBlank()) return
-        // 🔴 只在真正发出去之后才清空输入框：旧实现在点击瞬间就 input=""，
-        //    命令被会话忙拒绝时用户打的字直接消失，只能重打。
+        history = history + cmd
+        histIdx = -1
         scope.launch(Dispatchers.IO) {
             val r = LinuxBridge.run(cmd)
-            withContext(Dispatchers.Main) {
-                if (r >= 0) {
-                    input = ""
-                    history = history + cmd
-                    histIdx = -1
-                    error = null
-                } else {
-                    error = if (r == -3L) {
-                        // 桥层已给出「跑了多久 / 静默多久 / 怎么脱困」，别再覆盖成一句空白。
-                        LinuxBridge.lastError.ifBlank { "会话忙：上一条命令还没结束（点 ^C 中断）" }
-                    } else {
-                        LinuxBridge.lastError.ifBlank { "启动失败（$r）" }
-                    }
+            error = if (r < 0) {
+                when {
+                    r == -3L -> "会话忙：上一条命令还在运行（等退出或点「重建」）"
+                    else -> LinuxBridge.lastError.ifBlank { "启动失败（$r）" }
                 }
-            }
+            } else null
         }
     }
 
@@ -218,28 +182,22 @@ fun TerminalScreen(onBack: () -> Unit) {
             val from = clearAt.coerceAtMost(st.output.length)
             val window = st.output.drop(from).let { if (it.length > 12_000) it.takeLast(12_000) else it }
             val rendered = remember(window) { renderAnsi(window) }
-            // 🔴 绝不再画 motd() 那种 App 自己编的「欢迎语」：那不是 shell 的字节，
-            //    会把「shell 根本没响应」伪装成「终端已就绪」。空就是空，并明确报状态。
-            if (booting && window.isBlank()) {
-                BootNotice(stage)
-            } else {
-                Text(
-                    rendered.ifBlank { motd() },
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = TermTheme.Fg,
-                    fontFamily = Mono,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(outScroll)
-                        .padding(horizontal = 10.dp, vertical = 10.dp)
-                        .semantics { contentDescription = "终端输出区" }
-                )
-            }
-            if (!follow && !booting) {
+            Text(
+                rendered.ifBlank { motd() },
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = TermTheme.Fg,
+                fontFamily = Mono,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(outScroll)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .semantics { contentDescription = "终端输出区" }
+            )
+            if (!follow) {
                 Text(
                     "⤓ 最新",
-                    color = TermTheme.Bg,
+                    color = Color(0xFF262A30),
                     fontSize = 12.sp,
                     fontFamily = Mono,
                     fontWeight = FontWeight.SemiBold,
@@ -260,7 +218,7 @@ fun TerminalScreen(onBack: () -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFFF6E4E2))
+                    .background(Color(0xFFF2F3F5))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -324,7 +282,6 @@ fun TerminalScreen(onBack: () -> Unit) {
                 value = input,
                 onValueChange = { input = it },
                 singleLine = true,
-                enabled = !booting,
                 textStyle = TextStyle(color = TermTheme.Fg, fontFamily = Mono, fontSize = 14.sp, lineHeight = 18.sp),
                 cursorBrush = SolidColor(TermTheme.Prompt),
                 modifier = Modifier
@@ -337,8 +294,7 @@ fun TerminalScreen(onBack: () -> Unit) {
                 decorationBox = { inner ->
                     Box(Modifier.wrapContentHeight(Alignment.CenterVertically)) {
                         if (input.isEmpty()) Text(
-                            if (booting) "等待运行环境就绪…" else "type a command…",
-                            color = TermTheme.FgDim, fontSize = 13.sp, fontFamily = Mono
+                            "type a command…", color = TermTheme.FgDim, fontSize = 13.sp, fontFamily = Mono
                         )
                         inner()
                     }
@@ -356,34 +312,10 @@ fun TerminalScreen(onBack: () -> Unit) {
     }
 }
 
-/**
- * 启动态：rootfs 解压期间输出为空，必须明确显示「还没好」，不能用欢迎语冒充。
- */
-@Composable
-private fun BootNotice(stage: String) {
-    var dots by remember { mutableStateOf(1) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(380)
-            dots = if (dots >= 3) 1 else dots + 1
-        }
-    }
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 14.dp)) {
-        Text(
-            "正在准备 Linux 运行环境" + ".".repeat(dots),
-            color = TermTheme.Fg, fontSize = 12.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
-        )
-        if (stage.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(stage, color = TermTheme.Prompt, fontSize = 11.sp, fontFamily = Mono, lineHeight = 17.sp)
-        }
-    }
-}
-
-/** 空态欢迎语：与旧版一致（改名前的正常终端就是这么反馈状态的）。 */
+/** 空态 motd：真实登录横幅形态。 */
 private fun motd(): AnnotatedString = buildAnnotatedString {
     withStyle(SpanStyle(color = TermTheme.FgDim, fontSize = 12.sp, fontFamily = Mono)) {
-        append("Welcome to Seltran terminal (Alpine 3.24, aarch64)\n")
+        append("Welcome to ChengYan terminal (Alpine 3.24, aarch64)\n")
         append("Kernel-type musl · shell bash/ash · real PTY via proot\n\n")
     }
     withStyle(SpanStyle(color = TermTheme.Fg, fontSize = 12.sp, fontFamily = Mono)) {
