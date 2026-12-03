@@ -338,7 +338,15 @@ fetch_bash(){
             "--bind=${filesDir.absolutePath}:/seltran",
             "-0", "-w", "/root",
             "/bin/sh", "-c",
-            "echo LOGIN_SUCCESSFUL; echo TERMINAL_READY; if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi"
+            // 🔴 绝不无条件 exec bash：内置 bash-5.3.9-r1 的 .PKGINFO 声明
+            //    `depend = so:libreadline.so.8`，但随包 apk 只有 bash/libncursesw/terminfo，
+            //    rootfs 里也没有 readline → bash 一 exec 就 "Error loading shared library
+            //    libreadline.so.8" → proot 直接退出、回落系统 shell（用户 09:09 截图）。
+            //    先用 /bin/sh -c 真正探一次 bash 能不能跑（ld.so 解析得过），能才用；
+            //    否则用 rootfs 自带的 /bin/sh（busybox ash，零额外依赖）。
+            "echo LOGIN_SUCCESSFUL; echo TERMINAL_READY; " +
+                "if [ -x /bin/bash ] && /bin/bash -c 'exit 0' >/dev/null 2>&1; " +
+                "then exec /bin/bash -l; else exec /bin/sh -l; fi"
         )
         return cmd.toTypedArray()
     }
