@@ -230,9 +230,18 @@ install_alpine(){
 # 🔴 解析规则：APKINDEX 优先（权威但可能滞后）、目录页兜底（可能缺包）——
 #    两者实测都会临时缺数据，必须双源。
 fetch_bash(){
-  [ -x "${'$'}GUEST_PATH/bin/bash" ] || [ -x "${'$'}GUEST_PATH/usr/bin/bash" ] && return 0
-  # 离线优先：APK 内置的 bash/ncurses apk（assets/linux_env 已拷到 filesDir/apk）
-  for f in "${'$'}HOME"/apk/bash-*.apk "${'$'}HOME"/apk/libncursesw-*.apk "${'$'}HOME"/apk/ncurses-terminfo-*.apk; do
+  # 🔴 不能「bash 在就 return」：老设备的 bash 是早先装的，缺 libreadline.so.8，
+  #    exec 时报 Error loading shared library → proot 退出。必须按依赖逐个核对、缺啥补啥。
+  NEED_BASH=0
+  [ -x "${'$'}GUEST_PATH/bin/bash" ] || [ -x "${'$'}GUEST_PATH/usr/bin/bash" ] && NEED_BASH=1
+  NEED_RL=0
+  [ -f "${'$'}GUEST_PATH/usr/lib/libreadline.so.8" ] && NEED_RL=1
+  if [ "${'$'}NEED_BASH" = 1 ] && [ "${'$'}NEED_RL" = 1 ]; then
+    echo BASH_OK
+    return 0
+  fi
+  # 离线优先：APK 内置的 bash/readline/ncurses apk（assets/linux_env 已拷到 filesDir/apk）
+  for f in "${'$'}HOME"/apk/bash-*.apk "${'$'}HOME"/apk/readline-*.apk "${'$'}HOME"/apk/libncursesw-*.apk "${'$'}HOME"/apk/ncurses-terminfo-*.apk; do
     [ -f "${'$'}f" ] || continue
     gzip -dc "${'$'}f" | busybox tar -x -C "${'$'}GUEST_PATH" 2>/dev/null
   done
@@ -338,15 +347,9 @@ fetch_bash(){
             "--bind=${filesDir.absolutePath}:/seltran",
             "-0", "-w", "/root",
             "/bin/sh", "-c",
-            // 🔴 绝不无条件 exec bash：内置 bash-5.3.9-r1 的 .PKGINFO 声明
-            //    `depend = so:libreadline.so.8`，但随包 apk 只有 bash/libncursesw/terminfo，
-            //    rootfs 里也没有 readline → bash 一 exec 就 "Error loading shared library
-            //    libreadline.so.8" → proot 直接退出、回落系统 shell（用户 09:09 截图）。
-            //    先用 /bin/sh -c 真正探一次 bash 能不能跑（ld.so 解析得过），能才用；
-            //    否则用 rootfs 自带的 /bin/sh（busybox ash，零额外依赖）。
-            "echo LOGIN_SUCCESSFUL; echo TERMINAL_READY; " +
-                "if [ -x /bin/bash ] && /bin/bash -c 'exit 0' >/dev/null 2>&1; " +
-                "then exec /bin/bash -l; else exec /bin/sh -l; fi"
+            // readline-8.3.3-r1.apk 已随包内置并解进 rootfs（usr/lib/libreadline.so.8），
+            // bash 的依赖齐了，直接用 bash；探测回落逻辑只在真出问题时才有用，不必常驻。
+            "echo LOGIN_SUCCESSFUL; echo TERMINAL_READY; if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi"
         )
         return cmd.toTypedArray()
     }
@@ -645,6 +648,11 @@ fetch_bash(){
 
     private val BUNDLED_APKS = listOf(
         "bash-5.3.9-r1.apk", "libncursesw-6.6_p20260516-r0.apk", "ncurses-terminfo-base-6.6_p20260516-r0.apk",
+        // bash-5.3.9-r1 的 .PKGINFO 声明 depend=so:libreadline.so.8，但此前随包三件里
+        // 从来没带过它（git 全历史都没有），bash 一 exec 就报缺库 → proot 退出。
+        // 从 Alpine v3.24 main 取的 readline-8.3.3-r1.apk，内含 usr/lib/libreadline.so.8，
+        // 只依赖 libc + libncursesw（后者已内置）。
+        "readline-8.3.3-r1.apk",
     )
     private const val ALPINE_FILENAME = "alpine-minirootfs-3.24.0-aarch64.tar.gz"
     private const val ASSET_VERSION = 1
