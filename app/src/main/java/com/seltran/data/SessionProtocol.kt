@@ -20,8 +20,15 @@ object SessionProtocol {
      * 构造写入 PTY 的命令行。salt 为本次命令随机数：
      * 防止业务输出恰好含 __CY_DONE_<当前id>_<数字>__ 被误判为完成标记（cat/echo 即可撞上）。
      */
-    fun wrap(cmd: String, id: Long, salt: String): String =
-        "$cmd ; __cy_rc=\$? ; printf '\\n__CY_DONE_${id}_${salt}_%d__\\n' \"\$__cy_rc\"\n"
+    fun wrap(cmd: String, id: Long, salt: String): String {
+        // 🔴 哨兵必须另起一行。旧写法 "$cmd ; __cy_rc=$? ; printf..." 在用户截图里
+        //    报 bash: syntax error near unexpected token ';' —— 命令是多行/以续行符或
+        //    heredoc 结尾时，把 ';' 拼上去直接语法错，printf 不执行 → busy 永不翻 false →
+        //    顶栏一直 RUN。改成命令原样写完再换行执行哨兵，单行/多行/heredoc 都成立。
+        val body = cmd.trimEnd('\n', '\r', ' ', '\t')
+        return body +
+            "\n__cy_rc=\$? ; printf '\\n__CY_DONE_${id}_${salt}_%d__\\n' \"\$__cy_rc\"\n"
+    }
 
     /**
      * 从累积输出里找指定序号+盐的完成标记，返回退出码；没有则返回 null。

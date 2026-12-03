@@ -59,7 +59,7 @@ object TtyBridge {
     private val runLock = Any()          // run() 状态机互斥：busy 检查+置位+seq 自增必须原子
     @Volatile private var startingPid = -1   // 正在启动、尚未成为正式会话的 pty（清扫跳过它）
     private var cmdStartMs = 0L          // 命令起始时间，用于超时兜底
-    private const val CMD_TIMEOUT_MS = 600_000L   // 单命令 10 分钟超时兜底
+    private const val CMD_TIMEOUT_MS = 180_000L   // 单命令 3 分钟超时兜底（旧值 10 分钟，卡住时一直 RUN）
 
     private val filesDir: File get() = ctx!!.filesDir
     private val usrDir: File get() = File(filesDir, "usr")

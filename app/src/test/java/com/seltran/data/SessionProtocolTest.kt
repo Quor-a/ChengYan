@@ -21,6 +21,17 @@ class SessionProtocolTest {
     }
 
     @Test
+    fun wrap_multiline_keeps_shell_syntax_valid() {
+        // 多行命令（如 heredoc）不能在末尾拼 ';'，否则 bash 报
+        // syntax error near unexpected token ';' 且哨兵不执行 → busy 永不结束
+        val line = SessionProtocol.wrap("cat > /tmp/a <<'EOF'\nhi\nEOF", 9L, "s")
+        assertTrue(line.startsWith("cat > /tmp/a <<'EOF'"))
+        assertTrue(line.indexOf("__CY_DONE_9_") > line.indexOf("\nEOF\n"))
+        // 哨兵独占一行
+        assertTrue(line.lines().any { it.startsWith("__cy_rc=") })
+    }
+
+    @Test
     fun exitCode_success() {
         val out = "hello\n__CY_DONE_1_0_0__\n"
         assertEquals(0, SessionProtocol.exitCodeOf(out, 1L, "0"))
