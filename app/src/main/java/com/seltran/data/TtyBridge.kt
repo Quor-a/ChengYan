@@ -316,8 +316,15 @@ fetch_bash(){
         val sharedHome = File(filesDir, "proot_home").apply { mkdirs() }.absolutePath
         val prootBin = File(nativeLibDir, "libproot.so").absolutePath
 
-        // guest bind 挂载点必须真实存在，否则 proot 静默跳过 → -w /root 落空 → getcwd 失败
-        for (p in listOf("root", "tmp", "mnt", "mnt/shared", "root/shared", "dev", "dev/pts", "proc", "sys", "storage/emulated"))
+        // guest bind 挂载点必须真实存在，否则 proot 静默跳过 → -w /root 落空 → getcwd 失败。
+        // 🔴 旧基线漏了 3 个：proc/net（--bind=/proc/net:/proc/net）、dev/shm（--bind=$tmpDir:/dev/shm）、
+        //    seltran（--bind=${filesDir}:/seltran）。这 3 个 bind 目标在 tar 里也不存在，
+        //    proot 遇到不存在的挂载目标会直接退出（截图里的 proot exit=-1）。全部补齐。
+        for (p in listOf(
+            "root", "tmp", "mnt", "mnt/shared", "root/shared",
+            "dev", "dev/pts", "dev/shm",
+            "proc", "proc/net", "sys", "storage/emulated", "seltran",
+        ))
             File(rootfs, p).mkdirs()
 
         val cmd = mutableListOf(
@@ -392,7 +399,26 @@ fetch_bash(){
                 Thread.sleep(600)
                 if (!p.isAlive()) {
                     val code = runCatching { p.process.exitValue() }.getOrDefault(-1)
+                    // 🔴 诊断盲点：proot 启动失败时错误已经打进 PTY（forkpty 把 stderr 接到 tty），
+                    //    但旧实现只判进程状态、不读 PTY，于是那句真正的错误（缺 loader / bind 失败 /
+                    //    execvpe 失败）永远看不到，只剩一个没信息量的 exit=-1。
+                    //    这里先把 PTY 里已有的字节读出来再决策。
+                    runCatching {
+                        val s = p.stdout
+                        val n = s.available()
+                        if (n > 0) {
+                            val buf = ByteArray(minOf(n, 1 shl 16))
+                            val got = s.read(buf)
+                            if (got > 0) append(String(buf, 0, got))
+                        }
+                    }
+                    val bootErr = rawSnapshot()
+                        .lineSequence().map { it.trimEnd('\r') }
+                        .filter { it.isNotBlank() && !it.startsWith("LOGIN_SUCCESSFUL") && !it.startsWith("TERMINAL_READY") }
+                        .joinToString(" | ").take(600)
+                    lastError = "proot 启动失败 exit=$code：$bootErr"
                     append("proot 立即退出 exit=$code，回落系统 shell\n")
+                    if (bootErr.isNotBlank()) append("[proot 错误] $bootErr\n")
                     // 🔴 必须强杀整组并等死：SIGHUP 会被 proot 忽略，子进程 reparent 后成泄漏
                     runCatching { p.destroyForcibly() }
                     p = Pty.start(fallback("proot exit=$code"), env, filesDir)
