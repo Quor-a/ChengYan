@@ -27,7 +27,7 @@ import com.seltran.ui.screens.TerminalScreen
 import com.seltran.ui.theme.SeltranTheme
 
 /** 界面栈节点：根页 chat 永远在栈底，其余逐层压入/弹出。 */
-private enum class Route { CHAT, SETTINGS, PREFS, TERMINAL }
+private enum class Route { CHAT, SETTINGS, PREFS, TERMINAL, SHELL }
 
 class MainActivity : ComponentActivity() {
 
@@ -204,6 +204,9 @@ class MainActivity : ComponentActivity() {
 
                 val vm: ChatViewModel = viewModel(factory = ChatViewModelFactory(appContext, settings, chats))
                 com.seltran.data.LinuxBridge.init(appContext)
+                // SeltranShell 引擎持有 applicationContext：工具分发入口没有 Context 参数，
+                // 沿用 LinuxBridge 的既有约定，启动时注入一次。
+                com.seltran.shell.kit.SeltranShellEngine.init(appContext)
 
                 // 转场只做两件事：**位移一小段 + 淡入淡出**。
                 // 不做全屏左右推（那是桌面 App 的语法，手机上读起来像"翻页"），
@@ -230,6 +233,7 @@ class MainActivity : ComponentActivity() {
                     ) { route ->
                         when (route) {
                             Route.TERMINAL -> TerminalScreen(onBack = { pop() })
+                            Route.SHELL -> com.seltran.ui.screens.SeltranShellScreen(onBack = { pop() })
                             Route.PREFS -> ChatPrefsScreen(
                                 config = vm.config,
                                 vm = vm,
@@ -247,7 +251,8 @@ class MainActivity : ComponentActivity() {
                                 vm,
                                 onOpenSettings = { push(Route.SETTINGS) },
                                 onOpenPrefs = { push(Route.PREFS) },
-                                onOpenTerminal = { push(Route.TERMINAL) }
+                                onOpenTerminal = { push(Route.TERMINAL) },
+                                onOpenSeltranShell = { push(Route.SHELL) }
                             )
                         }
                     }

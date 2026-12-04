@@ -1,0 +1,455 @@
+package com.seltran.shell.kit;
+
+/**
+ * PackageManager 常量（AOSP 官方源码提取）
+ *
+ * 由 tools/gen_constants.py 从 AOSP 官方源码程序化提取，
+ * 来源: core/java/android/content/pm/PackageManager.java
+ * 不要手工编辑——重新跑脚本即可同步。
+ */
+public final class PmKeys {
+
+    public static final boolean APPLY_DEFAULT_TO_DEVICE_PROTECTED_STORAGE = true;
+    public static final boolean ENABLE_SHARED_UID_MIGRATION = true;
+    public static final String PROPERTY_MEDIA_CAPABILITIES = "android.media.PROPERTY_MEDIA_CAPABILITIES";
+    public static final String PROPERTY_SELF_CERTIFIED_NETWORK_CAPABILITIES = "android.net.PROPERTY_SELF_CERTIFIED_NETWORK_CAPABILITIES";
+    public static final String PROPERTY_USE_RESTRICTED_BACKUP_MODE = "android.app.backup.PROPERTY_USE_RESTRICTED_BACKUP_MODE";
+    public static final String PROPERTY_NO_APP_DATA_STORAGE = "android.internal.PROPERTY_NO_APP_DATA_STORAGE";
+    public static final String PROPERTY_SPECIAL_USE_FGS_SUBTYPE = "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE";
+    public static final String PROPERTY_COMPAT_OVERRIDE_LANDSCAPE_TO_PORTRAIT = "android.camera.PROPERTY_COMPAT_OVERRIDE_LANDSCAPE_TO_PORTRAIT";
+    public static final String PROPERTY_LEGACY_UPDATE_OWNERSHIP_DENYLIST = "android.app.PROPERTY_LEGACY_UPDATE_OWNERSHIP_DENYLIST";
+    public static final String PROPERTY_ANDROID_SAFETY_LABEL = "android.content.PROPERTY_ANDROID_SAFETY_LABEL";
+    public static final int TYPE_UNKNOWN = 0;
+    public static final int TYPE_ACTIVITY = 1;
+    public static final int TYPE_RECEIVER = 2;
+    public static final int TYPE_SERVICE = 3;
+    public static final int TYPE_PROVIDER = 4;
+    public static final int TYPE_APPLICATION = 5;
+    public static final int PERMISSION_GRANTED = 0;
+    public static final int PERMISSION_DENIED = -1;
+    public static final int SIGNATURE_MATCH = 0;
+    public static final int SIGNATURE_NEITHER_SIGNED = 1;
+    public static final int SIGNATURE_FIRST_NOT_SIGNED = -1;
+    public static final int SIGNATURE_SECOND_NOT_SIGNED = -2;
+    public static final int SIGNATURE_NO_MATCH = -3;
+    public static final int SIGNATURE_UNKNOWN_PACKAGE = -4;
+    public static final int COMPONENT_ENABLED_STATE_DEFAULT = 0;
+    public static final int COMPONENT_ENABLED_STATE_ENABLED = 1;
+    public static final int COMPONENT_ENABLED_STATE_DISABLED = 2;
+    public static final int COMPONENT_ENABLED_STATE_DISABLED_USER = 3;
+    public static final int COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED = 4;
+    public static final int ROLLBACK_DATA_POLICY_RESTORE = 0;
+    public static final int ROLLBACK_DATA_POLICY_WIPE = 1;
+    public static final int ROLLBACK_DATA_POLICY_RETAIN = 2;
+    public static final int ROLLBACK_USER_IMPACT_LOW = 0;
+    public static final int ROLLBACK_USER_IMPACT_HIGH = 1;
+    public static final int ROLLBACK_USER_IMPACT_ONLY_MANUAL = 2;
+    public static final int INSTALL_DEVELOPMENT_FORCE_NON_STAGED_APEX_UPDATE = 1;
+    public static final int INSTALL_REASON_UNKNOWN = 0;
+    public static final int INSTALL_REASON_POLICY = 1;
+    public static final int INSTALL_REASON_DEVICE_RESTORE = 2;
+    public static final int INSTALL_REASON_DEVICE_SETUP = 3;
+    public static final int INSTALL_REASON_USER = 4;
+    public static final int INSTALL_REASON_ROLLBACK = 5;
+    public static final int INSTALL_SCENARIO_DEFAULT = 0;
+    public static final int INSTALL_SCENARIO_FAST = 1;
+    public static final int INSTALL_SCENARIO_BULK = 2;
+    public static final int INSTALL_SCENARIO_BULK_SECONDARY = 3;
+    public static final int UNINSTALL_REASON_UNKNOWN = 0;
+    public static final int UNINSTALL_REASON_USER_TYPE = 1;
+    public static final int INSTALL_UNKNOWN = 0;
+    public static final int INSTALL_SUCCEEDED = 1;
+    public static final int INSTALL_FAILED_ALREADY_EXISTS = -1;
+    public static final int INSTALL_FAILED_INVALID_APK = -2;
+    public static final int INSTALL_FAILED_INVALID_URI = -3;
+    public static final int INSTALL_FAILED_INSUFFICIENT_STORAGE = -4;
+    public static final int INSTALL_FAILED_DUPLICATE_PACKAGE = -5;
+    public static final int INSTALL_FAILED_NO_SHARED_USER = -6;
+    public static final int INSTALL_FAILED_UPDATE_INCOMPATIBLE = -7;
+    public static final int INSTALL_FAILED_SHARED_USER_INCOMPATIBLE = -8;
+    public static final int INSTALL_FAILED_MISSING_SHARED_LIBRARY = -9;
+    public static final int INSTALL_FAILED_REPLACE_COULDNT_DELETE = -10;
+    public static final int INSTALL_FAILED_DEXOPT = -11;
+    public static final int INSTALL_FAILED_OLDER_SDK = -12;
+    public static final int INSTALL_FAILED_CONFLICTING_PROVIDER = -13;
+    public static final int INSTALL_FAILED_NEWER_SDK = -14;
+    public static final int INSTALL_FAILED_TEST_ONLY = -15;
+    public static final int INSTALL_FAILED_CPU_ABI_INCOMPATIBLE = -16;
+    public static final int INSTALL_FAILED_MISSING_FEATURE = -17;
+    public static final int INSTALL_FAILED_CONTAINER_ERROR = -18;
+    public static final int INSTALL_FAILED_INVALID_INSTALL_LOCATION = -19;
+    public static final int INSTALL_FAILED_MEDIA_UNAVAILABLE = -20;
+    public static final int INSTALL_FAILED_VERIFICATION_TIMEOUT = -21;
+    public static final int INSTALL_FAILED_VERIFICATION_FAILURE = -22;
+    public static final int INSTALL_FAILED_PACKAGE_CHANGED = -23;
+    public static final int INSTALL_FAILED_UID_CHANGED = -24;
+    public static final int INSTALL_FAILED_VERSION_DOWNGRADE = -25;
+    public static final int INSTALL_FAILED_PERMISSION_MODEL_DOWNGRADE = -26;
+    public static final int INSTALL_FAILED_SANDBOX_VERSION_DOWNGRADE = -27;
+    public static final int INSTALL_FAILED_MISSING_SPLIT = -28;
+    public static final int INSTALL_FAILED_DEPRECATED_SDK_VERSION = -29;
+    public static final int INSTALL_PARSE_FAILED_NOT_APK = -100;
+    public static final int INSTALL_PARSE_FAILED_BAD_MANIFEST = -101;
+    public static final int INSTALL_PARSE_FAILED_UNEXPECTED_EXCEPTION = -102;
+    public static final int INSTALL_PARSE_FAILED_NO_CERTIFICATES = -103;
+    public static final int INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES = -104;
+    public static final int INSTALL_PARSE_FAILED_CERTIFICATE_ENCODING = -105;
+    public static final int INSTALL_PARSE_FAILED_BAD_PACKAGE_NAME = -106;
+    public static final int INSTALL_PARSE_FAILED_BAD_SHARED_USER_ID = -107;
+    public static final int INSTALL_PARSE_FAILED_MANIFEST_MALFORMED = -108;
+    public static final int INSTALL_PARSE_FAILED_MANIFEST_EMPTY = -109;
+    public static final int INSTALL_FAILED_INTERNAL_ERROR = -110;
+    public static final int INSTALL_FAILED_USER_RESTRICTED = -111;
+    public static final int INSTALL_FAILED_DUPLICATE_PERMISSION = -112;
+    public static final int INSTALL_FAILED_NO_MATCHING_ABIS = -113;
+    public static final int NO_NATIVE_LIBRARIES = -114;
+    public static final int INSTALL_FAILED_ABORTED = -115;
+    public static final int INSTALL_FAILED_SESSION_INVALID = -116;
+    public static final int INSTALL_FAILED_BAD_DEX_METADATA = -117;
+    public static final int INSTALL_FAILED_BAD_SIGNATURE = -118;
+    public static final int INSTALL_FAILED_OTHER_STAGED_SESSION_IN_PROGRESS = -119;
+    public static final int INSTALL_FAILED_MULTIPACKAGE_INCONSISTENCY = -120;
+    public static final int INSTALL_FAILED_WRONG_INSTALLED_VERSION = -121;
+    public static final int INSTALL_FAILED_PROCESS_NOT_DEFINED = -122;
+    public static final int INSTALL_PARSE_FAILED_RESOURCES_ARSC_COMPRESSED = -124;
+    public static final int INSTALL_PARSE_FAILED_SKIPPED = -125;
+    public static final int INSTALL_FAILED_DUPLICATE_PERMISSION_GROUP = -126;
+    public static final int INSTALL_FAILED_BAD_PERMISSION_GROUP = -127;
+    public static final int INSTALL_ACTIVATION_FAILED = -128;
+    public static final int INSTALL_FAILED_PRE_APPROVAL_NOT_AVAILABLE = -129;
+    public static final int INSTALL_FAILED_SHARED_LIBRARY_BAD_CERTIFICATE_DIGEST = -130;
+    public static final int INSTALL_FAILED_MULTI_ARCH_NOT_MATCH_ALL_NATIVE_ABIS = -131;
+    public static final int USER_MIN_ASPECT_RATIO_UNSET = 0;
+    public static final int USER_MIN_ASPECT_RATIO_SPLIT_SCREEN = 1;
+    public static final int USER_MIN_ASPECT_RATIO_DISPLAY_SIZE = 2;
+    public static final int USER_MIN_ASPECT_RATIO_4_3 = 3;
+    public static final int USER_MIN_ASPECT_RATIO_16_9 = 4;
+    public static final int USER_MIN_ASPECT_RATIO_3_2 = 5;
+    public static final int USER_MIN_ASPECT_RATIO_FULLSCREEN = 6;
+    public static final int USER_MIN_ASPECT_RATIO_APP_DEFAULT = 7;
+    public static final int DELETE_SUCCEEDED = 1;
+    public static final int DELETE_FAILED_INTERNAL_ERROR = -1;
+    public static final int DELETE_FAILED_DEVICE_POLICY_MANAGER = -2;
+    public static final int DELETE_FAILED_USER_RESTRICTED = -3;
+    public static final int DELETE_FAILED_OWNER_BLOCKED = -4;
+    public static final int DELETE_FAILED_ABORTED = -5;
+    public static final int DELETE_FAILED_USED_SHARED_LIBRARY = -6;
+    public static final int DELETE_FAILED_APP_PINNED = -7;
+    public static final int DELETE_FAILED_FOR_CHILD_PROFILE = -8;
+    public static final int MOVE_SUCCEEDED = -100;
+    public static final int MOVE_FAILED_INSUFFICIENT_STORAGE = -1;
+    public static final int MOVE_FAILED_DOESNT_EXIST = -2;
+    public static final int MOVE_FAILED_SYSTEM_PACKAGE = -3;
+    public static final int MOVE_FAILED_INVALID_LOCATION = -5;
+    public static final int MOVE_FAILED_INTERNAL_ERROR = -6;
+    public static final int MOVE_FAILED_OPERATION_PENDING = -7;
+    public static final int MOVE_FAILED_DEVICE_ADMIN = -8;
+    public static final int MOVE_FAILED_3RD_PARTY_NOT_ALLOWED_ON_INTERNAL = -9;
+    public static final int MOVE_FAILED_LOCKED_USER = -10;
+    public static final String EXTRA_MOVE_ID = "android.content.pm.extra.MOVE_ID";
+    public static final String EXTRA_PACKAGE_MONITOR_CALLBACK_RESULT = "android.content.pm.extra.EXTRA_PACKAGE_MONITOR_CALLBACK_RESULT";
+    public static final int VERIFICATION_ALLOW_WITHOUT_SUFFICIENT = 2;
+    public static final int VERIFICATION_ALLOW = 1;
+    public static final int VERIFICATION_REJECT = -1;
+    public static final int INTENT_FILTER_VERIFICATION_SUCCESS = 1;
+    public static final int INTENT_FILTER_VERIFICATION_FAILURE = -1;
+    public static final int INTENT_FILTER_DOMAIN_VERIFICATION_STATUS_UNDEFINED = 0;
+    public static final int INTENT_FILTER_DOMAIN_VERIFICATION_STATUS_ASK = 1;
+    public static final int INTENT_FILTER_DOMAIN_VERIFICATION_STATUS_ALWAYS = 2;
+    public static final int INTENT_FILTER_DOMAIN_VERIFICATION_STATUS_NEVER = 3;
+    public static final int INTENT_FILTER_DOMAIN_VERIFICATION_STATUS_ALWAYS_ASK = 4;
+    public static final int APP_METADATA_SOURCE_UNKNOWN = 0;
+    public static final int APP_METADATA_SOURCE_APK = 1;
+    public static final int APP_METADATA_SOURCE_INSTALLER = 2;
+    public static final int APP_METADATA_SOURCE_SYSTEM_IMAGE = 3;
+    public static final String FEATURE_AUDIO_LOW_LATENCY = "android.hardware.audio.low_latency";
+    public static final String FEATURE_AUDIO_OUTPUT = "android.hardware.audio.output";
+    public static final String FEATURE_AUDIO_PRO = "android.hardware.audio.pro";
+    public static final String FEATURE_AUDIO_SPATIAL_HEADTRACKING_LOW_LATENCY = "android.hardware.audio.spatial.headtracking.low_latency";
+    public static final String FEATURE_BLUETOOTH = "android.hardware.bluetooth";
+    public static final String FEATURE_BLUETOOTH_LE = "android.hardware.bluetooth_le";
+    public static final String FEATURE_BLUETOOTH_LE_CHANNEL_SOUNDING = "android.hardware.bluetooth_le.channel_sounding";
+    public static final String FEATURE_CAMERA = "android.hardware.camera";
+    public static final String FEATURE_CAMERA_AUTOFOCUS = "android.hardware.camera.autofocus";
+    public static final String FEATURE_CAMERA_ANY = "android.hardware.camera.any";
+    public static final String FEATURE_CAMERA_EXTERNAL = "android.hardware.camera.external";
+    public static final String FEATURE_CAMERA_FLASH = "android.hardware.camera.flash";
+    public static final String FEATURE_CAMERA_FRONT = "android.hardware.camera.front";
+    public static final String FEATURE_CAMERA_LEVEL_FULL = "android.hardware.camera.level.full";
+    public static final String FEATURE_CAMERA_CAPABILITY_MANUAL_SENSOR = "android.hardware.camera.capability.manual_sensor";
+    public static final String FEATURE_CAMERA_CAPABILITY_MANUAL_POST_PROCESSING = "android.hardware.camera.capability.manual_post_processing";
+    public static final String FEATURE_CAMERA_CAPABILITY_RAW = "android.hardware.camera.capability.raw";
+    public static final String FEATURE_CAMERA_AR = "android.hardware.camera.ar";
+    public static final String FEATURE_CAMERA_CONCURRENT = "android.hardware.camera.concurrent";
+    public static final String FEATURE_CONSUMER_IR = "android.hardware.consumerir";
+    public static final String FEATURE_CONTEXT_HUB = "android.hardware.context_hub";
+    public static final String FEATURE_CTS = "android.software.cts";
+    public static final String FEATURE_CAR_TEMPLATES_HOST = "android.software.car.templates_host";
+    public static final String FEATURE_CAR_SPLITSCREEN_MULTITASKING = "android.software.car.splitscreen_multitasking";
+    public static final String FEATURE_CAR_DISPLAY_COMPATIBILITY = "android.software.car.display_compatibility";
+    public static final String FEATURE_IDENTITY_CREDENTIAL_HARDWARE = "android.hardware.identity_credential";
+    public static final String FEATURE_IDENTITY_CREDENTIAL_HARDWARE_DIRECT_ACCESS = "android.hardware.identity_credential_direct_access";
+    public static final String FEATURE_LOCATION = "android.hardware.location";
+    public static final String FEATURE_LOCATION_GPS = "android.hardware.location.gps";
+    public static final String FEATURE_LOCATION_NETWORK = "android.hardware.location.network";
+    public static final String FEATURE_FELICA = "android.hardware.felica";
+    public static final String FEATURE_RAM_LOW = "android.hardware.ram.low";
+    public static final String FEATURE_RAM_NORMAL = "android.hardware.ram.normal";
+    public static final String FEATURE_MICROPHONE = "android.hardware.microphone";
+    public static final String FEATURE_NFC = "android.hardware.nfc";
+    public static final String FEATURE_NFC_HCE = "android.hardware.nfc.hce";
+    public static final String FEATURE_NFC_HOST_CARD_EMULATION = "android.hardware.nfc.hce";
+    public static final String FEATURE_NFC_HOST_CARD_EMULATION_NFCF = "android.hardware.nfc.hcef";
+    public static final String FEATURE_NFC_OFF_HOST_CARD_EMULATION_UICC = "android.hardware.nfc.uicc";
+    public static final String FEATURE_NFC_OFF_HOST_CARD_EMULATION_ESE = "android.hardware.nfc.ese";
+    public static final String FEATURE_NFC_CHARGING = "android.hardware.nfc.charging";
+    public static final String FEATURE_NFC_BEAM = "android.sofware.nfc.beam";
+    public static final String FEATURE_NFC_ANY = "android.hardware.nfc.any";
+    public static final String FEATURE_SDK_SANDBOX_WORK_PROFILE_INSTALL = "android.software.sdksandbox.sdk_install_work_profile";
+    public static final String FEATURE_SE_OMAPI_UICC = "android.hardware.se.omapi.uicc";
+    public static final String FEATURE_SE_OMAPI_ESE = "android.hardware.se.omapi.ese";
+    public static final String FEATURE_SE_OMAPI_SD = "android.hardware.se.omapi.sd";
+    public static final String FEATURE_SECURITY_MODEL_COMPATIBLE = "android.hardware.security.model.compatible";
+    public static final String FEATURE_OPENGLES_EXTENSION_PACK = "android.hardware.opengles.aep";
+    public static final String FEATURE_VIRTUALIZATION_FRAMEWORK = "android.software.virtualization_framework";
+    public static final String FEATURE_VULKAN_HARDWARE_LEVEL = "android.hardware.vulkan.level";
+    public static final String FEATURE_VULKAN_HARDWARE_COMPUTE = "android.hardware.vulkan.compute";
+    public static final String FEATURE_VULKAN_HARDWARE_VERSION = "android.hardware.vulkan.version";
+    public static final String FEATURE_VULKAN_DEQP_LEVEL = "android.software.vulkan.deqp.level";
+    public static final String FEATURE_OPENGLES_DEQP_LEVEL = "android.software.opengles.deqp.level";
+    public static final String FEATURE_BROADCAST_RADIO = "android.hardware.broadcastradio";
+    public static final String FEATURE_SECURE_LOCK_SCREEN = "android.software.secure_lock_screen";
+    public static final String FEATURE_SENSOR_ACCELEROMETER = "android.hardware.sensor.accelerometer";
+    public static final String FEATURE_SENSOR_BAROMETER = "android.hardware.sensor.barometer";
+    public static final String FEATURE_SENSOR_COMPASS = "android.hardware.sensor.compass";
+    public static final String FEATURE_SENSOR_GYROSCOPE = "android.hardware.sensor.gyroscope";
+    public static final String FEATURE_SENSOR_ACCELEROMETER_LIMITED_AXES = "android.hardware.sensor.accelerometer_limited_axes";
+    public static final String FEATURE_SENSOR_GYROSCOPE_LIMITED_AXES = "android.hardware.sensor.gyroscope_limited_axes";
+    public static final String FEATURE_SENSOR_ACCELEROMETER_LIMITED_AXES_UNCALIBRATED = "android.hardware.sensor.accelerometer_limited_axes_uncalibrated";
+    public static final String FEATURE_SENSOR_GYROSCOPE_LIMITED_AXES_UNCALIBRATED = "android.hardware.sensor.gyroscope_limited_axes_uncalibrated";
+    public static final String FEATURE_SENSOR_LIGHT = "android.hardware.sensor.light";
+    public static final String FEATURE_SENSOR_PROXIMITY = "android.hardware.sensor.proximity";
+    public static final String FEATURE_SENSOR_STEP_COUNTER = "android.hardware.sensor.stepcounter";
+    public static final String FEATURE_SENSOR_STEP_DETECTOR = "android.hardware.sensor.stepdetector";
+    public static final String FEATURE_SENSOR_HEART_RATE = "android.hardware.sensor.heartrate";
+    public static final String FEATURE_SENSOR_HEART_RATE_ECG = "android.hardware.sensor.heartrate.ecg";
+    public static final String FEATURE_SENSOR_RELATIVE_HUMIDITY = "android.hardware.sensor.relative_humidity";
+    public static final String FEATURE_SENSOR_AMBIENT_TEMPERATURE = "android.hardware.sensor.ambient_temperature";
+    public static final String FEATURE_SENSOR_HINGE_ANGLE = "android.hardware.sensor.hinge_angle";
+    public static final String FEATURE_SENSOR_HEADING = "android.hardware.sensor.heading";
+    public static final String FEATURE_SENSOR_DYNAMIC_HEAD_TRACKER = "android.hardware.sensor.dynamic.head_tracker";
+    public static final String FEATURE_HIFI_SENSORS = "android.hardware.sensor.hifi_sensors";
+    public static final String FEATURE_ASSIST_GESTURE = "android.hardware.sensor.assist";
+    public static final String FEATURE_TELEPHONY = "android.hardware.telephony";
+    public static final String FEATURE_TELEPHONY_CDMA = "android.hardware.telephony.cdma";
+    public static final String FEATURE_TELEPHONY_GSM = "android.hardware.telephony.gsm";
+    public static final String FEATURE_TELEPHONY_CARRIERLOCK = "android.hardware.telephony.carrierlock";
+    public static final String FEATURE_TELEPHONY_EUICC = "android.hardware.telephony.euicc";
+    public static final String FEATURE_TELEPHONY_EUICC_MEP = "android.hardware.telephony.euicc.mep";
+    public static final String FEATURE_TELEPHONY_MBMS = "android.hardware.telephony.mbms";
+    public static final String FEATURE_TELEPHONY_IMS = "android.hardware.telephony.ims";
+    public static final String FEATURE_TELEPHONY_IMS_SINGLE_REGISTRATION = "android.hardware.telephony.ims.singlereg";
+    public static final String FEATURE_TELECOM = "android.software.telecom";
+    public static final String FEATURE_TELEPHONY_CALLING = "android.hardware.telephony.calling";
+    public static final String FEATURE_TELEPHONY_DATA = "android.hardware.telephony.data";
+    public static final String FEATURE_TELEPHONY_MESSAGING = "android.hardware.telephony.messaging";
+    public static final String FEATURE_TELEPHONY_RADIO_ACCESS = "android.hardware.telephony.radio.access";
+    public static final String FEATURE_TELEPHONY_SATELLITE = "android.hardware.telephony.satellite";
+    public static final String FEATURE_TELEPHONY_SUBSCRIPTION = "android.hardware.telephony.subscription";
+    public static final String FEATURE_THREAD_NETWORK = "android.hardware.thread_network";
+    public static final String FEATURE_UWB = "android.hardware.uwb";
+    public static final String FEATURE_USB_HOST = "android.hardware.usb.host";
+    public static final String FEATURE_USB_ACCESSORY = "android.hardware.usb.accessory";
+    public static final String FEATURE_SIP = "android.software.sip";
+    public static final String FEATURE_SIP_VOIP = "android.software.sip.voip";
+    public static final String FEATURE_CONNECTION_SERVICE = "android.software.connectionservice";
+    public static final String FEATURE_TOUCHSCREEN = "android.hardware.touchscreen";
+    public static final String FEATURE_TOUCHSCREEN_MULTITOUCH = "android.hardware.touchscreen.multitouch";
+    public static final String FEATURE_TOUCHSCREEN_MULTITOUCH_DISTINCT = "android.hardware.touchscreen.multitouch.distinct";
+    public static final String FEATURE_TOUCHSCREEN_MULTITOUCH_JAZZHAND = "android.hardware.touchscreen.multitouch.jazzhand";
+    public static final String FEATURE_FAKETOUCH = "android.hardware.faketouch";
+    public static final String FEATURE_FAKETOUCH_MULTITOUCH_DISTINCT = "android.hardware.faketouch.multitouch.distinct";
+    public static final String FEATURE_FAKETOUCH_MULTITOUCH_JAZZHAND = "android.hardware.faketouch.multitouch.jazzhand";
+    public static final String FEATURE_FINGERPRINT = "android.hardware.fingerprint";
+    public static final String FEATURE_FACE = "android.hardware.biometrics.face";
+    public static final String FEATURE_IRIS = "android.hardware.biometrics.iris";
+    public static final String FEATURE_SCREEN_PORTRAIT = "android.hardware.screen.portrait";
+    public static final String FEATURE_SCREEN_LANDSCAPE = "android.hardware.screen.landscape";
+    public static final String FEATURE_LIVE_WALLPAPER = "android.software.live_wallpaper";
+    public static final String FEATURE_APP_WIDGETS = "android.software.app_widgets";
+    public static final String FEATURE_CANT_SAVE_STATE = "android.software.cant_save_state";
+    public static final String FEATURE_GAME_SERVICE = "android.software.game_service";
+    public static final String FEATURE_VOICE_RECOGNIZERS = "android.software.voice_recognizers";
+    public static final String FEATURE_HOME_SCREEN = "android.software.home_screen";
+    public static final String FEATURE_INPUT_METHODS = "android.software.input_methods";
+    public static final String FEATURE_DEVICE_ADMIN = "android.software.device_admin";
+    public static final String FEATURE_LEANBACK = "android.software.leanback";
+    public static final String FEATURE_LEANBACK_ONLY = "android.software.leanback_only";
+    public static final String FEATURE_LIVE_TV = "android.software.live_tv";
+    public static final String FEATURE_WIFI = "android.hardware.wifi";
+    public static final String FEATURE_WIFI_DIRECT = "android.hardware.wifi.direct";
+    public static final String FEATURE_WIFI_AWARE = "android.hardware.wifi.aware";
+    public static final String FEATURE_WIFI_PASSPOINT = "android.hardware.wifi.passpoint";
+    public static final String FEATURE_WIFI_RTT = "android.hardware.wifi.rtt";
+    public static final String FEATURE_LOWPAN = "android.hardware.lowpan";
+    public static final String FEATURE_AUTOMOTIVE = "android.hardware.type.automotive";
+    public static final String FEATURE_TELEVISION = "android.hardware.type.television";
+    public static final String FEATURE_WATCH = "android.hardware.type.watch";
+    public static final String FEATURE_EMBEDDED = "android.hardware.type.embedded";
+    public static final String FEATURE_PC = "android.hardware.type.pc";
+    public static final String FEATURE_PRINTING = "android.software.print";
+    public static final String FEATURE_COMPANION_DEVICE_SETUP = "android.software.companion_device_setup";
+    public static final String FEATURE_BACKUP = "android.software.backup";
+    public static final String FEATURE_FREEFORM_WINDOW_MANAGEMENT = "android.software.freeform_window_management";
+    public static final String FEATURE_PICTURE_IN_PICTURE = "android.software.picture_in_picture";
+    public static final String FEATURE_EXPANDED_PICTURE_IN_PICTURE = "android.software.expanded_picture_in_picture";
+    public static final String FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS = "android.software.activities_on_secondary_displays";
+    public static final String FEATURE_MANAGED_USERS = "android.software.managed_users";
+    public static final String FEATURE_MANAGED_PROFILES = "android.software.managed_users";
+    public static final String FEATURE_VERIFIED_BOOT = "android.software.verified_boot";
+    public static final String FEATURE_SECURELY_REMOVES_USERS = "android.software.securely_removes_users";
+    public static final String FEATURE_FILE_BASED_ENCRYPTION = "android.software.file_based_encryption";
+    public static final String FEATURE_ADOPTABLE_STORAGE = "android.software.adoptable_storage";
+    public static final String FEATURE_WEBVIEW = "android.software.webview";
+    public static final String FEATURE_ETHERNET = "android.hardware.ethernet";
+    public static final String FEATURE_HDMI_CEC = "android.hardware.hdmi.cec";
+    public static final String FEATURE_GAMEPAD = "android.hardware.gamepad";
+    public static final String FEATURE_MIDI = "android.software.midi";
+    public static final String FEATURE_VR_MODE = "android.software.vr.mode";
+    public static final String FEATURE_VR_MODE_HIGH_PERFORMANCE = "android.hardware.vr.high_performance";
+    public static final String FEATURE_AUTOFILL = "android.software.autofill";
+    public static final String FEATURE_VR_HEADTRACKING = "android.hardware.vr.headtracking";
+    public static final String FEATURE_HARDWARE_KEYSTORE = "android.hardware.hardware_keystore";
+    public static final String FEATURE_STRONGBOX_KEYSTORE = "android.hardware.strongbox_keystore";
+    public static final String FEATURE_SLICES_DISABLED = "android.software.slices_disabled";
+    public static final String FEATURE_DEVICE_UNIQUE_ATTESTATION = "android.hardware.device_unique_attestation";
+    public static final String FEATURE_DEVICE_ID_ATTESTATION = "android.software.device_id_attestation";
+    public static final String FEATURE_IPSEC_TUNNELS = "android.software.ipsec_tunnels";
+    public static final String FEATURE_IPSEC_TUNNEL_MIGRATION = "android.software.ipsec_tunnel_migration";
+    public static final String FEATURE_CONTROLS = "android.software.controls";
+    public static final String FEATURE_REBOOT_ESCROW = "android.hardware.reboot_escrow";
+    public static final String FEATURE_INCREMENTAL_DELIVERY = "android.software.incremental_delivery";
+    public static final String FEATURE_EROFS_LEGACY = "android.software.erofs_legacy";
+    public static final String FEATURE_EROFS = "android.software.erofs";
+    public static final String FEATURE_TUNER = "android.hardware.tv.tuner";
+    public static final String FEATURE_APP_ENUMERATION = "android.software.app_enumeration";
+    public static final String FEATURE_KEYSTORE_SINGLE_USE_KEY = "android.hardware.keystore.single_use_key";
+    public static final String FEATURE_KEYSTORE_LIMITED_USE_KEY = "android.hardware.keystore.limited_use_key";
+    public static final String FEATURE_KEYSTORE_APP_ATTEST_KEY = "android.hardware.keystore.app_attest_key";
+    public static final String FEATURE_APP_COMPAT_OVERRIDES = "android.software.app_compat_overrides";
+    public static final String FEATURE_COMMUNAL_MODE = "android.software.communal_mode";
+    public static final String FEATURE_DREAM_OVERLAY = "android.software.dream_overlay";
+    public static final String FEATURE_WINDOW_MAGNIFICATION = "android.software.window_magnification";
+    public static final String FEATURE_CREDENTIALS = "android.software.credentials";
+    public static final String FEATURE_DEVICE_LOCK = "android.software.device_lock";
+    public static final String FEATURE_WALLET_LOCATION_BASED_SUGGESTIONS = "android.software.wallet_location_based_suggestions";
+    public static final String FEATURE_ROTARY_ENCODER_LOW_RES = "android.hardware.rotaryencoder.lowres";
+    public static final String FEATURE_CONTEXTUAL_SEARCH_HELPER = "android.software.contextualsearch";
+    public static final String FEATURE_XR_INPUT_CONTROLLER = "android.hardware.xr.input.controller";
+    public static final String FEATURE_XR_INPUT_HAND_TRACKING = "android.hardware.xr.input.hand_tracking";
+    public static final String FEATURE_XR_INPUT_EYE_TRACKING = "android.hardware.xr.input.eye_tracking";
+    public static final String FEATURE_XR_API_OPENXR = "android.software.xr.api.openxr";
+    public static final String FEATURE_XR_API_SPATIAL = "android.software.xr.api.spatial";
+    public static final boolean APP_ENUMERATION_ENABLED_BY_DEFAULT = true;
+    public static final String EXTRA_VERIFICATION_URI = "android.content.pm.extra.VERIFICATION_URI";
+    public static final String EXTRA_VERIFICATION_ID = "android.content.pm.extra.VERIFICATION_ID";
+    public static final String EXTRA_VERIFICATION_INSTALLER_PACKAGE = "android.content.pm.extra.VERIFICATION_INSTALLER_PACKAGE";
+    public static final String EXTRA_VERIFICATION_INSTALL_FLAGS = "android.content.pm.extra.VERIFICATION_INSTALL_FLAGS";
+    public static final String EXTRA_VERIFICATION_INSTALLER_UID = "android.content.pm.extra.VERIFICATION_INSTALLER_UID";
+    public static final String EXTRA_VERIFICATION_PACKAGE_NAME = "android.content.pm.extra.VERIFICATION_PACKAGE_NAME";
+    public static final String EXTRA_VERIFICATION_RESULT = "android.content.pm.extra.VERIFICATION_RESULT";
+    public static final String EXTRA_USER_ACTION_REQUIRED = "android.content.pm.extra.USER_ACTION_REQUIRED";
+    public static final String EXTRA_VERIFICATION_VERSION_CODE = "android.content.pm.extra.VERIFICATION_VERSION_CODE";
+    public static final String EXTRA_VERIFICATION_LONG_VERSION_CODE = "android.content.pm.extra.VERIFICATION_LONG_VERSION_CODE";
+    public static final String EXTRA_VERIFICATION_ROOT_HASH = "android.content.pm.extra.VERIFICATION_ROOT_HASH";
+    public static final String EXTRA_INTENT_FILTER_VERIFICATION_ID = "android.content.pm.extra.INTENT_FILTER_VERIFICATION_ID";
+    public static final String EXTRA_INTENT_FILTER_VERIFICATION_URI_SCHEME = "android.content.pm.extra.INTENT_FILTER_VERIFICATION_URI_SCHEME";
+    public static final String EXTRA_INTENT_FILTER_VERIFICATION_HOSTS = "android.content.pm.extra.INTENT_FILTER_VERIFICATION_HOSTS";
+    public static final String EXTRA_INTENT_FILTER_VERIFICATION_PACKAGE_NAME = "android.content.pm.extra.INTENT_FILTER_VERIFICATION_PACKAGE_NAME";
+    public static final String ACTION_REQUEST_PERMISSIONS = "android.content.pm.action.REQUEST_PERMISSIONS";
+    public static final String ACTION_REQUEST_PERMISSIONS_FOR_OTHER = "android.content.pm.action.REQUEST_PERMISSIONS_FOR_OTHER";
+    public static final String EXTRA_REQUEST_PERMISSIONS_NAMES = "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES";
+    public static final String EXTRA_REQUEST_PERMISSIONS_DEVICE_ID = "android.content.pm.extra.REQUEST_PERMISSIONS_DEVICE_ID";
+    public static final String EXTRA_REQUEST_PERMISSIONS_RESULTS = "android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS";
+    public static final String EXTRA_REQUEST_PERMISSIONS_LEGACY_ACCESS_PERMISSION_NAMES = "android.content.pm.extra.REQUEST_PERMISSIONS_LEGACY_ACCESS_PERMISSION_NAMES";
+    public static final String EXTRA_FAILURE_EXISTING_PACKAGE = "android.content.pm.extra.FAILURE_EXISTING_PACKAGE";
+    public static final String EXTRA_FAILURE_EXISTING_PERMISSION = "android.content.pm.extra.FAILURE_EXISTING_PERMISSION";
+    public static final String SYSTEM_SHARED_LIBRARY_SERVICES = "android.ext.services";
+    public static final String SYSTEM_SHARED_LIBRARY_SHARED = "android.ext.shared";
+    public static final int NOTIFY_PACKAGE_USE_ACTIVITY = 0;
+    public static final int NOTIFY_PACKAGE_USE_SERVICE = 1;
+    public static final int NOTIFY_PACKAGE_USE_FOREGROUND_SERVICE = 2;
+    public static final int NOTIFY_PACKAGE_USE_BROADCAST_RECEIVER = 3;
+    public static final int NOTIFY_PACKAGE_USE_CONTENT_PROVIDER = 4;
+    public static final int NOTIFY_PACKAGE_USE_BACKUP = 5;
+    public static final int NOTIFY_PACKAGE_USE_CROSS_PACKAGE = 6;
+    public static final int NOTIFY_PACKAGE_USE_INSTRUMENTATION = 7;
+    public static final int NOTIFY_PACKAGE_USE_REASONS_COUNT = 8;
+    public static final int VERSION_CODE_HIGHEST = -1;
+    public static final long FILTER_APPLICATION_QUERY = 135549675L;
+    public static final int SYSTEM_APP_STATE_HIDDEN_UNTIL_INSTALLED_HIDDEN = 0;
+    public static final int SYSTEM_APP_STATE_HIDDEN_UNTIL_INSTALLED_VISIBLE = 1;
+    public static final int SYSTEM_APP_STATE_INSTALLED = 2;
+    public static final int SYSTEM_APP_STATE_UNINSTALLED = 3;
+    public static final String PROPERTY_ALLOW_ADB_BACKUP = "android.backup.ALLOW_ADB_BACKUP";
+    public static final int CERT_INPUT_RAW_X509 = 0;
+    public static final int CERT_INPUT_SHA256 = 1;
+    // SDK_FEATURE_COUNT 取自 framework 内部类 com.android.internal.pm.SystemFeaturesMetadata，
+    // 该类不在公开 SDK 里（编译期拿不到、运行期也不保证存在），且全仓无引用 —— 这里不再收录。
+    public static final int MATCH_UNINSTALLED_PACKAGES = 0x00002000;
+    public static final int MATCH_ANY_USER = 0x00400000;
+    public static final int MATCH_DIRECT_BOOT_AUTO = 0x10000000;
+    public static final int FLAG_PERMISSION_REVOKE_ON_UPGRADE = 1 << 3;
+    public static final int FLAG_PERMISSION_RESTRICTION_INSTALLER_EXEMPT = 1 << 11;
+    public static final int FLAG_PERMISSION_RESTRICTION_SYSTEM_EXEMPT = 1 << 12;
+    public static final int FLAG_PERMISSION_RESTRICTION_UPGRADE_EXEMPT = 1 << 13;
+    public static final int FLAG_PERMISSION_USER_SET = 1 << 0;
+    public static final int FLAG_PERMISSION_USER_FIXED = 1 << 1;
+    public static final int FLAG_PERMISSION_POLICY_FIXED = 1 << 2;
+    public static final int FLAG_PERMISSION_SYSTEM_FIXED = 1 << 4;
+    public static final int FLAG_PERMISSION_GRANTED_BY_DEFAULT = 1 << 5;
+    public static final int FLAG_PERMISSION_REVIEW_REQUIRED = 1 << 6;
+    public static final int FLAG_PERMISSION_REVOKE_WHEN_REQUESTED = 1 << 7;
+    public static final int FLAG_PERMISSION_USER_SENSITIVE_WHEN_GRANTED = 1 << 8;
+    public static final int FLAG_PERMISSION_USER_SENSITIVE_WHEN_DENIED = 1 << 9;
+    public static final int FLAG_PERMISSION_APPLY_RESTRICTION = 1 << 14;
+    public static final int FLAG_PERMISSION_GRANTED_BY_ROLE = 1 << 15;
+    public static final int FLAG_PERMISSION_ONE_TIME = 1 << 16;
+    public static final int FLAG_PERMISSION_AUTO_REVOKED = 1 << 17;
+
+    private PmKeys() {}
+
+    // MATCH_KNOWN_PACKAGES 依赖本文件后部声明的常量，因此移到类末尾（否则 illegal forward reference）
+    public static final int MATCH_KNOWN_PACKAGES = MATCH_UNINSTALLED_PACKAGES | MATCH_ANY_USER;
+
+    // MATCH_DEBUG_TRIAGED_MISSING 依赖本文件后部声明的常量，因此移到类末尾（否则 illegal forward reference）
+    public static final int MATCH_DEBUG_TRIAGED_MISSING = MATCH_DIRECT_BOOT_AUTO;
+
+    // FLAG_PERMISSION_REVOKED_COMPAT 依赖本文件后部声明的常量，因此移到类末尾（否则 illegal forward reference）
+    public static final int FLAG_PERMISSION_REVOKED_COMPAT = FLAG_PERMISSION_REVOKE_ON_UPGRADE;
+
+    // FLAGS_PERMISSION_RESTRICTION_ANY_EXEMPT 依赖本文件后部声明的常量，因此移到类末尾（否则 illegal forward reference）
+    public static final int FLAGS_PERMISSION_RESTRICTION_ANY_EXEMPT = FLAG_PERMISSION_RESTRICTION_INSTALLER_EXEMPT
+                    | FLAG_PERMISSION_RESTRICTION_SYSTEM_EXEMPT
+                    | FLAG_PERMISSION_RESTRICTION_UPGRADE_EXEMPT;
+
+    // MASK_PERMISSION_FLAGS_ALL 依赖本文件后部声明的常量，因此移到类末尾（否则 illegal forward reference）
+    public static final int MASK_PERMISSION_FLAGS_ALL = FLAG_PERMISSION_USER_SET
+            | FLAG_PERMISSION_USER_FIXED
+            | FLAG_PERMISSION_POLICY_FIXED
+            | FLAG_PERMISSION_REVOKE_ON_UPGRADE
+            | FLAG_PERMISSION_SYSTEM_FIXED
+            | FLAG_PERMISSION_GRANTED_BY_DEFAULT
+            | FLAG_PERMISSION_REVIEW_REQUIRED
+            | FLAG_PERMISSION_REVOKE_WHEN_REQUESTED
+            | FLAG_PERMISSION_USER_SENSITIVE_WHEN_GRANTED
+            | FLAG_PERMISSION_USER_SENSITIVE_WHEN_DENIED
+            | FLAG_PERMISSION_RESTRICTION_INSTALLER_EXEMPT
+            | FLAG_PERMISSION_RESTRICTION_SYSTEM_EXEMPT
+            | FLAG_PERMISSION_RESTRICTION_UPGRADE_EXEMPT
+            | FLAG_PERMISSION_APPLY_RESTRICTION
+            | FLAG_PERMISSION_GRANTED_BY_ROLE
+            | FLAG_PERMISSION_REVOKED_COMPAT
+            | FLAG_PERMISSION_ONE_TIME
+            | FLAG_PERMISSION_AUTO_REVOKED;
+}

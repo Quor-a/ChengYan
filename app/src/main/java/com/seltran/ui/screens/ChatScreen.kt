@@ -88,7 +88,7 @@ private val dayFmt = SimpleDateFormat("M月d日", Locale.getDefault())
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () -> Unit = {}, onOpenTerminal: () -> Unit = {}) {
+fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () -> Unit = {}, onOpenTerminal: () -> Unit = {}, onOpenSeltranShell: () -> Unit = {}) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed, confirmStateChange = { true })
     val scope = rememberCoroutineScope()
     val openDrawer = { scope.launch { drawerState.open() } }
@@ -212,6 +212,13 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                                 text = { Text("终端", fontSize = 14.sp) },
                                 onClick = { menuOpen = false; onOpenTerminal() },
                                 leadingIcon = { Text("⌨", fontSize = 13.sp, color = Ink3) },
+                            )
+                            DropdownMenuItem(
+                                // 与「终端」并列但语义不同：终端是 Alpine 文件环境，
+                                // SeltranShell 是进程内直调系统接口。图标用 ⚙ 区分。
+                                text = { Text("SeltranShell", fontSize = 14.sp) },
+                                onClick = { menuOpen = false; onOpenSeltranShell() },
+                                leadingIcon = { Text("⚙", fontSize = 13.sp, color = Ink3) },
                             )
                         }
                     }

@@ -570,6 +570,11 @@ class ChatViewModel(
             append("需要了解用户手机当前屏幕内容、截屏或替用户点返回/主页时用 phone_screen（read/capture/back/home/recents，同样只需上面任一通道）；")
             append("短信/通话记录等权限被系统拒绝时，让用户装好并启动 Shizuku，再用 phone_sys(shizuku_grant) 一键授权后重试；")
             append("已连接的 MCP 服务器工具以 mcp_ 前缀出现；已启用的连接器工具以 conn_ 前缀出现；用户安装的 APK 插件工具以 plugin_ 前缀出现，均可直接调用。")
+            // SeltranShell：进程内直调 Android 系统接口的 shell。
+            // 这段必须和 tools 里的 seltranshell 定义一起存在 —— 只注册工具不写提示词，
+            // 模型不会想到用；只写提示词不注册工具，调用会直接报未知工具。
+            // promptSection() 不初始化引擎（提示词在主线程拼），引擎没起来时只给能力描述。
+            append("\n" + com.seltran.shell.kit.SeltranShellEngine.promptSection())
             // 🔴 v1.9.40：把**真实存在的**外部工具名写进提示词。
             //    旧提示词只说"以 mcp_ 前缀出现"——模型根本不知道到底有哪些工具，
             //    于是要么不调、要么瞎报「我没有该工具」。现在直接给清单。
