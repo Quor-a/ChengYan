@@ -1,5 +1,6 @@
 package com.seltran.shell.kit.engine
 
+import com.seltran.shell.ShellPermission
 import com.seltran.shell.ShellPrivilege
 
 /**
@@ -65,14 +66,15 @@ object CmdPriv {
         override fun name(): String = "priv"
 
         override fun usage(): String = buildString {
-            append("priv [status|grant|perms|check]")
+            append("priv [status|grant|perms|check|custom]")
             append("\n  status（默认）  五条提权通道各自是否可用")
             append("\n  grant           经通道补授宿主权限（pm grant / appops set）")
             append("\n  perms           宿主权限现状（哪些已给、哪些补不了）")
             append("\n  check           进程内自检：哪几项权限实际被 uid 拦住")
+            append("\n  custom          SeltranShell 自己的自定义权限 + 对外入口现状")
         }
 
-        override fun desc(): String = "提权通道状态 / 补授宿主权限 / 权限自检"
+        override fun desc(): String = "提权通道状态 / 补授宿主权限 / 权限自检 / 自定义权限"
 
         override fun exec(argv: Array<String>, sh: Shell): String {
             val sub = argv.firstOrNull()?.lowercase().orEmpty().ifBlank { "status" }
@@ -81,9 +83,37 @@ object CmdPriv {
                 "grant" -> grantText(sh.context())
                 "perms", "perm" -> permsText(sh.context())
                 "check", "selfcheck" -> checkText()
+                "custom", "own", "seltran" -> customText(sh.context())
                 else -> "✘ 未知子命令：$sub\n" + usage()
             }
         }
+    }
+
+    /**
+     * SeltranShell 自己的 Android 自定义权限（本项目新增，非 AOSP 权限面）。
+     *
+     * 与 `priv perms`（借来的宿主权限）和 `perm faces`（AOSP 权限面自检）分开列，
+     * 因为这三者的「谁授权、怎么改」完全不同：宿主权限要 pm grant/appops，
+     * AOSP 权限面多数 grant 不了，而这两枚是**本包自己声明的**、同签名自动授予。
+     */
+    private fun customText(ctx: android.content.Context): String = buildString {
+        append("SeltranShell 自定义权限（本包声明，protectionLevel=signature|development）：\n")
+        append(ShellPermission.describe(ctx)).append('\n')
+        append("\n对外入口：content://").append(ShellPermission.authority(ctx))
+        append("\n  ").append(ShellPermission.METHOD_PING).append("      自检，返回版本/调用方（需 ")
+        append(ShellPermission.SHELL).append("）")
+        append("\n  ").append(ShellPermission.METHOD_STATUS).append("    通道与权限快照（需 ")
+        append(ShellPermission.SHELL).append("）")
+        append("\n  ").append(ShellPermission.METHOD_EXEC).append("      以 shell/root 身份执行命令（需 ")
+        append(ShellPermission.SHELL_EXEC).append("）")
+        append("\n\n").append(ShellPermission.howToGrant(ctx))
+        append("\n\n验证（两条一起看才算数）：")
+        append("\n  ① 上面是 ✔  → 签名自授成功，权限真的进了系统（不只是写在清单里）")
+        append("\n  ② 拦人实测   → 下面这条以 shell(2000) 身份调 provider，**预期报 SecurityException**：")
+        append("\n     exec content call --uri content://").append(ShellPermission.authority(ctx))
+        append(" --method ").append(ShellPermission.METHOD_PING)
+        append("\n     shell 不持有本包签名权限，被拦才对。若这条反而正常返回 Bundle，")
+        append("     说明 provider 的 android:permission 没挂上（查合并后的清单）。")
     }
 
     private fun statusText(): String {

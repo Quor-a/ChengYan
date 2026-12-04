@@ -4,4 +4,12 @@
     <string name="a11y_service_desc">允许 Seltran 读取当前屏幕文本并执行返回/主页等全局操作，供 AI 助手理解屏幕内容。不会收集或上传任何屏幕数据。</string>
     <string name="vd_overlay_a11y_restore">恢复</string>
     <string name="virtual_display_not_ready">Shower 虚拟屏尚未就绪</string>
+
+    <!-- SeltranShell 自定义权限（manifest 里的 <permission-group>/<permission> 引用） -->
+    <string name="perm_group_shell_label">SeltranShell</string>
+    <string name="perm_group_shell_desc">把 SeltranShell 的特权通道（Shizuku / root / 无线调试 ADB）开放给其他应用使用的能力组。仅同签名应用安装时自动授予。</string>
+    <string name="perm_shell_label">使用 SeltranShell</string>
+    <string name="perm_shell_desc">查询 SeltranShell 的通道状态与能力快照。不含命令执行，属低危能力。其他应用需持有此权限才能访问 com.seltran.shell.gateway。</string>
+    <string name="perm_shell_exec_label">经 SeltranShell 执行命令</string>
+    <string name="perm_shell_exec_desc">允许经 SeltranShell 以 shell(2000) 或 root(0) 身份执行任意命令。这是高危及能力，仅授予同签名应用；跨签名联调需由 adb pm grant 显式授予。</string>
 </resources>

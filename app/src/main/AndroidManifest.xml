@@ -1,6 +1,56 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!--
+      ═══════════════ SeltranShell 自定义权限（本包自己声明的 Android 权限）═══════════════
+
+      在此之前 SeltranShell 没有属于自己的权限身份：能做什么全靠「借」——
+      manifest 里一堆 signature 级 AOSP 权限（其实拿不到）＋ Shizuku/root/ADB 的通道
+      身份（shell 2000 / root 0）。系统层面没有任何开关能回答「别的应用能不能用
+      SeltranShell」。这两枚就是那个开关。
+
+      · SHELL       查询通道/状态（低危）
+      · SHELL_EXEC  经 SeltranShell 执行特权命令（高危，独立一枚）
+
+      protectionLevel = signature|development：
+        - signature   同签名（CN=Seltran）应用安装即自动授予，别人签不出来，拿不到；
+        - development 让 adb `pm grant` 可用 —— 纯 signature 级是 grant 不了的，
+                      加这个位是给跨签名联调留口子，不是削弱保护（能 adb 的人本来
+                      就能拿 shell，多给一条明路口子不增加实际攻击面）。
+
+      保护对象：com.seltran.shell.SeltranShellGatewayProvider
+                （authorities = ${applicationId}.shell.gateway，见下方 <provider>）。
+
+      🔴 不要往这些组件上挂：MainActivity（launcher 需要 startActivity，挂了桌面点不开）、
+      ShowerBinderReceiver（发送方是 shower-server.jar 里 uid=shell/root 的 app_process
+      进程，它不持有签名权限，挂了 manifest android:permission 等于把虚拟屏握手的唯一
+      入口掐死；那一侧只能在代码里判发送方 uid）。
+    -->
+    <permission-group
+        android:name="com.seltran.permission-group.SHELL"
+        android:label="@string/perm_group_shell_label"
+        android:description="@string/perm_group_shell_desc" />
+
+    <permission
+        android:name="com.seltran.permission.SHELL"
+        android:label="@string/perm_shell_label"
+        android:description="@string/perm_shell_desc"
+        android:permissionGroup="com.seltran.permission-group.SHELL"
+        android:protectionLevel="signature|development" />
+
+    <permission
+        android:name="com.seltran.permission.SHELL_EXEC"
+        android:label="@string/perm_shell_exec_label"
+        android:description="@string/perm_shell_exec_desc"
+        android:permissionGroup="com.seltran.permission-group.SHELL"
+        android:protectionLevel="signature|development" />
+
+    <!-- 自己也要声明使用：自定义权限虽然「声明方=持有方」，但清单里写上之后
+         PackageManager 才会把它记进本包的 requestedPermissions，priv custom /
+         perm faces 里查得到，卸载重装/包替换时也不会被系统判成「未请求」。 -->
+    <uses-permission android:name="com.seltran.permission.SHELL" />
+    <uses-permission android:name="com.seltran.permission.SHELL_EXEC" />
+
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 手机能力工具（完整权限面，按领域聚合为 11 个工具；运行时授权） -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -205,6 +255,33 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_config" />
         </service>
+
+        <!--
+          SeltranShell 对外入口 —— 受上面声明的 com.seltran.permission.SHELL 保护。
+
+          exported=true 是必须的：它存在的意义就是给「另一个应用」用。
+          安全性不靠 exported=false，而靠 android:permission：AMS 在 IPC 入口按 caller
+          uid 比权限，不持有 com.seltran.permission.SHELL 的进程连 provider 实例都拿不到，
+          直接 SecurityException。本包自己同 uid 免检。
+
+          方法（见 ShellPermission）：
+            ping    自检，返回版本/包名/调用方
+            status  通道与权限快照（需 SHELL）
+            exec    执行一条特权命令（需 SHELL_EXEC，组件级只挂 SHELL，故 provider
+                    内部再按方法二次校验）
+
+          adb 现场验证（不装第二个 App 也能确认权限生效）：
+            content call uri=content://com.seltran.shell.gateway method=ping
+            → 无权限：SecurityException；本包内：正常返回 Bundle。
+            （完整命令行见 `priv custom` 的输出，XML 注释里不能写连续两个减号）
+        -->
+        <provider
+            android:name=".shell.SeltranShellGatewayProvider"
+            android:authorities="${applicationId}.shell.gateway"
+            android:exported="true"
+            android:multiprocess="false"
+            android:grantUriPermissions="false"
+            android:permission="com.seltran.permission.SHELL" />
 
         <!-- Shizuku 授权入口（真实集成：dev.rikka.shizuku:provider） -->
         <provider
