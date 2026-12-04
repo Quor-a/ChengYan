@@ -1178,6 +1178,9 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
     var skills by remember { mutableStateOf(vm.allSkills()) }
     // 技能的真正生效通道是「选中随消息下发」，不是 enabled（库内启停）
     var skillSel by remember { mutableStateOf(vm.current?.selectedSkills.orEmpty().toSet() ?: emptySet()) }
+    // 分类页里的「下载 / 连接 / 添加」入口：在 sheet 内嵌现成的市场与表单，不跳出当前对话
+    var subPage by remember { mutableStateOf<String?>(null) }   // "skills" / "connectors" / "mcp"
+    var showMcpForm by remember { mutableStateOf(false) }
 
     val mcpAll = all.filter { it.group == "MCP 服务器" }
     val connAll = all.filter { it.group == "连接器" }
@@ -1186,27 +1189,34 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
     val skillOn = skillSel.size
 
     // 🔴 系统返回键也必须逐层退：以前在分类页按返回直接把整个选择器关掉。
-    BackHandler(enabled = cat != null) { cat = null; q = "" }
+    BackHandler(enabled = subPage != null || cat != null) {
+        if (subPage != null) subPage = null else { cat = null; q = "" }
+    }
 
     GlassSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
 
             // ── 顶栏：面包屑显示层级，返回箭头永远可点 ──
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(40.dp)) {
-                if (cat != null) {
+                if (cat != null || subPage != null) {
                     Text(
                         "‹", fontSize = 22.sp, color = Ink3,
                         modifier = Modifier
                             .size(28.dp)
-                            .then(Modifier.pressable({ cat = null; q = "" }, scale = 0.92f)),
+                            .then(Modifier.pressable({
+                                if (subPage != null) subPage = null else { cat = null; q = "" }
+                            }, scale = 0.92f)),
                     )
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(
-                    when (cat) {
-                        "skill" -> "能力  ›  技能"
-                        "mcp" -> "能力  ›  MCP"
-                        "conn" -> "能力  ›  连接器"
+                    when {
+                        subPage == "skills" -> "技能市场"
+                        subPage == "connectors" -> "连接器商店"
+                        subPage == "mcp" -> "添加 MCP"
+                        cat == "skill" -> "能力  ›  技能"
+                        cat == "mcp" -> "能力  ›  MCP"
+                        cat == "conn" -> "能力  ›  连接器"
                         else -> "能力"
                     },
                     fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink,
@@ -1217,7 +1227,38 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                 }
             }
 
-            Crossfade(targetState = cat, label = "pickerLevel") { level ->
+            // ── 子页：技能市场 / 连接器商店 / MCP 添加表单，直接嵌在选择器里 ──
+            if (subPage != null) {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (subPage) {
+                        "skills" -> com.seltran.ui.screens.SeltranSkillsScreen(ctx)
+                        "connectors" -> com.seltran.ui.screens.ConnectorStoreScreen(
+                            onClose = { subPage = null }, embedded = true,
+                        )
+                        "mcp" -> {
+                            if (showMcpForm) {
+                                com.seltran.ui.screens.McpServerFormDialog(
+                                    context = ctx, initial = null,
+                                    onDismiss = { showMcpForm = false; subPage = null },
+                                    onSave = { n, u, hn, hv, av ->
+                                        com.seltran.net.McpManager.upsert(
+                                            ctx,
+                                            com.seltran.net.McpManager.Connector(
+                                                id = java.util.UUID.randomUUID().toString(),
+                                                name = n, url = u, headerName = hn, headerValue = hv, avatarPath = av,
+                                            ),
+                                        )
+                                        showMcpForm = false
+                                        subPage = null
+                                        // MCP 清单由 vm.allSources() 提供，返回分类页时会重组刷新
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else Crossfade(targetState = cat, label = "pickerLevel") { level ->
                 if (level == null) {
                     // ── 概览：三张分类卡，不铺条目 ──
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1226,20 +1267,33 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                             title = "技能",
                             detail = if (skills.isEmpty()) "技能库为空" else "已选 $skillOn / ${skills.size}",
                             accent = skillOn > 0,
-                        ) { cat = "skill" }
+                        ) { if (skills.isEmpty()) subPage = "skills" else cat = "skill" }
                         PickerCategoryCard(
                             title = "MCP",
                             detail = if (mcpAll.isEmpty()) "未接入" else "已选 $mcpPicked / ${mcpAll.size}",
                             accent = mcpPicked > 0,
-                        ) { cat = "mcp" }
+                        ) { if (mcpAll.isEmpty()) { showMcpForm = true; subPage = "mcp" } else cat = "mcp" }
                         PickerCategoryCard(
                             title = "连接器",
                             detail = if (connAll.isEmpty()) "未接入" else "已选 $connPicked / ${connAll.size}",
                             accent = connPicked > 0,
-                        ) { cat = "conn" }
+                        ) { if (connAll.isEmpty()) subPage = "connectors" else cat = "conn" }
                     }
                 } else {
                     // ── 分类清单 ──
+                    // 直接下载 / 连接 / 添加：不用退出选择器去设置页
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.padding(bottom = 6.dp)) {
+                        when (level) {
+                            "skill" -> Text("＋ 从技能市场下载", fontSize = 11.sp, color = AccentInk,
+                                modifier = Modifier.pressable({ subPage = "skills" }, scale = 0.94f))
+                            "mcp" -> Text("＋ 添加 MCP 服务器", fontSize = 11.sp, color = AccentInk,
+                                modifier = Modifier.pressable({ showMcpForm = true; subPage = "mcp" }, scale = 0.94f))
+                            "conn" -> Text("＋ 连接 / 下载连接器", fontSize = 11.sp, color = AccentInk,
+                                modifier = Modifier.pressable({ subPage = "connectors" }, scale = 0.94f))
+                            else -> {}
+                        }
+                    }
                     OutlinedTextField(
                         value = q, onValueChange = { q = it },
                         placeholder = { Text(if (level == "skill") "搜索技能…" else "搜索来源 / 工具名…", fontSize = 13.sp) },
