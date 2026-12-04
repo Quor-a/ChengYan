@@ -3,7 +3,7 @@
 本文件列出Seltran **实际随包分发**与**编译期使用**的全部第三方构件，并交代各自许可证与合规义务。
 作用域划分见 `LICENSE-SCOPE.md`；协议全文见 `LICENSES/`。
 
-对应版本：Seltran **v1.9.48**（versionCode 48）。
+对应版本：Seltran **v1.9.50**（versionCode 50）。
 
 ---
 
@@ -73,7 +73,7 @@ GPL 二进制分发义务：提供或指明对应源码的获取方式（上表�
 | 资源 | 说明 | 权利状态 |
 |---|---|---|
 | `app/src/main/assets/connector_icons/**` | 第三方服务品牌图标（供连接器列表显示） | 商标与图形版权归各厂商；**仅作标识用途**，不随本项目授权，不得单独再分发 |
-| `app/src/main/assets/connectors/*.json`、`cluster-skills/*.md` | 连接器端点清单、技能剧本 | 本项目原创，GPL-3.0-or-later |
+| `app/src/main/assets/connectors/*.json`、`app/src/main/java/com/seltran/data/skills/*.kt` | 连接器端点清单、技能实现 | 本项目原创，GPL-3.0-or-later |
 | 应用图标 / 启动图 / 视觉体系（暖纸 × 墨色 × 陶土橙） | 本项目原创设计 | 本项目原创，GPL-3.0-or-later；「Seltran」名称为保留商标 |
 
 ---
