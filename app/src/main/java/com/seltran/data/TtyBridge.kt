@@ -301,10 +301,33 @@ fetch_bash(){
             val out = p.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val ok = p.waitFor(600_000, java.util.concurrent.TimeUnit.MILLISECONDS) && p.exitValue() == 0
             if (!ok) lastError = "rootfs 解压失败：$out"
+            // 幂等写入环境桩：proot 用户空间没有 systemd，与其让 check.sh 之类脚本
+            // 报 `systemctl: command not found`（用户误以为终端坏），不如像其它 proot
+            // 发行版一样给出明确说明并返回非零，脚本能继续跑完。
+            if (ok) writeEnvShims()
             ok
         } catch (e: Throwable) {
             lastError = "rootfs 解压异常：${e::class.simpleName} ${e.message}"
             false
+        }
+    }
+
+    /**
+     * 向 guest rootfs 写入环境桩脚本。每次 prepare 都写（幂等），老设备升级也能拿到。
+     */
+    private fun writeEnvShims() {
+        val usrBin = File(usrDir, "var/lib/proot-distro/installed-rootfs/alpine/usr/bin")
+        if (!usrBin.exists() && !usrBin.mkdirs()) return
+        val shim = listOf(
+            "#!/bin/sh",
+            "echo 'systemctl: Seltran 运行在 proot 用户空间，没有 systemd。' >&2",
+            "echo '服务状态请用 ps / top 查看；本环境不支持 systemctl。' >&2",
+            "exit 1",
+        ).joinToString("\n", postfix = "\n")
+        runCatching {
+            val f = File(usrBin, "systemctl")
+            f.writeText(shim)
+            f.setExecutable(true, false)
         }
     }
 
@@ -341,7 +364,10 @@ fetch_bash(){
             "--rootfs=${rootfs.absolutePath}",
             "--link2symlink",
             "--bind=/dev", "--bind=/dev/pts", "--bind=/dev/urandom:/dev/random",
-            "--bind=/proc", "--bind=/proc/net:/proc/net", "--bind=/sys",
+            // 🔴 删掉 --bind=/proc/net:/proc/net：/proc 已整体 bind，这条是自己绑自己，
+            //    会让 busybox ip 的 netlink 视图异常（截图 ip: bind: Permission denied，
+            //    而别的 proot app 同样内核能正常列网卡）。
+            "--bind=/proc", "--bind=/sys",
             "--bind=$tmpDir:/tmp", "--bind=$tmpDir:/dev/shm",
             "--bind=$sharedHome:/mnt/shared", "--bind=$sharedHome:/root/shared",
             "--bind=${filesDir.absolutePath}:/seltran",
