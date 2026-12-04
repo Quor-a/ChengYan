@@ -131,6 +131,15 @@ class ChatViewModel(
     /** 流刚结束、持久化尚未落盘期间禁止 collect 用旧磁盘快照覆盖内存实时内容。 */
     private var finalizing = false
         private set
+    /**
+     * 用户按过「停止」。置位后本次请求的**所有后续事件一律丢弃**。
+     *
+     * 为什么单靠 `Job.cancel()` 不够：SSE 回调在 OkHttp 自己的线程里跑，
+     * 取消要等它回到挂起点才生效，中间已经进 channel 的事件仍会被 collector 收下。
+     * 有这个标志，UI 和正文都不会再被推进，用户按下去就是「停了」。
+     */
+    @Volatile
+    private var stopRequested = false
     /** 手机能力授权引导：是否已询问过（DataStore 记忆，弹一次）。 */
     var phoneAsked by mutableStateOf(true)
         private set
@@ -458,7 +467,40 @@ class ChatViewModel(
         request(c, historyUpTo(c, c.messages.lastIndex))
     }
 
-    fun stop() { streamJob?.cancel(); streamJob = null }
+    /**
+     * 打断（停止生成）。
+     *
+     * 🔴 旧实现只有 `streamJob?.cancel()`，被用户判定为「点击没有用」，原因是三步全是异步的：
+     *   ① `Job.cancel()` 只是**请求**取消，真正生效要等最近的挂起点（OkHttp 的 SSE 回调
+     *      跑在自己的 IO 线程里，正卡在 `trySendBlocking` 时不会立刻让出）；
+     *   ② 状态翻牌（`streaming = false`）写在 `finally` 里，取消晚了按钮就一直还是「停止」；
+     *   ③ `finally` 里还有一次 `delay(120)`，Job 已被取消 → 它立刻抛 CancellationException，
+     *      于是 `finalizing = false` 永远不执行，收尾被卡在半路。
+     *   结果就是用户按了停止，按钮不变、内容继续往外冒。
+     *
+     * 现在：**先把 UI 状态改掉**（用户看到按钮立刻变回「发送」），再用 [stopRequested]
+     * 让后续事件一律丢弃，最后才取消 Job。落库/对齐仍交给 `finally`（那里改用
+     * NonCancellable 收尾），所以不会出现「停止后正文被磁盘快照换掉」的老问题。
+     */
+    fun stop() {
+        if (!streaming && streamJob == null) return
+        stopRequested = true
+        // 顺序关键：先立起 finalizing 再关 streaming，否则 collect 会用还没写入最终正文的
+        // 磁盘快照覆盖 current —— 那正是「AI 输出被收回」的老 bug。
+        finalizing = true
+        streaming = false
+        runCatching { streamJob?.cancel() }
+        streamJob = null
+        // 没有任何正文时给一句明确的结束语，避免留下一条空白气泡。
+        runCatching {
+            val c = current ?: return@runCatching
+            val m = c.messages.lastOrNull() ?: return@runCatching
+            if (m.role == "assistant" && m.content.isBlank() && m.toolCalls.isEmpty()) {
+                m.content = "（已停止生成）"
+                refreshUi(c, force = true)
+            }
+        }
+    }
 
     /* ---------- 编辑 / 重命名 / 导出 ---------- */
     fun editAndResend(msg: Message, newText: String) {
@@ -831,6 +873,8 @@ class ChatViewModel(
         // 实时正文切换到这条消息：UI 从这一刻起直读 liveContent，不再依赖 current 上的对象
         liveMsgId = ai.id
         liveContent = ""
+        // 新一轮开始必须清掉上一轮遗留的停止标志（否则发出就立刻"停"）
+        stopRequested = false
         streaming = true
         // 息屏执行：AI 任务期间拉起保活前台服务（PARTIAL_WAKE_LOCK，息屏/后台持续执行）
         runCatching { com.seltran.service.KeepAliveService.start(appContext) }
@@ -931,6 +975,9 @@ class ChatViewModel(
                         reasoning = reasoningSpec,
                         suppressReasoning = reasoningSuppressed,
                     ).collect { ev ->
+                        // 用户已按停止：cancel() 可能还没到挂起点，这一批已入队的事件一律丢弃。
+                        // 没有这一行的话，停止后正文还会再往外冒一段 —— 就是「点了没用」的体感。
+                        if (stopRequested) return@collect
                         when (ev) {
                             is OpenAiClient.StreamEvent.Delta -> {
                                 contentBuf.append(ev.text)
@@ -977,7 +1024,9 @@ class ChatViewModel(
                             OpenAiClient.StreamEvent.Done -> {}
                         }
                     }
-                    if (!streaming) { cancelled = true } // stop() 取消时 streaming 仍为 true，见 finally；此处以 Job 取消为准
+                    // 停止判据：stop() 现在会立刻把 streaming 置 false 并置 stopRequested，
+                    // 两者任一成立都算用户中断（旧实现只能靠 Job 取消，漏判时循环会继续跑）。
+                    if (stopRequested || !streaming) { cancelled = true; break }
 
                     // ── 思考参数被端点拒绝 → 自动降级重试（v1.9.51）──────────────
                     // 严格校验的网关会把 reasoning_effort / thinking 当未知字段直接 400，
@@ -1026,7 +1075,7 @@ class ChatViewModel(
                     // 否则模型"截了图却看不到"，只能靠猜坐标。
                     val toolImages = mutableListOf<String>()
                     for ((idx, tc) in allCalls.withIndex()) {
-                        if (!streaming) break   // 用户点停止：中断后续调用（此时消息会标记已停止）
+                        if (stopRequested || !streaming) break   // 用户点停止：中断后续调用（此时消息会标记已停止）
                         val args = tc.result
                         // 🔴 分发判据必须是「本模块声明了该工具」，而不是「名字以 phone_ 开头」。
                         //    旧判据让 virtual_screen / adb_shell / root_shell / plugin / workspace
@@ -1100,45 +1149,67 @@ class ChatViewModel(
                         fullBuf.append(contentBuf)
                     }
                 }
-                if (cancelled && ai.content.isBlank()) ai.content = "（已停止生成）"
+                if ((cancelled || stopRequested) && ai.content.isBlank()) ai.content = "（已停止生成）"
             } catch (_: kotlinx.coroutines.CancellationException) {
                 if (ai.content.isBlank() && ai.toolCalls.isEmpty()) ai.content = "（已停止生成）"
             } finally {
-                ai.streaming = false
-                // 收尾对齐：liveContent 定格为最终全文。不清空 —— 下一条消息开始时会重置，
-                // 这中间任何 collect 用磁盘快照换掉 current 都不会让内容闪回。
-                liveContent = ai.content
-                // 🔴 顺序关键：先置 finalizing，再关 streaming 并落盘。
-                //    否则 collect 在 streaming=false 的瞬间用「还没写入最终内容」的
-                //    磁盘快照覆盖 current —— 这正是 AI 输出末尾被收回的真因。
-                finalizing = true
-                streaming = false
-                c.updated = System.currentTimeMillis()
-                persist()
-                refreshUi(c, force = true)
-                kotlinx.coroutines.delay(120)   // 等 DataStore 落盘完成
-                finalizing = false
-                // 自动故障转移（SeltranMultiProviderRepository.getNextProvider）：本次失败且未产出内容 → 切到下一个健康提供商并重试一次
-                if (allowFailover && ai.isError && ai.content.startsWith("请求失败") && ai.toolCalls.isEmpty()) {
-                    val candidate = failoverCandidate(config.url)
-                    if (candidate != null) {
-                        c.messages.remove(ai)
-                        val prev = config
-                        saveSeltranConfig(seltranConfig.copy(
-                            provider = candidate.providerType.name,
-                            baseUrl = candidate.baseUrl,
-                            apiKey = candidate.apiKey,
-                            model = candidate.defaultModel.ifBlank { prev.model },
-                        ))
-                        _toast.value = "「${prev.model}」请求失败，已自动切换到「${candidate.name}」重试"
-                        request(c, history, allowFailover = false)
+                // 🔴 整段收尾都必须跑在 NonCancellable 里。
+                //    旧实现直接写在这里，用户在 `delay(120)` 之前按停止 → Job 已取消 →
+                //    delay 立刻抛 CancellationException → `finalizing = false` 永不执行、
+                //    后续对齐也全部跳过，收尾被卡在半路（下一次 collect 会一直走"禁止覆盖"分支）。
+                //    注意：正因为这里不可中断，**不能让"自动故障转移 / 人格进化"跟着跑**，
+                //    否则用户按了停止还在后台发请求（见下面的 stopped 判断）。
+                val stopped = stopRequested
+                // 🔴 本轮是否已被新一轮接管（用户按停止后立刻又发了一条）。
+                //    liveMsgId 是全 App 唯一的「现在这条正在流式」指针，它一旦指向别人，
+                //    这里的收尾就**绝不能**再写 streaming / liveContent / finalizing ——
+                //    否则旧 Job 的收尾会把新一轮刚立起来的状态全部抹掉（表现为新消息不动、
+                //    或新气泡里冒出上一条的正文）。
+                val superseded = liveMsgId != ai.id
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    ai.streaming = false
+                    if (superseded) {
+                        // 只把自己这条消息定格落盘，其余状态归新一轮管。
+                        c.updated = System.currentTimeMillis()
+                        persist()
+                        return@withContext
                     }
-                } else if (!ai.isError && ai.content.isNotBlank()) {
-                    markProfile(config.url, ok = true)
-                    if (canAutoTitle) autoTitle(c)
-                    // 人格自动进化（v1.9.50）：一轮成功对话后，累加轮数并按节流条件决定是否回头沉淀。
-                    // 放在成功分支里 —— 失败/中断的对话没有沉淀价值，只会污染人格画像。
-                    runCatching { afterTurnSoulMaintenance(c, effCfg) }
+                    // 收尾对齐：liveContent 定格为最终全文。不清空 —— 下一条消息开始时会重置，
+                    // 这中间任何 collect 用磁盘快照换掉 current 都不会让内容闪回。
+                    liveContent = ai.content
+                    // 🔴 顺序关键：先置 finalizing，再关 streaming 并落盘。
+                    //    否则 collect 在 streaming=false 的瞬间用「还没写入最终内容」的
+                    //    磁盘快照覆盖 current —— 这正是 AI 输出末尾被收回的真因。
+                    finalizing = true
+                    streaming = false
+                    c.updated = System.currentTimeMillis()
+                    persist()
+                    refreshUi(c, force = true)
+                    kotlinx.coroutines.delay(120)   // 等 DataStore 落盘完成
+                    finalizing = false
+                    stopRequested = false           // 复位：下一轮从干净状态开始
+                    // 自动故障转移（SeltranMultiProviderRepository.getNextProvider）：本次失败且未产出内容 → 切到下一个健康提供商并重试一次
+                    if (!stopped && allowFailover && ai.isError && ai.content.startsWith("请求失败") && ai.toolCalls.isEmpty()) {
+                        val candidate = failoverCandidate(config.url)
+                        if (candidate != null) {
+                            c.messages.remove(ai)
+                            val prev = config
+                            saveSeltranConfig(seltranConfig.copy(
+                                provider = candidate.providerType.name,
+                                baseUrl = candidate.baseUrl,
+                                apiKey = candidate.apiKey,
+                                model = candidate.defaultModel.ifBlank { prev.model },
+                            ))
+                            _toast.value = "「${prev.model}」请求失败，已自动切换到「${candidate.name}」重试"
+                            request(c, history, allowFailover = false)
+                        }
+                    } else if (!stopped && !ai.isError && ai.content.isNotBlank()) {
+                        markProfile(config.url, ok = true)
+                        if (canAutoTitle) autoTitle(c)
+                        // 人格自动进化（v1.9.50）：一轮成功对话后，累加轮数并按节流条件决定是否回头沉淀。
+                        // 放在成功分支里 —— 失败/中断的对话没有沉淀价值，只会污染人格画像。
+                        runCatching { afterTurnSoulMaintenance(c, effCfg) }
+                    }
                 }
             }
         }

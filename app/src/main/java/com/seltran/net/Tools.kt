@@ -113,29 +113,35 @@ object Tools {
             put("function", buildJsonObject {
                 put("name", "seltranshell")
                 put("description",
-                    "SeltranShell：在 App 进程内直接调用 Android 系统接口的 shell（不 fork 进程、不需要 root 或 adb、不联网）。" +
-                    "能读写 sysprop 与 settings 三表、dumpsys 任意服务、直接 transact 任意 binder 方法、反射调 framework、" +
-                    "注入 input 事件、改分辨率/亮度/夜间模式、查权限与 AppOps、强停/启停/授权应用、查电池/温度/传感器/存储/网络/显示。" +
+                    "SeltranShell：能直接操作 Android 系统本身的 shell（不 fork 进程、不联网）。" +
+                    "三档能力，按需选：① action=run 进程内直调 Binder/AIDL（身份=本 App，看到的权限边界是真的，" +
+                    "但 signature 级权限必被拒）；② action=exec 借 Shizuku / root / 无线调试 ADB 以 shell(2000) 或 root(0) " +
+                    "身份跑真正的 shell 命令（要把事做成时用）；③ action=priv 查提权通道状态 / 补授宿主权限 / 权限自检。" +
+                    "run 能读写 sysprop 与 settings 三表、dumpsys 任意服务、transact 任意 binder 方法、反射调 framework、" +
+                    "注入 input、改分辨率/亮度/夜间模式、查权限与 AppOps、强停/启停/授权应用、查电池/温度/传感器/存储/网络/显示。" +
                     "与 linux 工具分工：linux 管文件与脚本（Alpine），本工具管 Android 系统本身。" +
-                    "参数不确定时先 action=help（name=命令名）拿完整用法；不确定有哪些命令用 action=list。" +
-                    "部分命令需要 signature 权限，普通 App 拿不到，会如实返回因 UID 被拒——这时要告诉用户此路不通，不要假装成功。")
+                    "遇到 SecurityException / permission denied **不要反复改参数重试**：先 priv channels 看通道，有通道就改用 exec。")
                 put("parameters", buildJsonObject {
                     put("type", "object")
                     put("properties", buildJsonObject {
                         put("action", buildJsonObject {
                             put("type", "string")
-                            put("description", "run=执行命令（默认）/ help=取某条命令完整用法 / list=列出全部命令")
+                            put("description",
+                                "run=执行引擎命令（默认）/ exec=经提权通道执行 shell 命令 / priv=通道与权限 / " +
+                                "help=取某条命令完整用法 / list=列出全部命令")
                         })
                         put("command", buildJsonObject {
                             put("type", "string")
                             put("description",
-                                "run 时的命令行，与服务端命令同源，如 `sysinfo`、`settings get global adb_enabled`、" +
-                                "`binder methods power`、`dumpsys battery`、`cmd package list packages`。" +
-                                "支持引号、`|` 管道与 `;` 串联。不要用 watch / propwatch / death（长驻命令，会被拒绝）。")
+                                "run：引擎命令行，如 `sysinfo`、`settings get global adb_enabled`、`dumpsys battery`。" +
+                                "exec：真正的 shell 命令行，如 `id`、`ls -l /data/local/tmp`、`pm list packages -3`。" +
+                                "都支持引号与 `|` 管道、`;` 串联。不要用 watch / propwatch / death（长驻命令，会被拒绝）。")
                         })
                         put("name", buildJsonObject {
                             put("type", "string")
-                            put("description", "help 时的命令名，如 sysprop、settings、binder、cmd")
+                            put("description",
+                                "help 时=命令名（如 settings、binder、cmd）；" +
+                                "priv 时=子命令：channels（通道状态）/ grant（补授宿主权限）/ perms（权限现状）/ check（自检）")
                         })
                     })
                     put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("action")) })
@@ -168,8 +174,8 @@ object Tools {
                 "随机数（$min~$max）：${(min..max).random()}"
             }
             "linux" -> LinuxTool.run(str("action") ?: "run", str("command"), num("timeout_secs"))
-            // SeltranShell：系统接口 shell（进程内直调 Binder/AIDL）。
-            // 三个动作都要兜住参数缺失 —— 直接把 null 传下去会变成整条工具调用崩掉。
+            // SeltranShell：系统接口 shell（进程内直调 Binder/AIDL）+ 提权通道（Shizuku/root/无线ADB）。
+            // 五个动作都要兜住参数缺失 —— 直接把 null 传下去会变成整条工具调用崩掉。
             "seltranshell" -> when (val act = (str("action") ?: "run").lowercase()) {
                 "list" -> runCatching {
                     com.seltran.shell.kit.SeltranShellEngine.commandList()
@@ -186,7 +192,27 @@ object Tools {
                     if (c.isNullOrBlank()) "run 需要 command，如 command=\"sysprop get ro.build.version.release\""
                     else com.seltran.shell.kit.SeltranShellEngine.runForAi(c)
                 }
-                else -> "未知 action：$act（可用 run / help / list）"
+                // 以 shell(2000)/root(0) 身份执行：进程内命令被 uid 拒时的正路
+                "exec" -> {
+                    val c = str("command")
+                    if (c.isNullOrBlank()) "exec 需要 command，如 command=\"id\" 或 command=\"ls -l /data/local/tmp\""
+                    else com.seltran.shell.kit.SeltranShellEngine.execPrivilegedForAi(c)
+                }
+                "priv" -> when (val sub = (str("name") ?: "channels").lowercase()) {
+                    "channels", "status" -> com.seltran.shell.kit.SeltranShellEngine.privilegeStatusForAi()
+                    "grant" -> com.seltran.shell.kit.SeltranShellEngine.grantHostForAi()
+                    "perms", "perm" -> com.seltran.shell.kit.SeltranShellEngine.hostPermissions()
+                        .joinToString("\n") { r ->
+                            (if (r.granted) "✔ " else "✘ ") + r.short + "  [" + r.how + "]" +
+                                if (!r.granted && r.note.isNotBlank()) " — " + r.note else ""
+                        }.ifBlank { "未取到权限表（Context 未注入）" }
+                    "check" -> com.seltran.shell.kit.SeltranShellEngine.selfCheck()
+                        .joinToString("\n") { p ->
+                            (if (p.ok) "✔ " else "✘ ") + p.what + if (p.detail.isNotBlank()) " — " + p.detail else ""
+                        }.ifBlank { "自检未返回结果" }
+                    else -> "未知 priv 子命令：$sub（可用 channels / grant / perms / check）"
+                }
+                else -> "未知 action：$act（可用 run / exec / priv / help / list）"
             }
             "web_search" -> WebSearch.search(
                 str("query") ?: throw IllegalArgumentException("缺少 query"),

@@ -108,6 +108,10 @@ public class Shell {
         CmdsMeta.register(this);
         CmdsUtil.register(this);
         CmdsStore.register(this);
+        // 提权接线（本项目自加，非上游移植）：exec / priv。
+        // 放在最后注册 —— 名字与上游命令表不冲突，但保持"先上游、后本项目"的顺序，
+        // 便于日后与上游逐条比对时一眼看出多了哪两条。
+        CmdPriv.register(this);
     }
 
     /**

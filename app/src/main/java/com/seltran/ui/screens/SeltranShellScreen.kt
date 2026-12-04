@@ -68,6 +68,8 @@ private val QUICK = listOf(
     "battery",
     "display",
     "binder ifaces",
+    "exec id",
+    "priv",
     "help",
 )
 
@@ -78,6 +80,15 @@ fun SeltranShellScreen(onBack: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var cmdCount by remember { mutableStateOf(0) }
     var initErr by remember { mutableStateOf<String?>(null) }
+    // 提权通道状态：这一页必须让用户一眼看到"现在是以什么身份在跑"。
+    // null = 还在探测；否则是五条通道各自的结果。
+    var channels by remember { mutableStateOf<List<com.seltran.shell.ShellPrivilege.Channel>?>(null) }
+    var granting by remember { mutableStateOf(false) }
+    var grantMsg by remember { mutableStateOf<String?>(null) }
+    // Shizuku 是最常用的那条通道（装了就能用，不用配对）。这里单独取一次「在跑 / 已授权」，
+    // 是为了在没有通道时能**就地**发起授权 —— 否则用户要退出这一页、进设置、找 Shizuku 卡片，
+    // 中途就放弃了，最后以为是 shell 坏了。
+    var shizukuState by remember { mutableStateOf(0) }   // 0=未知 1=未运行 2=已运行未授权 3=已授权
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
 
@@ -88,10 +99,41 @@ fun SeltranShellScreen(onBack: () -> Unit) {
         }
         cmdCount = n.size
         initErr = SeltranShellEngine.lastInitError
+        channels = withContext(Dispatchers.IO) { SeltranShellEngine.privilegeChannels() }
+        shizukuState = withContext(Dispatchers.IO) {
+            when {
+                !com.seltran.net.ShizukuBridge.available() -> 1
+                !com.seltran.net.ShizukuBridge.granted() -> 2
+                else -> 3
+            }
+        }
     }
     LaunchedEffect(entries.size) {
         // scrollTo 而非 animate：动画会连续重组抢主线程（终端页踩过这个坑）
         scroll.scrollTo(scroll.maxValue)
+    }
+
+    fun refreshChannels() {
+        scope.launch {
+            channels = withContext(Dispatchers.IO) { SeltranShellEngine.privilegeChannels() }
+            shizukuState = withContext(Dispatchers.IO) {
+                when {
+                    !com.seltran.net.ShizukuBridge.available() -> 1
+                    !com.seltran.net.ShizukuBridge.granted() -> 2
+                    else -> 3
+                }
+            }
+        }
+    }
+
+    /** 就地发起 Shizuku 授权（弹 Shizuku 自己的确认框），结果回来后刷新通道。 */
+    fun requestShizuku() {
+        runCatching {
+            com.seltran.net.ShizukuBridge.request { ok ->
+                grantMsg = if (ok) "Shizuku 已授权" else "Shizuku 授权被拒绝"
+                refreshChannels()
+            }
+        }.onFailure { grantMsg = "发起 Shizuku 授权失败：${it.message}" }
     }
 
     fun run(cmd: String) {
@@ -108,9 +150,32 @@ fun SeltranShellScreen(onBack: () -> Unit) {
         }
     }
 
+    /** 一键补授宿主权限（DUMP / WRITE_SECURE_SETTINGS / READ_LOGS + 两个 appops）。 */
+    fun grantHost() {
+        if (granting) return
+        granting = true
+        grantMsg = null
+        scope.launch {
+            val rows = withContext(Dispatchers.IO) { SeltranShellEngine.grantHostPermissions() }
+            granting = false
+            grantMsg = if (rows.isEmpty()) "没有可补授的权限（或缺 Context）"
+            else {
+                val ok = rows.count { it.ok }
+                val bad = rows.filterNot { it.ok }
+                if (bad.isEmpty()) "宿主权限已补齐（$ok 项）"
+                else "补齐 $ok 项；${bad.size} 项失败：" + bad.joinToString("、") { it.name }
+            }
+            refreshChannels()
+        }
+    }
+
     BackHandler { onBack() }
 
-    Column(Modifier.fillMaxSize().background(ShTheme.Bg)) {
+    // 🔴 这一页由 MainActivity 直接挂在路由栈上，外面**没有** Scaffold 帮忙吃 inset：
+    //    之前只写了 fillMaxSize()，顶栏被状态栏压住、命令输入行被导航栏/输入法盖住。
+    //    safeDrawing = 状态栏 ∪ 导航栏 ∪ 刘海 ∪ 输入法，逐边取最大值，
+    //    既能露出顶栏，也能让输入行随着键盘一起抬起来（看到自己在打什么）。
+    Column(Modifier.fillMaxSize().background(ShTheme.Bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
 
         // ---------- 顶栏 ----------
         Row(
@@ -128,7 +193,13 @@ fun SeltranShellScreen(onBack: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text("SeltranShell", fontSize = 14.sp, color = ShTheme.Fg, fontFamily = Mono, fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (cmdCount > 0) "$cmdCount 条命令 · 进程内直调系统接口" else "系统接口 shell · 无需 root / adb",
+                    when {
+                        cmdCount > 0 -> {
+                            val n = channels?.count { it.ready } ?: 0
+                            "$cmdCount 条命令 · " + if (n > 0) "提权通道 $n 条" else "仅本 App 身份"
+                        }
+                        else -> "系统接口 shell · 无需 root / adb"
+                    },
                     fontSize = 10.sp, color = ShTheme.Dim, fontFamily = FontCJK,
                 )
             }
@@ -157,6 +228,25 @@ fun SeltranShellScreen(onBack: () -> Unit) {
                 },
             )
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(ShTheme.Line))
+
+        // ---------- 提权通道条 ----------
+        // 这一条是「SeltranShell 到底以什么身份在跑」的唯一可视答案。
+        // 没有它，用户看到 `dumpsys` 报 SecurityException 只会以为功能是坏的 ——
+        // 实际是缺一条通道或一项权限，而这里能直接点着修。
+        PrivStrip(
+            channels = channels,
+            granting = granting,
+            grantMsg = grantMsg,
+            busy = busy,
+            shizukuState = shizukuState,
+            onRefresh = { refreshChannels() },
+            onGrant = { grantHost() },
+            onShowPriv = { run("priv") },
+            onShowChannels = { run("priv status") },
+            onSelfCheck = { run("priv check") },
+            onRequestShizuku = { requestShizuku() },
+        )
         Box(Modifier.fillMaxWidth().height(1.dp).background(ShTheme.Line))
 
         // ---------- 输出区 ----------
@@ -271,6 +361,134 @@ fun SeltranShellScreen(onBack: () -> Unit) {
     }
 }
 
+/**
+ * 提权通道条。
+ *
+ * 三条信息必须同时可见，否则用户/模型都没法判断"下一步该做什么"：
+ *  ① **哪些通道活着**（Shizuku / root / 无线ADB / 常驻 / USB）—— 任一条就够，不用同时开；
+ *  ② **哪些宿主权限还缺**（`priv perms` 里那几项 signature|development）—— 能一键补；
+ *  ③ **补授结果**（逐条成败，绝不糊成"已完成"）。
+ *
+ * 通道这里只画名字 + 亮/暗，不画详细原因 —— 详细原因 `priv status` 会打在输出区，
+ * 一屏里塞五行解释会把命令输出挤没。
+ */
+@Composable
+private fun PrivStrip(
+    channels: List<com.seltran.shell.ShellPrivilege.Channel>?,
+    granting: Boolean,
+    grantMsg: String?,
+    busy: Boolean,
+    /** 0=未知 1=未运行 2=已运行未授权 3=已授权 */
+    shizukuState: Int,
+    onRefresh: () -> Unit,
+    onGrant: () -> Unit,
+    onShowPriv: () -> Unit,
+    onShowChannels: () -> Unit,
+    onSelfCheck: () -> Unit,
+    onRequestShizuku: () -> Unit,
+) {
+    val anyReady = channels?.any { it.ready } == true
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(ShTheme.Bar)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "通道",
+                fontSize = 10.sp, color = ShTheme.Dim, fontFamily = FontCJK,
+            )
+            Spacer(Modifier.width(6.dp))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                if (channels == null) {
+                    Text("探测中…", fontSize = 10.sp, color = ShTheme.Dim, fontFamily = Mono)
+                } else {
+                    channels.forEach { c ->
+                        Text(
+                            (if (c.ready) "✔ " else "· ") + c.short,
+                            fontSize = 10.5.sp,
+                            fontFamily = Mono,
+                            color = if (c.ready) ShTheme.Ok else ShTheme.Dim,
+                            modifier = Modifier
+                                .clickable(enabled = !busy) { onShowChannels() }
+                                .padding(horizontal = 5.dp, vertical = 6.dp)
+                                .semantics { contentDescription = c.label + "：" + c.detail },
+                        )
+                    }
+                }
+            }
+            Text(
+                if (anyReady) "提权就绪" else "无通道",
+                fontSize = 9.5.sp, fontFamily = Mono,
+                color = if (anyReady) ShTheme.Ok else ShTheme.Err,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // Shizuku 未授权时把「去授权」直接摆在这里 —— 它是最省事的一条通道
+            // （不需要配对、不需要数据线、不需要 root），摆得越近越可能被真的用上。
+            if (shizukuState == 2) {
+                Text(
+                    "授权 Shizuku",
+                    fontSize = 10.5.sp, fontFamily = FontCJK, fontWeight = FontWeight.SemiBold,
+                    color = ShTheme.Ok,
+                    modifier = Modifier
+                        .clickable(enabled = !busy) { onRequestShizuku() }
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                        .semantics { contentDescription = "发起 Shizuku 授权" },
+                )
+            }
+            Text(
+                when {
+                    granting -> "补授中…"
+                    busy -> "执行中"
+                    else -> "补授权限"
+                },
+                fontSize = 10.5.sp, fontFamily = FontCJK, fontWeight = FontWeight.SemiBold,
+                color = if (granting || !anyReady) ShTheme.Dim else ShTheme.KeyFg,
+                modifier = Modifier
+                    .clickable(enabled = !granting && !busy && anyReady) { onGrant() }
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .semantics { contentDescription = "补授宿主权限" },
+            )
+            Text(
+                "刷新",
+                fontSize = 10.5.sp, fontFamily = FontCJK, color = ShTheme.KeyFg,
+                modifier = Modifier
+                    .clickable(enabled = !busy) { onRefresh() }
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .semantics { contentDescription = "刷新通道状态" },
+            )
+            Text(
+                "priv",
+                fontSize = 10.5.sp, fontFamily = Mono, color = ShTheme.KeyFg,
+                modifier = Modifier
+                    .clickable(enabled = !busy) { onShowPriv() }
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .semantics { contentDescription = "查看通道与权限" },
+            )
+            Text(
+                "自检",
+                fontSize = 10.5.sp, fontFamily = FontCJK, color = ShTheme.KeyFg,
+                modifier = Modifier
+                    .clickable(enabled = !busy) { onSelfCheck() }
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .semantics { contentDescription = "权限自检" },
+            )
+            Spacer(Modifier.weight(1f))
+        }
+        grantMsg?.let {
+            Text(
+                it,
+                fontSize = 10.sp, fontFamily = FontCJK, lineHeight = 14.sp,
+                color = if (it.contains("失败")) ShTheme.Err else ShTheme.Ok,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
 /** 首屏说明：直接讲清"这一页不是 Linux 终端"，否则用户会拿两套命令互相试。 */
 private fun motd(): String = """
     SeltranShell —— 直接调用 Android 系统接口，不 fork 进程、不需要 root 或 adb。
@@ -283,6 +501,13 @@ private fun motd(): String = """
       binder methods power    列出 IPowerManager 全部方法
       dumpsys power           直接 dump 服务
       hidden status           隐藏 API 解除状态
+
+    需要更高身份时（看上面「通道」条，任一条亮着就可用）：
+      exec id                 以 shell(2000) 或 root(0) 身份跑真正的命令
+      exec ls -l /data/local/tmp
+      priv                    通道状态 / 补授权限 / 权限自检
+      priv grant              补授 DUMP、WRITE_SECURE_SETTINGS、READ_LOGS…
+      priv perms              宿主权限现状（含"补不了"的那几项）
 
     help                    全部命令
     help <命令>              某条命令的完整用法

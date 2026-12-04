@@ -155,7 +155,24 @@ object SeltranShellEngine {
                 r.output.takeLast(half)
         }
         val status = if (r.ok) "成功" else "失败"
-        return "$status：`$cmd`\n$body"
+        // 权限被 uid 拒是**最容易误判**的一种失败：模型常把它当成"命令写错了"反复改参数。
+        // 这里直接把它翻译成下一步该做什么（要么 exec 走通道，要么 priv grant 补权限）。
+        val hint = if (!r.ok && looksLikeUidDenial(r.output)) {
+            "\n\n[提示] 这是被本 App 的 uid 拒绝的（不是参数写错）。两条出路：\n" +
+                "  1) 用 `exec <同一件事的 shell 命令>` 借 Shizuku / root / 无线调试 ADB 以 shell 身份执行；\n" +
+                "  2) 用 `priv grant` 补授宿主权限（DUMP / WRITE_SECURE_SETTINGS / READ_LOGS 等），补完再跑一次。\n" +
+                "  当前通道：" + com.seltran.shell.ShellPrivilege.describe()
+        } else ""
+        return "$status：`$cmd`\n$body$hint"
+    }
+
+    /** 输出像不像「权限不够」。只认那几种真会出现的字样，不做宽泛的 contains。 */
+    private fun looksLikeUidDenial(out: String): Boolean {
+        val s = out.lowercase()
+        return s.contains("securityexception") ||
+            s.contains("permission denied") ||
+            s.contains("requires android.permission") ||
+            (s.contains("neither user") && s.contains("nor current process has"))
     }
 
     /** 命令清单（名称 + 一句话说明）。首次调用会初始化引擎，请放在后台线程。 */
@@ -184,6 +201,91 @@ object SeltranShellEngine {
         }
     }
 
+    // ════════════════════════════════════════════════════════════════
+    // 提权接线（Shizuku / root / 无线调试 ADB / 常驻服务）
+    // ════════════════════════════════════════════════════════════════
+
+    /**
+     * 五条提权通道的现状。**阻塞**（含回环 connect 与 su 探测），只能在工作线程调用。
+     */
+    fun privilegeChannels(): List<com.seltran.shell.ShellPrivilege.Channel> =
+        com.seltran.shell.ShellPrivilege.channels()
+
+    /** 一行摘要：`Shizuku + 无线ADB 可用` / `无可用特权通道`。 */
+    fun privilegeSummary(): String = com.seltran.shell.ShellPrivilege.describe()
+
+    /** 宿主权限现状（一条一条，含补不了的那些）。 */
+    fun hostPermissions(): List<com.seltran.shell.ShellPrivilege.PermRow> {
+        val ctx = appCtx ?: return emptyList()
+        return com.seltran.shell.ShellPrivilege.hostPermissions(ctx)
+    }
+
+    /** 经通道补授宿主权限；逐条回传成败。阻塞（跨进程 IPC），工作线程调用。 */
+    fun grantHostPermissions(): List<com.seltran.shell.ShellPrivilege.GrantResult> {
+        val ctx = appCtx ?: return emptyList()
+        return com.seltran.shell.ShellPrivilege.grantHost(ctx)
+    }
+
+    /** 进程内自检：哪几项权限实际被 uid 拦住。阻塞，工作线程调用。 */
+    fun selfCheck(): List<com.seltran.shell.ShellPrivilege.Probe> =
+        com.seltran.shell.ShellPrivilege.selfCheck()
+
+    /**
+     * AI 侧：以通道身份执行一条 shell 命令。
+     *
+     * 与 [runForAi] 的区别只在**身份**：这里是 shell(2000)/root(0)，那边是本 App uid。
+     * 输出里必须带上实际跑成的通道名 —— 同一个 `rm` 在 uid 2000 与 uid 0 下结论不同，
+     * 谎报身份会让人误判权限边界。
+     */
+    fun execPrivilegedForAi(cmd: String): String {
+        val c = cmd.trim()
+        if (c.isEmpty()) return "错误：命令为空。"
+        val r = com.seltran.shell.ShellPrivilege.exec(c)
+        return if (r.ok) {
+            val body = if (r.output.length <= MAX_AI_CHARS) r.output else {
+                val half = MAX_AI_CHARS / 2
+                r.output.take(half) + "\n\n…[中间省略 ${r.output.length - MAX_AI_CHARS} 字符]…\n\n" + r.output.takeLast(half)
+            }
+            "成功：`$c`（通道：${r.via}）\n$body"
+        } else {
+            "失败：`$c`（没有任何特权通道能执行）\n" + r.output
+        }
+    }
+
+    /** AI 侧：通道状态文本。 */
+    fun privilegeStatusForAi(): String {
+        val rows = privilegeChannels()
+        if (rows.isEmpty()) return "通道探测失败（可能是 su 探测或 Shizuku 未安装导致的异常，详见 logcat）"
+        return buildString {
+            append("提权通道（任意一条可用即可，不需要同时开）：\n")
+            rows.forEach { c ->
+                append(if (c.ready) "✔ " else "· ").append(c.label)
+                append("：").append(if (c.ready) "可用" else "不可用")
+                append(" — ").append(c.detail).append('\n')
+            }
+            append("\n当前：").append(privilegeSummary())
+        }.trimEnd()
+    }
+
+    /** AI 侧：补授宿主权限。 */
+    fun grantHostForAi(): String {
+        if (!com.seltran.shell.ShellPrivilege.hasAny()) {
+            return "没有任何提权通道，无法补授。\n" + com.seltran.shell.ShellPrivilege.hint()
+        }
+        val rows = grantHostPermissions()
+        if (rows.isEmpty()) return "未注入 Context 或没有可补权限"
+        val ok = rows.filter { it.ok }
+        val bad = rows.filterNot { it.ok }
+        return buildString {
+            append("宿主权限补授：成功 ").append(ok.size).append(" 项")
+            if (ok.isNotEmpty()) append("（").append(ok.joinToString { it.name }).append("）")
+            if (bad.isNotEmpty()) {
+                append("；失败 ").append(bad.size).append(" 项：")
+                bad.forEach { append("\n  · ").append(it.name).append(" — ").append(it.detail) }
+            }
+        }
+    }
+
     /** 历史（最近 200 条，持久化在 prefs）。 */
     fun history(): List<String> {
         val s = ensure() ?: return emptyList()
@@ -207,7 +309,7 @@ object SeltranShellEngine {
     fun promptSection(): String {
         val names = shell?.commands()?.values?.map { it.name() }.orEmpty()
         return buildString {
-            append("【SeltranShell 系统能力】工具名 seltranshell，动作 run / help / list。")
+            append("【SeltranShell 系统能力】工具名 seltranshell，动作 run / help / list / exec / priv。")
             append("它在 App 进程内直接调 Android Binder/AIDL，不 fork 进程、不需要 root 或 adb：")
             append("读写 sysprop、settings 三表、dumpsys 任意服务、直接 transact 任意 binder 方法、")
             append("反射调 framework、注入 input 事件、改分辨率/亮度/夜间模式、查权限与 AppOps、")
@@ -216,8 +318,17 @@ object SeltranShellEngine {
             append("seltranshell 管 Android 系统本身。问「现在什么设置 / 哪个服务 / 什么权限」用 seltranshell；")
             append("问「算一下 / 处理文件 / 跑脚本」用 linux。")
             append("\n- 参数拿不准先 seltranshell help <命令>；不确定有哪些命令用 list。")
-            append("\n- 部分命令需要 signature 级权限，普通 App 声明了也拿不到，会如实返回因 UID 被拒 —— ")
-            append("这时要告诉用户这条路走不通，不要换个说法假装成功。")
+            append("\n- 三条通道，按需选，别乱用：")
+            append("\n  ① action=run（默认）：进程内直调，身份 = 本 App。**看到的权限边界是真的**，")
+            append("但 signature 级权限（DUMP / WRITE_SECURE_SETTINGS / READ_LOGS）必然被拒。")
+            append("\n  ② action=exec：借 Shizuku / root / 无线调试 ADB，以 shell(2000) 或 root(0) 身份")
+            append("跑真正的 shell 命令。要把事**做成**（改安全设置、logcat、动别的应用、读别人私有目录）用它；")
+            append("返回里会写明实际是哪条通道跑成的，转述时不要省略。")
+            append("\n  ③ action=priv：子命令 channels（看通道状态）/ grant（补授宿主权限）/ perms（权限现状）/ check（自检）。")
+            append("\n- 遇到「SecurityException / permission denied / neither user … nor current process has …」，")
+            append("**不要反复改参数重试**。先 action=priv name=channels 看有没有通道：有 → 改用 exec；")
+            append("没有 → 直接告诉用户需要打开哪一条（Shizuku 授权 / 无线调试配对 / root），")
+            append("并说明这是他设备侧要开的东西，不是 App 的问题。")
             append("\n- 不要用 seltranshell 跑 watch / propwatch / death：它们是长驻命令，会被拒绝。")
             if (names.isNotEmpty()) {
                 append("\n- 已注册命令：").append(names.joinToString(" "))

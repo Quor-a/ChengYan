@@ -143,6 +143,17 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
     ) {
     Scaffold(
         containerColor = Color.Transparent,
+        // 🔴 键盘必须把整块内容顶上去，否则输入框被输入法盖住 —— 用户看不到自己正在打的字。
+        //    根因有两层，缺一不可：
+        //    ① Manifest 里虽然有 adjustResize，但 MainActivity 调了
+        //       `setDecorFitsSystemWindows(window, false)`（全屏磨砂底要铺到系统栏下面）。
+        //       一旦进入 edge-to-edge，**窗口就不再为输入法缩小**，adjustResize 实际失效；
+        //    ② Scaffold 默认的 contentWindowInsets 只有 systemBars，不含 ime。
+        //    所以这里换成 safeDrawing（= systemBars ∪ displayCutout ∪ ime，逐边取最大值）。
+        //    用 union 而不是 `padding(pad).imePadding()`：后者会把导航栏高度和键盘高度**相加**，
+        //    键盘上方凭空多出一条 48dp 的空隙。取最大值才是对的。
+        //    ime 这条 insets 能收到，靠的正是 ① 里的 edge-to-edge（窗口不再被裁，系统改发 inset）。
+        contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
                 title = {
@@ -742,6 +753,18 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
         val now = System.currentTimeMillis()
         if (vm.streaming && now - lastFollowScrollMs < 120) return@LaunchedEffect
         lastFollowScrollMs = now
+        val n = listState.layoutInfo.totalItemsCount
+        if (n > 0) listState.scrollToItem(n - 1, SCROLL_BOTTOM_OFFSET)
+    }
+
+    // 键盘弹起 / 收起会把列表**视口高度**改掉，但 LazyColumn 锚定的仍是原来那个首可见项
+    // → 最后一条消息会被顶出视野（正是用户说的"换了键盘就看不见了"）。
+    // 这里的 keys 与上面那条贴底效果不重合（那条只认消息变化），所以必须单独跟一次 ime。
+    val imeBottom = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
+    LaunchedEffect(imeBottom > 0) {
+        if (imeBottom <= 0 || !autoFollow.value || msgs.isEmpty()) return@LaunchedEffect
+        // 等 insets 把新高度量完再贴底，否则量到的是旧视口、算了也白算
+        kotlinx.coroutines.delay(80)
         val n = listState.layoutInfo.totalItemsCount
         if (n > 0) listState.scrollToItem(n - 1, SCROLL_BOTTOM_OFFSET)
     }

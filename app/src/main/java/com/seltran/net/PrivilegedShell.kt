@@ -112,56 +112,90 @@ object PrivilegedShell {
     // ---------- 执行 ----------
 
     /**
-     * 任一通道执行 shell 命令（阻塞，需后台线程）。
+     * 一次特权执行的完整结果（含**是哪条通道跑成的**）。
+     *
+     * 为什么需要回传通道：SeltranShell 的 `exec` 命令要把「这条命令是以 shell 还是 root
+     * 身份跑的」如实告诉用户/模型 —— 同一个 `rm` 在 uid 2000 和 uid 0 下结果可能不一样，
+     * 谎报身份会让人误判权限边界。
+     */
+    data class ExecOut(
+        val ok: Boolean,
+        val via: Kind?,
+        val text: String,
+        val errors: List<String>,
+    )
+
+    /**
+     * 任一通道执行 shell 命令（阻塞，需后台线程），并记录服务本次的通道。
      *
      * 逐个尝试；**空输出也算成功**（很多命令本就无输出），只看是否抛异常。
      */
-    fun execBlocking(cmd: String, timeoutMs: Long = 30_000): String {
+    fun execTagged(cmd: String, timeoutMs: Long = 30_000): ExecOut {
         val errors = mutableListOf<String>()
         val ctx: Context = SeltranApp.instance
 
         // ⓪ 常驻特权服务（Starter）：唯一「与 adb 无关」的通道，
         //    关 Wi-Fi / 关无线调试 / 拔线之后仍然可用，优先级最高。
         if (runCatching { AdbBootstrap.alive() }.getOrDefault(false)) {
-            runCatching { AdbBootstrap.exec(cmd, timeoutMs) }.getOrNull()?.let { out ->
-                val rc = AdbBootstrap.exitCodeOf(out)
-                if (rc == 0 || !out.startsWith("ERR ")) return AdbBootstrap.stripExit(out)
-                errors += "常驻服务(rc=$rc): " + AdbBootstrap.stripExit(out).take(120)
-            } ?: errors.add("常驻服务调用失败（可能已被系统回收）")
+            val raw = runCatching { AdbBootstrap.exec(cmd, timeoutMs) }.getOrNull()
+            if (raw != null) {
+                val rc = AdbBootstrap.exitCodeOf(raw)
+                if (rc == 0 || !raw.startsWith("ERR ")) {
+                    return ExecOut(true, Kind.STARTER, AdbBootstrap.stripExit(raw), errors)
+                }
+                errors += "常驻服务(rc=$rc): " + AdbBootstrap.stripExit(raw).take(120)
+            } else {
+                errors += "常驻服务调用失败（可能已被系统回收）"
+            }
         }
 
         // ① Shizuku：AIDL 特权服务优先（能跑长命令），退 newProcess
         if (canUseShizukuExec()) {
             ShizukuUserService.service()?.let { svc ->
-                runCatching { svc.execTimed(cmd, timeoutMs) }.getOrNull()?.let { out ->
-                    if (!out.startsWith("ERR ")) return out
+                val out = runCatching { svc.execTimed(cmd, timeoutMs) }.getOrNull()
+                if (out != null) {
+                    if (!out.startsWith("ERR ")) return ExecOut(true, Kind.SHIZUKU, out, errors)
                     errors += "Shizuku(AIDL): $out"
                 }
             }
-            runCatching { ShizukuBridge.exec(cmd, timeoutMs) }.getOrNull()?.let { return it }
-                ?: errors.add("Shizuku(newProcess) 调用失败")
+            val out = runCatching { ShizukuBridge.exec(cmd, timeoutMs) }.getOrNull()
+            if (out != null) return ExecOut(true, Kind.SHIZUKU, out, errors)
+            errors += "Shizuku(newProcess) 调用失败"
         }
 
         // ② Root
-        runCatching { RootBridge.exec(cmd, timeoutMs) }.getOrNull()?.let { return it }
+        runCatching { RootBridge.exec(cmd, timeoutMs) }.getOrNull()
+            ?.let { return ExecOut(true, Kind.ROOT, it, errors) }
 
         // ③ 无线 ADB
         if (runCatching { AdbManager.connected() }.getOrDefault(false)) {
-            runCatching {
-                val out = kotlinx.coroutines.runBlocking { AdbManager.shell(ctx, cmd) }
-                return out
-            }.onFailure { errors += "无线ADB: ${it.message}" }
+            val out = runCatching { kotlinx.coroutines.runBlocking { AdbManager.shell(ctx, cmd) } }
+                .getOrNull()
+            if (out != null) return ExecOut(true, Kind.WIRELESS_ADB, out, errors)
+            errors += "无线ADB: 调用失败"
         }
 
         // ④ USB ADB
         if (runCatching { UsbAdbManager.connected }.getOrDefault(false)) {
-            runCatching { return UsbAdbManager.shell(cmd, timeoutMs) }
-                .onFailure { errors += "USB: ${it.message}" }
+            val out = runCatching { UsbAdbManager.shell(cmd, timeoutMs) }.getOrNull()
+            if (out != null) return ExecOut(true, Kind.USB_ADB, out, errors)
+            errors += "USB: 调用失败"
         }
 
+        return ExecOut(false, null, "", errors)
+    }
+
+    /**
+     * 任一通道执行 shell 命令（阻塞，需后台线程）。
+     *
+     * 逐个尝试；**空输出也算成功**（很多命令本就无输出），只看是否抛异常。
+     */
+    fun execBlocking(cmd: String, timeoutMs: Long = 30_000): String {
+        val r = execTagged(cmd, timeoutMs)
+        if (r.ok) return r.text
         throw IllegalStateException(
-            if (errors.isEmpty()) hint()
-            else "命令执行失败（所有已开通道都没成功）：\n" + errors.joinToString("\n") + "\n\n" + hint()
+            if (r.errors.isEmpty()) hint()
+            else "命令执行失败（所有已开通道都没成功）：\n" + r.errors.joinToString("\n") + "\n\n" + hint()
         )
     }
 

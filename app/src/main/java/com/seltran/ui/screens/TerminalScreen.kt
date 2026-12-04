@@ -126,8 +126,13 @@ fun TerminalScreen(onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .background(TermTheme.Bg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            // 🔴 用 safeDrawing 一次吃掉「状态栏 + 导航栏 + 输入法」三边，逐边取最大值。
+            //    原来是 statusBarsPadding() + navigationBarsPadding() 两条拼着写：
+            //    屏是 edge-to-edge 的（MainActivity setDecorFitsSystemWindows(false)），
+            //    窗口不会为输入法缩小，所以键盘一起来就把下面这行命令输入框整个盖住。
+            //    再叠一个 imePadding() 也不行：那会和 navigationBarsPadding 相加，
+            //    键盘上方多出一条按钮栏高度的空白。
+            .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         // ---------- 标题行：真实终端标签页形态 ----------
         Row(
