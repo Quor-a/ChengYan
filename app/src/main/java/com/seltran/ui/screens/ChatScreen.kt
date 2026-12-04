@@ -1189,9 +1189,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
     val skillOn = skillSel.size
 
     // 🔴 系统返回键也必须逐层退：以前在分类页按返回直接把整个选择器关掉。
-    BackHandler(enabled = subPage != null || cat != null) {
-        if (subPage != null) subPage = null else { cat = null; q = "" }
-    }
+    BackHandler(enabled = cat != null && subPage == null) { cat = null; q = "" }
 
     GlassSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
@@ -1204,7 +1202,11 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                         modifier = Modifier
                             .size(28.dp)
                             .then(Modifier.pressable({
-                                if (subPage != null) subPage = null else { cat = null; q = "" }
+                                if (subPage != null) {
+                                    subPage = null
+                                    skills = vm.allSkills()
+                                    skillSel = vm.current?.selectedSkills.orEmpty().toSet()
+                                } else { cat = null; q = "" }
                             }, scale = 0.92f)),
                     )
                     Spacer(Modifier.width(6.dp))
@@ -1227,38 +1229,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                 }
             }
 
-            // ── 子页：技能市场 / 连接器商店 / MCP 添加表单，直接嵌在选择器里 ──
-            if (subPage != null) {
-                val ctx = androidx.compose.ui.platform.LocalContext.current
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when (subPage) {
-                        "skills" -> com.seltran.ui.screens.SeltranSkillsScreen(ctx)
-                        "connectors" -> com.seltran.ui.screens.ConnectorStoreScreen(
-                            onClose = { subPage = null }, embedded = true,
-                        )
-                        "mcp" -> {
-                            if (showMcpForm) {
-                                com.seltran.ui.screens.McpServerFormDialog(
-                                    context = ctx, initial = null,
-                                    onDismiss = { showMcpForm = false; subPage = null },
-                                    onSave = { n, u, hn, hv, av ->
-                                        com.seltran.net.McpManager.upsert(
-                                            ctx,
-                                            com.seltran.net.McpManager.Connector(
-                                                id = java.util.UUID.randomUUID().toString(),
-                                                name = n, url = u, headerName = hn, headerValue = hv, avatarPath = av,
-                                            ),
-                                        )
-                                        showMcpForm = false
-                                        subPage = null
-                                        // MCP 清单由 vm.allSources() 提供，返回分类页时会重组刷新
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            } else Crossfade(targetState = cat, label = "pickerLevel") { level ->
+            Crossfade(targetState = cat, label = "pickerLevel") { level ->
                 if (level == null) {
                     // ── 概览：三张分类卡，不铺条目 ──
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1399,6 +1370,63 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
             }
         }
     }
+
+    // 🔴 子页用独立全屏 Dialog，不能嵌进 sheet 的 Box(weight)：
+    //    ModalBottomSheet 的 Column 是 wrapContent，weight 给的是无限高约束，
+    //    里面的 LazyColumn/verticalScroll 会崩
+    //    "Vertically scrollable component was measured with an infinity maximum height"。
+    //    Dialog 自带确定尺寸，关闭即回到选择器，逐层返回保持不变。
+    if (subPage != null) {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        BackHandler {
+        subPage = null
+        skills = vm.allSkills()
+        skillSel = vm.current?.selectedSkills.orEmpty().toSet()
+    }
+        when (subPage) {
+            "skills" -> androidx.compose.ui.window.Dialog(onDismissRequest = {
+                    subPage = null
+                    skills = vm.allSkills()
+                    skillSel = vm.current?.selectedSkills.orEmpty().toSet()
+                }) {
+                androidx.compose.material3.Surface(
+                    Modifier.fillMaxWidth().fillMaxHeight(0.92f),
+                    shape = RoundedCornerShape(14.dp), color = Paper,
+                ) { com.seltran.ui.screens.SeltranSkillsScreen(ctx) }
+            }
+            "connectors" -> androidx.compose.ui.window.Dialog(onDismissRequest = {
+                    subPage = null
+                    skills = vm.allSkills()
+                }) {
+                androidx.compose.material3.Surface(
+                    Modifier.fillMaxWidth().fillMaxHeight(0.92f),
+                    shape = RoundedCornerShape(14.dp), color = Paper,
+                ) {
+                    com.seltran.ui.screens.ConnectorStoreScreen(
+                        onClose = { subPage = null }, embedded = true,
+                    )
+                }
+            }
+            "mcp" -> if (showMcpForm) {
+                com.seltran.ui.screens.McpServerFormDialog(
+                    context = ctx, initial = null,
+                    onDismiss = { showMcpForm = false; subPage = null },
+                    onSave = { n, u, hn, hv, av ->
+                        com.seltran.net.McpManager.upsert(
+                            ctx,
+                            com.seltran.net.McpManager.Connector(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = n, url = u, headerName = hn, headerValue = hv, avatarPath = av,
+                            ),
+                        )
+                        showMcpForm = false
+                        subPage = null
+                    },
+                )
+            }
+        }
+    }
+
 }
 
 /** 概览页的分类入口卡：标题 + 数量，右侧 ›。 */
