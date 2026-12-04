@@ -858,6 +858,14 @@ class ChatViewModel(
                 var lastFailCode = 0
                 var lastFailMsg = ""
 
+                // 🔴 跨轮累计缓冲（AI 输出"收回"的真因就在这）。
+                //    每轮 while 迭代都会新建 contentBuf（=本轮增量）。旧实现把 ai.content
+                //    直接赋成 contentBuf.toString()：只要模型第 2 轮起只发 tool_call 不发文本
+                //    （工具链场景极常见），ai.content 就被写成 ""，上一轮已经显示出来的
+                //    整段内容瞬间消失 —— 用户看到的就是"话说了一半突然没了"。
+                //    现在：fullBuf 存已完成轮次的正文，UI 显示 fullBuf + contentBuf，轮末并入。
+                val fullBuf = StringBuilder()
+
                 while (true) {
                     iter++
                     val contentBuf = StringBuilder()
@@ -896,7 +904,7 @@ class ChatViewModel(
                                 // 🔴 每 delta 全串 toString 是 O(n²) 分配（minor faults 元凶之一）：
                                 //    只在节流点通过 apply 拷贝一次，且在触发重组前完成写入，
                                 //    避免"UI 刷新了但内容还是上一帧"的内容回退错觉。
-                                refreshUi(c, apply = { ai.content = contentBuf.toString() })
+                                refreshUi(c, apply = { ai.content = fullBuf.toString() + contentBuf })
                             }
                             is OpenAiClient.StreamEvent.ThinkingDelta -> {
                                 if (ai.thinking.isEmpty()) ai.thinkingMs = 0
@@ -949,7 +957,7 @@ class ChatViewModel(
                             com.seltran.data.ReasoningDialect.NONE,
                         )
                         ai.isError = false
-                        ai.content = ""
+                        ai.content = fullBuf.toString()
                         ai.thinking = ""
                         ai.thinkingMs = 0
                         _toast.value =
@@ -962,7 +970,8 @@ class ChatViewModel(
                     // iter 是「模型往返轮数」不是工具个数：一轮里可含多个 tool_call。
                     // 长程任务不设低上限：一直执行直到任务完成或确实无法继续（64 轮往返足够长程编排）。
                     if (pendingCalls.isEmpty() || iter >= 64) {
-                        ai.content = contentBuf.toString().ifBlank { ai.content.ifBlank { "（模型返回了空回复）" } }
+                        ai.content = (fullBuf.toString() + contentBuf)
+                            .ifBlank { ai.content.ifBlank { "（模型返回了空回复）" } }
                         break
                     }
 
@@ -1024,11 +1033,11 @@ class ChatViewModel(
                         executed.add(info)
                         // 每完成一个就刷新：工具卡片逐个出现，而不是末尾齐刷
                         ai.toolCalls.add(info)
-                        ai.content = contentBuf.toString()
+                        ai.content = fullBuf.toString() + contentBuf
                         refreshUi(c, force = true)
                         if (idx < allCalls.lastIndex) kotlinx.coroutines.delay(TOOL_GAP_MS)
                     }
-                    ai.content = contentBuf.toString()
+                    ai.content = fullBuf.toString() + contentBuf
                     refreshUi(c, force = true)
 
                     // 回传本轮全部结果继续生成（tool_calls 与 tool 结果严格一一对应）
@@ -1043,6 +1052,11 @@ class ChatViewModel(
                                 images = toolImages.toList(),
                             )
                         ))
+                    // 本轮正文并入累计缓冲，下一轮的 ai.content 从它续写（不再被清空）
+                    if (contentBuf.isNotBlank()) {
+                        if (fullBuf.isNotEmpty() && !fullBuf.endsWith("\n")) fullBuf.append("\n\n")
+                        fullBuf.append(contentBuf)
+                    }
                 }
                 if (cancelled && ai.content.isBlank()) ai.content = "（已停止生成）"
             } catch (_: kotlinx.coroutines.CancellationException) {

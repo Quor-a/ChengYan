@@ -1293,7 +1293,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                             if (list.isEmpty()) {
                                 item {
                                     Text(
-                                        if (skills.isEmpty()) "技能库是空的 —— 去 设置 › Skills 装一个。"
+                                        if (skills.isEmpty()) "技能库是空的 —— 点上方「＋ 从技能市场下载」，装完立刻出现在这里。"
                                         else "没有匹配的技能。",
                                         fontSize = 12.sp, color = Ink3,
                                         modifier = Modifier.padding(top = 12.dp),
@@ -1401,7 +1401,14 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                 androidx.compose.material3.Surface(
                     Modifier.fillMaxWidth().fillMaxHeight(0.92f),
                     shape = RoundedCornerShape(14.dp), color = Paper,
-                ) { com.seltran.ui.screens.SeltranSkillsScreen(ctx) }
+                ) {
+                    // 🔴 这里必须是技能市场（可下载），不是本地库管理页。
+                    //    旧实现跳 SeltranSkillsScreen —— 那页只有导入/编辑，没有远端目录，
+                    //    用户点了「从技能市场下载」看到的永远是空库，误判成「下载的技能不显示」。
+                    com.seltran.ui.screens.SkillMarketScreen(
+                        onInstalled = { skills = vm.allSkills() },
+                    )
+                }
             }
             "connectors" -> androidx.compose.ui.window.Dialog(onDismissRequest = {
                     subPage = null
