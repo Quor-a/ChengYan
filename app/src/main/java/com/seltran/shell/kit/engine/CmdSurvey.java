@@ -84,7 +84,17 @@ public final class CmdSurvey implements Shell.Command {
         int yes = 0, no = 0, denied = 0, missing = 0;
         List<String> yesList = new ArrayList<>();
 
+        // 总时间预算：每个服务最坏等 PipeTransact 的 15 秒超时，
+        // 不设上限时几百个服务能把整页拖死（表现就是「一直执行中」）。
+        long budgetMs = 60_000L;
+        long startAt = android.os.SystemClock.elapsedRealtime();
+        int skipped = 0;
+
         for (String name : svcs) {
+            if (android.os.SystemClock.elapsedRealtime() - startAt > budgetMs) {
+                skipped++;
+                continue;
+            }
             IBinder b = com.seltran.shell.kit.SysServices.getService(name);
             if (b == null) {
                 missing++;
@@ -94,7 +104,9 @@ public final class CmdSurvey implements Shell.Command {
             // 没实现 onShellCommand 的会返回 false
             String out;
             try {
-                out = PipeTransact.shellCommand(b, new String[]{""});
+                // 批量探测用短超时：一条卡住就跳过，否则几百个服务能拖死整轮
+                out = PipeTransact.shellCommand(b, new String[]{""},
+                        PipeTransact.TIMEOUT_BULK_MS);
             } catch (Throwable t) {
                 denied++;
                 continue;
@@ -120,6 +132,10 @@ public final class CmdSurvey implements Shell.Command {
         sb.append("  无响应 ").append(no).append(" 个（服务存在但没实现）\n");
         sb.append("  被拒   ").append(denied).append(" 个\n");
         sb.append("  拿不到 ").append(missing).append(" 个\n");
+        if (skipped > 0) {
+            sb.append("  未探   ").append(skipped)
+              .append(" 个（超出 60 秒预算，可加关键字缩小范围再跑）\n");
+        }
         sb.append("\n有响应的服务，都可以用 cmd <服务名> <子命令> 直接调。");
         return sb.toString();
     }

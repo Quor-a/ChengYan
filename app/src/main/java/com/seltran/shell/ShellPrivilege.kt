@@ -296,9 +296,13 @@ object ShellPrivilege {
 
         probe("基础通道（service list，无需权限）", "service list")
         probe("settings 读（普通权限）", "settings get global adb_enabled")
-        // 用 activity 而不是 battery：activity 服务在所有 Android 上都存在，
-        // 而 dump 它需要 android.permission.DUMP —— 正好干净地测这一项。
-        probe("dumpsys（需要 DUMP）", "dumpsys activity")
+        // 探针要求：① 服务在所有 Android 上都存在 ② dump 输出极小 ③ 走 dump() 校验。
+        // - 不用 activity：输出几百 KB、部分 ROM 要跑十几秒，自检会变慢。
+        // - 不用 battery：名字在各版本上不一致（旧版 battery / 新版 batteryproperties），
+        //   之前就是这里踩坑，自检报 ✘ 让人误以为 DUMP 没给到。
+        //   batteryproperties 在 11+ 是标准名，更旧的机器由 SvcNames 别名回落，
+        //   真回落不了时 probe() 会把「服务名问题」单独标出来，不会算成权限问题。
+        probe("dumpsys（需要 DUMP）", "dumpsys batteryproperties")
         return out
     }
 

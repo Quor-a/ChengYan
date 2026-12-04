@@ -3,6 +3,7 @@ package com.seltran.shell.kit
 import android.content.Context
 import android.util.Log
 import com.seltran.shell.kit.engine.Shell
+import java.util.concurrent.TimeUnit
 
 /**
  * SeltranShell —— 跑在 App 进程内的系统 shell。
@@ -59,6 +60,15 @@ object SeltranShellEngine {
         "clear" to "clear 只对终端界面有意义，对 AI 无输出。",
     )
 
+    /**
+     * 即使是人在终端前，也要拒绝的命令 —— 它们可能**永不返回**。
+     *
+     * watch / sleep 不在此列：watch 起后台线程后立刻返回，sleep 上限 60 秒，
+     * 在交互终端里都合理。propwatch 是条件变量上死等，death 等 Binder 死亡回调，
+     * 两者都可能一辈子不返回，一旦占住引擎锁，整页就废了。
+     */
+    private val HARD_BLOCK_FOR_UI = setOf("propwatch", "death")
+
     @Volatile
     private var appCtx: Context? = null
 
@@ -68,8 +78,28 @@ object SeltranShellEngine {
     @Volatile
     private var initError: String? = null
 
-    /** 串行化所有命令：Shell 内部状态可变，且长命令不能并发抢锁。 */
-    private val lock = Any()
+    /**
+     * 串行化所有命令：Shell 内部状态可变，且长命令不能并发抢锁。
+     *
+     * 用 ReentrantLock 而不是 `synchronized` —— 后者不可中断，
+     * 一条卡死的命令会让这把锁永久不可用（见 [runLine] 的注释）。
+     */
+    private val lock = java.util.concurrent.locks.ReentrantLock()
+
+    /** 初始化用的独立锁：避免初始化慢的时候把命令锁也占住。 */
+    private val initLock = Any()
+
+    /**
+     * 等锁最多多久。
+     *
+     * 必须**大于**单条命令的最长超时（重型服务 90 秒，见 PipeTransact.timeoutFor），
+     * 否则一条正常但慢的 `dumpsys activity` 还在跑时，用户手快点了第二条，
+     * 会立刻收到「上一条还没结束」——那是误报。
+     *
+     * 这个上限存在的意义只是：万一某条命令绕过了 PipeTransact 的超时（比如第三方
+     * 阻塞调用），也不至于让页面永久卡住。
+     */
+    private const val LOCK_WAIT_MS = 100_000L
 
     /** 初始化失败的原因（成功则为 null），UI 用来如实展示为什么不可用。 */
     val lastInitError: String? get() = initError
@@ -91,7 +121,7 @@ object SeltranShellEngine {
             initError = "未注入 Context（App 未完成启动初始化）"
             return null
         }
-        return synchronized(lock) {
+        return synchronized(initLock) {
             shell?.let { return it }
             try {
                 val s = Shell(ctx)
@@ -112,23 +142,47 @@ object SeltranShellEngine {
      *
      * `ok` 的判据：引擎抛异常 / 输出以 `✘` 开头 / 未知命令 → false。
      * 这个判据来自引擎自己的错误格式（`Shell.run` 里统一以 "✘ " 打头），不是猜的。
+     *
+     * 🔴 锁必须能超时（真机故障 2026-12-05）。
+     *    原来是 `synchronized(lock)` —— 不可中断。只要有一条命令永不返回
+     *    （例如服务端 dump 挂住），这把锁就被永久占住，之后**所有**命令
+     *    （包括 UI 的 priv / 自检 / 通道刷新）全部排队卡死，界面永远显示
+     *    「执行中」，只能杀进程重进。改 ReentrantLock + tryLock(超时)：
+     *    等不到就直接返回「上一条还没结束」，界面能自己恢复，用户也能重试。
      */
-    fun runLine(line: String): RunResult {
+    fun runLine(line: String): RunResult = runLineTimed(line, LOCK_WAIT_MS)
+
+    private fun runLineTimed(line: String, lockWaitMs: Long): RunResult {
         val s = ensure() ?: return RunResult(
             false,
             "SeltranShell 初始化失败：${initError ?: "未知原因"}\n" +
                 "最常见原因是本 ROM 禁止解除隐藏 API 限制（可看 README 的「想真正拿到 signature 权限」一节）。",
         )
-        return synchronized(lock) {
-            try {
-                val raw = s.exec(line)
-                val text = raw?.trimEnd().orEmpty()
-                val failed = text.startsWith("✘") || text.startsWith("未知命令")
-                RunResult(!failed, text.ifBlank { "（无输出）" })
-            } catch (t: Throwable) {
-                Log.e(TAG, "执行失败: $line", t)
-                RunResult(false, "✘ ${t.javaClass.simpleName}: ${t.message}")
-            }
+        val acquired = try {
+            lock.tryLock(lockWaitMs, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!acquired) {
+            return RunResult(
+                false,
+                "✘ 上一条命令还没结束（已等 ${lockWaitMs / 1000} 秒）\n" +
+                    "  · 多半是那条命令卡在某个系统服务里没返回\n" +
+                    "  · 可以直接再点一次重试；如果一直这样，杀掉 App 重进即可\n" +
+                    "  · 想避开这类命令：不要 dump 那些不回数据的服务，用 exec 走 shell 通道更稳",
+            )
+        }
+        return try {
+            val raw = s.exec(line)
+            val text = raw?.trimEnd().orEmpty()
+            val failed = text.startsWith("✘") || text.startsWith("未知命令")
+            RunResult(!failed, text.ifBlank { "（无输出）" })
+        } catch (t: Throwable) {
+            Log.e(TAG, "执行失败: $line", t)
+            RunResult(false, "✘ ${t.javaClass.simpleName}: ${t.message}")
+        } finally {
+            lock.unlock()
         }
     }
 
@@ -140,11 +194,53 @@ object SeltranShellEngine {
      *    "一大段头部 + 关键结论在尾部"，只留头会丢掉最后的状态行；
      * 3. 无论成败都带上命令原文，便于模型回看自己是不是参数写错了。
      */
+    /**
+     * 这条命令是不是长驻/阻塞型（不该在交互路径上跑）。
+     *
+     * 对 AI 由 [runForAi] 直接拒绝；对**页面**同样要挡 ——
+     * 页面原先直接调 [runLine] 绕过了这张表，于是在输入框敲 `watch`
+     * 会真的进循环、`sleep 60` 会真的卡 60 秒，界面就一直「执行中」。
+     *
+     * @return 拒绝理由；可以执行则返回 null
+     */
+    fun blockedReason(cmd: String): String? {
+        val head = cmd.trim().split(Regex("\\s+")).firstOrNull()?.lowercase().orEmpty()
+        if (head.isEmpty()) return null
+        // watch stop 是合法的一次性调用，要放行
+        if (head == "watch" && cmd.trim().split(Regex("\\s+")).getOrNull(1) == "stop") return null
+        return BLOCKED_FOR_AI[head]
+    }
+
+    /**
+     * 这条命令是不是长驻/阻塞型。
+     *
+     * 两档语义，别混：
+     *   - 对 **AI**：整张 [BLOCKED_FOR_AI] 都拒绝 —— 工具调用链等不起，一个 sleep 60
+     *     就能把整轮对话拖住，而且事后没有任何输出价值。
+     *   - 对**交互页面**：只拒绝真会**永不返回**的（propwatch 轮询、death 等 Binder
+     *     死亡回调）。watch 虽然叫"循环"但它是起后台线程后立刻返回，
+     *     sleep 被限制在 1~60 秒，两者在终端里都是合理的，不该拦。
+     *
+     * 页面原先直接调 [runLine]，完全没有这道检查，于是 propwatch 一点
+     * 就把引擎锁永久占住、界面永远「执行中」。
+     *
+     * @param interactive true = 人坐在终端前，false = AI 工具调用
+     * @return 拒绝理由；可以执行则返回 null
+     */
+    fun blockedReason(cmd: String, interactive: Boolean): String? {
+        val parts = cmd.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val head = parts.firstOrNull()?.lowercase().orEmpty()
+        if (head.isEmpty()) return null
+        // watch stop 是合法的一次性调用，放行
+        if (head == "watch" && parts.getOrNull(1) == "stop") return null
+        if (interactive && head !in HARD_BLOCK_FOR_UI) return null
+        return BLOCKED_FOR_AI[head]
+    }
+
     fun runForAi(line: String): String {
         val cmd = line.trim()
         if (cmd.isEmpty()) return "错误：命令为空。"
-        val head = cmd.split(Regex("\\s+")).firstOrNull()?.lowercase().orEmpty()
-        BLOCKED_FOR_AI[head]?.let { why ->
+        blockedReason(cmd, interactive = false)?.let { why ->
             return "已拒绝执行 `$cmd`：$why"
         }
         val r = runLine(cmd)

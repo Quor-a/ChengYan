@@ -326,7 +326,10 @@ public final class SvcNames {
             if (args != null) {
                 for (String a : args) cmd.append(' ').append(a);
             }
-            com.seltran.shell.ShellPrivilege.Exec r = p.exec(cmd.toString(), 20_000L);
+            // 与前面对齐用服务分档：activity/package 这类走 shell 也可能要几十秒，
+            // 给 20 秒会把正常的慢命令判成失败。
+            long timeout = com.seltran.shell.kit.engine.PipeTransact.timeoutFor(svc);
+            com.seltran.shell.ShellPrivilege.Exec r = p.exec(cmd.toString(), timeout);
             String out = r.getOutput();
             if (!r.getOk() || out == null || out.startsWith("✘")) return null;
             return out;

@@ -78,6 +78,8 @@ fun SeltranShellScreen(onBack: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf(listOf<ShEntry>()) }
     var busy by remember { mutableStateOf(false) }
+    /** 当前命令已跑了几秒。慢命令（dumpsys activity 等）要给用户一个进度感。 */
+    var elapsedSec by remember { mutableStateOf(0) }
     var cmdCount by remember { mutableStateOf(0) }
     var initErr by remember { mutableStateOf<String?>(null) }
     // 提权通道状态：这一页必须让用户一眼看到"现在是以什么身份在跑"。
@@ -112,6 +114,18 @@ fun SeltranShellScreen(onBack: () -> Unit) {
         // scrollTo 而非 animate：动画会连续重组抢主线程（终端页踩过这个坑）
         scroll.scrollTo(scroll.maxValue)
     }
+    // 执行计时：busy 期间每秒 +1，结束即归零。
+    // 只用于显示，不参与任何判定 —— 真正的超时在引擎层。
+    LaunchedEffect(busy) {
+        if (!busy) {
+            elapsedSec = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            elapsedSec++
+        }
+    }
 
     fun refreshChannels() {
         scope.launch {
@@ -142,11 +156,33 @@ fun SeltranShellScreen(onBack: () -> Unit) {
         busy = true
         if (input == cmd) input = ""
         scope.launch {
-            val r = withContext(Dispatchers.IO) { SeltranShellEngine.runLine(c) }
-            // 只留最近 40 条：系统命令输出可能很长，全留会把内存顶爆
-            entries = (entries + ShEntry(c, r.output, r.ok)).takeLast(40)
-            busy = false
-            initErr = SeltranShellEngine.lastInitError
+            // 🔴 busy 必须在 finally 里复位（真机故障 2026-12-05）。
+            //    旧写法是「await 结果 → 写 entries → busy=false」的直线代码，
+            //    只要中间任何一步抛异常（引擎抛、序列化抛、协程被取消），
+            //    busy 就永远停在 true，按钮一直显示「执行中」，整页点不动，
+            //    只能退出去重进。执行态的复位不能依赖成功路径。
+            var result: com.seltran.shell.kit.SeltranShellEngine.RunResult? = null
+            try {
+                result = withContext(Dispatchers.IO) {
+                    // 页面这里直接跑 runLine，所以也要挡长驻命令 ——
+                    // 黑名单原本只在 AI 入口 runForAi 里检查，页面上敲 watch
+                    // 会真的进循环（也是「一直执行中」的另一条来路）。
+                    com.seltran.shell.kit.SeltranShellEngine.blockedReason(c, interactive = true)
+                        ?.let { return@withContext com.seltran.shell.kit.SeltranShellEngine.RunResult(false, "已拒绝：$it") }
+                    com.seltran.shell.kit.SeltranShellEngine.runLine(c)
+                }
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                result = com.seltran.shell.kit.SeltranShellEngine.RunResult(
+                    false, "✘ 执行异常：${t.javaClass.simpleName}: ${t.message}",
+                )
+            } finally {
+                // 只留最近 40 条：系统命令输出可能很长，全留会把内存顶爆
+                result?.let { r -> entries = (entries + ShEntry(c, r.output, r.ok)).takeLast(40) }
+                busy = false
+                initErr = com.seltran.shell.kit.SeltranShellEngine.lastInitError
+            }
         }
     }
 
@@ -156,14 +192,22 @@ fun SeltranShellScreen(onBack: () -> Unit) {
         granting = true
         grantMsg = null
         scope.launch {
-            val rows = withContext(Dispatchers.IO) { SeltranShellEngine.grantHostPermissions() }
-            granting = false
-            grantMsg = if (rows.isEmpty()) "没有可补授的权限（或缺 Context）"
-            else {
-                val ok = rows.count { it.ok }
-                val bad = rows.filterNot { it.ok }
-                if (bad.isEmpty()) "宿主权限已补齐（$ok 项）"
-                else "补齐 $ok 项；${bad.size} 项失败：" + bad.joinToString("、") { it.name }
+            // 同 run()：补授态必须靠 finally 复位，异常路径不能把它留在「补授中…」
+            try {
+                val rows = withContext(Dispatchers.IO) { SeltranShellEngine.grantHostPermissions() }
+                grantMsg = if (rows.isEmpty()) "没有可补授的权限（或缺 Context）"
+                else {
+                    val ok = rows.count { it.ok }
+                    val bad = rows.filterNot { it.ok }
+                    if (bad.isEmpty()) "宿主权限已补齐（$ok 项）"
+                    else "补齐 $ok 项；${bad.size} 项失败：" + bad.joinToString("、") { it.name }
+                }
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                grantMsg = "补授异常：${t.javaClass.simpleName}: ${t.message}"
+            } finally {
+                granting = false
             }
             refreshChannels()
         }
@@ -217,7 +261,9 @@ fun SeltranShellScreen(onBack: () -> Unit) {
             Text(
                 when {
                     initErr != null -> "ERR"
-                    busy -> "RUN"
+                    // 带上已跑秒数：有些命令（dumpsys activity / diag full）本来就要
+                    // 几十秒，只显示「执行中」用户分不清是慢还是死了。
+                    busy -> if (elapsedSec > 0) "RUN ${elapsedSec}s" else "RUN"
                     else -> "RDY"
                 },
                 fontSize = 10.sp, fontFamily = Mono, letterSpacing = 1.sp,

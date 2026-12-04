@@ -206,16 +206,33 @@ public final class CmdDiag implements Shell.Command {
 
         // 通道 2：cmd（onShellCommand）
         if (full) {
-            int yes = 0;
+            // 🔴 必须设总时间预算。552 个服务逐个实测，单个最坏 15 秒（PipeTransact
+            //    的超时），不设上限最坏要跑两个多小时 —— 表现就是「命令一直执行中」。
+            //    超预算就停止探测并如实说明探了多少，剩下的让他用 survey 分段跑。
+            long budgetMs = 60_000L;
+            long startAt = android.os.SystemClock.elapsedRealtime();
+            int yes = 0, tried = 0, stopped = 0;
+            int total = svcs.size();
             for (String s : svcs) {
+                if (android.os.SystemClock.elapsedRealtime() - startAt > budgetMs) {
+                    stopped = total - tried;
+                    break;
+                }
                 android.os.IBinder b = com.seltran.shell.kit.SysServices.getService(s);
                 if (b == null) continue;
+                tried++;
                 try {
-                    String out = PipeTransact.shellCommand(b, new String[]{""});
+                    // 批量探测用短超时：单个服务卡住就跳过，不能让它吃掉整轮预算
+                    String out = PipeTransact.shellCommand(b, new String[]{""},
+                            PipeTransact.TIMEOUT_BULK_MS);
                     if (out != null && !out.startsWith("✘")) yes++;
                 } catch (Throwable ignored) { }
             }
-            sb.append(Shell.kv("实测实现了 onShellCommand", yes + " 个服务"));
+            sb.append(Shell.kv("实测实现了 onShellCommand", yes + " 个服务（探了 " + tried + " 个）"));
+            if (stopped > 0) {
+                sb.append("  ⚠ 超出 60 秒预算，剩余 ").append(stopped)
+                  .append(" 个未探（用 survey cmd 或 dumpsys 单条排查）\n");
+            }
         } else {
             sb.append(Shell.kv("实测实现了 onShellCommand",
                     "未测（用 diag full 或 survey cmd）"));

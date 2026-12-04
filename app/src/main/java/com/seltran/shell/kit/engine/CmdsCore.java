@@ -798,13 +798,26 @@ public final class CmdsCore {
                 return com.seltran.shell.kit.SvcNames.diagnose(svc);
             }
 
-            String out = PipeTransact.dump(hit.binder, args);
+            // 按服务名给超时档位：activity/package/meminfo 这类大服务本来就要
+            // 几十秒，一刀切的小超时会把正常结果判成失败。
+            int timeoutMs = PipeTransact.timeoutFor(hit.name);
+            long t0 = android.os.SystemClock.elapsedRealtime();
+            String out = PipeTransact.dump(hit.binder, args, timeoutMs);
+            long cost = android.os.SystemClock.elapsedRealtime() - t0;
             StringBuilder pre = new StringBuilder();
             if (hit.note != null) pre.append("（").append(hit.note).append("）\n");
 
+            if (out != null && out.startsWith("✘ 超时")) {
+                // 超时分支：慢和卡死要分开说，别让用户以为命令坏了
+                return pre + out
+                     + "\n  本次等待上限 " + (timeoutMs / 1000) + " 秒。\n"
+                     + "  · 慢而不是死：先用 exec dumpsys " + hit.name + " 走 shell 通道，它不受本限制\n"
+                     + "  · 想看某一部分而不是全量：加子命令缩小范围，如 dumpsys " + hit.name + " top\n";
+            }
+
             if (out == null || out.isEmpty()) {
                 return pre
-                     + "（该服务没有输出内容）\n"
+                     + "（该服务没有输出内容，耗时 " + cost + "ms）\n"
                      + "  两种可能，别混：\n"
                      + "   · 服务端按 uid 拒了 dump（需要 android.permission.DUMP）\n"
                      + "     → 用 exec dumpsys " + hit.name + " 以 shell 身份做同一件事\n"
@@ -817,7 +830,12 @@ public final class CmdsCore {
                      + "\n  这是 uid 被拒，不是命令坏了。改走提权通道：\n"
                      + "    exec dumpsys " + hit.name;
             }
-            return pre + truncate(out);
+            // 慢命令如实报耗时，用户才知道「慢」是这台机器的常态还是异常
+            String body = truncate(out);
+            if (cost >= 3000) {
+                pre.append("（耗时 ").append(cost).append("ms，该服务 dump 本身就慢，不是卡住）\n");
+            }
+            return pre + body;
         }
 
         private static String truncate(String out) {
