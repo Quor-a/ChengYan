@@ -1176,12 +1176,14 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
     val selList = selected.toList()
     val toolCount = remember(selList) { vm.previewToolNames(selList).size }
     var skills by remember { mutableStateOf(vm.allSkills()) }
+    // 技能的真正生效通道是「选中随消息下发」，不是 enabled（库内启停）
+    var skillSel by remember { mutableStateOf(vm.current?.selectedSkills.orEmpty().toSet() ?: emptySet()) }
 
     val mcpAll = all.filter { it.group == "MCP 服务器" }
     val connAll = all.filter { it.group == "连接器" }
     val mcpPicked = mcpAll.count { it.id in selected && it.ready }
     val connPicked = connAll.count { it.id in selected && it.ready }
-    val skillOn = skills.count { it.enabled }
+    val skillOn = skillSel.size
 
     // 🔴 系统返回键也必须逐层退：以前在分类页按返回直接把整个选择器关掉。
     BackHandler(enabled = cat != null) { cat = null; q = "" }
@@ -1222,7 +1224,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                         Spacer(Modifier.height(4.dp))
                         PickerCategoryCard(
                             title = "技能",
-                            detail = "已启用 $skillOn / ${skills.size}",
+                            detail = if (skills.isEmpty()) "技能库为空" else "已选 $skillOn / ${skills.size}",
                             accent = skillOn > 0,
                         ) { cat = "skill" }
                         PickerCategoryCard(
@@ -1265,9 +1267,12 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                                 }
                             }
                             items(list.size, key = { i -> "sk_" + list[i].id }) { i ->
-                                SkillPickerRow(list[i]) { on ->
-                                    vm.setSkillEnabled(list[i].id, on)
-                                    skills = vm.allSkills()
+                                SkillPickerRow(
+                                    skill = list[i],
+                                    selected = list[i].id in skillSel,
+                                ) { on ->
+                                    vm.setSkillSelected(list[i].id, on)
+                                    skillSel = vm.current?.selectedSkills.orEmpty().toSet()
                                 }
                             }
                         } else {
@@ -1373,10 +1378,15 @@ private fun PickerCategoryCard(
 
 /** 技能行：名称 + 一句说明 + 启停开关（启用即进 Skills Catalog，AI 可发现）。 */
 @Composable
-private fun SkillPickerRow(s: com.seltran.data.skills.SeltranSkill, onToggle: (Boolean) -> Unit) {
+private fun SkillPickerRow(
+    skill: com.seltran.data.skills.SeltranSkill,
+    selected: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val s = skill
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (s.enabled) AccentSoft else Paper2,
+        color = if (selected) AccentSoft else Paper2,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1386,7 +1396,7 @@ private fun SkillPickerRow(s: com.seltran.data.skills.SeltranSkill, onToggle: (B
             Column(Modifier.weight(1f)) {
                 Text(
                     s.name.ifBlank { s.id }, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    color = if (s.enabled) Ink else Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (selected) Ink else Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 val d = s.descriptionZh.ifBlank { s.description }
                 if (d.isNotBlank()) {
@@ -1399,7 +1409,7 @@ private fun SkillPickerRow(s: com.seltran.data.skills.SeltranSkill, onToggle: (B
             }
             Spacer(Modifier.width(8.dp))
             com.seltran.ui.components.GlassSwitch(
-                checked = s.enabled,
+                checked = selected,
                 onCheckedChange = onToggle,
             )
         }

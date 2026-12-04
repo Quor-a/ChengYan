@@ -412,8 +412,13 @@ class ChatViewModel(
         val c = current ?: run { newConversation(); current!! }
         val now = System.currentTimeMillis()
         if (c.messages.isEmpty()) c.title = text.replace("\n", " ").trim().take(18)
+        // 🔴 用户选中的技能全文作为隐藏 user 消息随本条下发（Skill.attachedBlock 通道）。
+        //    之前这条通道只有实现没有调用方 —— 功能选择器里点开关毫无效果。
+        val picked = com.seltran.data.skills.SkillStore.byIds(appContext, c.selectedSkills, c.soulId)
+        val skillBlock = com.seltran.data.skills.SkillStore.attachedBlock(picked)
+        val wireText = if (skillBlock.isBlank()) text else skillBlock + "\n\n" + text
         c.messages.add(Message(
-            com.seltran.data.IdGen.next(), "user", text, now,
+            com.seltran.data.IdGen.next(), "user", wireText, now,
             images = images,
             attachments = attachments,
         ))
@@ -688,7 +693,13 @@ class ChatViewModel(
                             else -> null
                         }
                     }
-                    turns.add(OpenAiClient.ChatTurn(m.role, m.content, m.images, parts = parts))
+                    // 🔴 历史回放要剥掉上一轮附加的技能全文块：它只对那一条消息生效，
+                    //    否则多轮后同样的指令被反复注入，上下文爆炸且技能约束越积越多。
+                    val replayText = if (m.content.contains(com.seltran.data.skills.SkillStore.ATTACHED_MARKER)) {
+                        val idx = m.content.indexOf("\n\n")
+                        if (idx > 0) m.content.substring(idx + 2) else m.content
+                    } else m.content
+                    turns.add(OpenAiClient.ChatTurn(m.role, replayText, m.images, parts = parts))
                 }
             }
         }
@@ -1108,16 +1119,24 @@ class ChatViewModel(
         com.seltran.data.skills.SkillStore.load(appContext)
 
     /**
-     * 启用/停用一条技能。
+     * 切换一条技能的「随消息下发」选中态（功能选择器 › 技能）。
      *
-     * 技能不是 function-calling 工具，选择器里开关它的意义是「让不让它进 Skills Catalog」：
-     * 停用的技能不会出现在系统提示词的目录里，AI 就不会去 `skill` 工具加载它。
-     * 与「随消息选中技能下发全文」是两条独立通道，互不影响。
+     * 🔴 之前这里调的是 setSkillEnabled —— 那改的是库里的 enabled（是否进目录），
+     *    不是「选中下发」。Skill.attachedBlock() 那条通道从来没接上 UI，
+     *    所以用户点开关完全没有效果。现在改成真正的选中态，随当前对话持久化。
      */
-    fun setSkillEnabled(id: String, enabled: Boolean) {
-        val list = com.seltran.data.skills.SkillStore.load(appContext)
-        val s = list.firstOrNull { it.id == id } ?: return
-        com.seltran.data.skills.SkillStore.addOrUpdate(appContext, s.copy(enabled = enabled))
+    fun setSkillSelected(id: String, selected: Boolean) {
+        val c = current ?: return
+        val next = if (selected) (c.selectedSkills + id).distinct()
+                   else c.selectedSkills.filter { it != id }
+        c.selectedSkills = next
+        persist()
+    }
+
+    /** 当前对话选中的技能对象（按 persona 作用域过滤，供选择器显示勾选态）。 */
+    fun selectedSkills(): List<com.seltran.data.skills.SeltranSkill> {
+        val c = current ?: return emptyList()
+        return com.seltran.data.skills.SkillStore.byIds(appContext, c.selectedSkills, c.soulId)
     }
 
     /**

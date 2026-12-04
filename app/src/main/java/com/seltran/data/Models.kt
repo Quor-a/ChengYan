@@ -160,6 +160,8 @@ data class Conversation(
     var assistantName: String? = null,
     var soulId: String = "",             // 该对话绑定的灵魂卡 id（上游：每个对话记住自己的人格）
     var enabledTools: List<String> = emptyList(), // 对话内定向选择的工具（空=全部可用；选择后 AI 仅用这些）
+    /** 本对话选中的技能 id：send() 时把全文作为隐藏 user 消息随那条消息下发。 */
+    var selectedSkills: List<String> = emptyList(),
     val messages: MutableList<Message> = mutableListOf()
 )
 
