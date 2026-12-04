@@ -43,10 +43,14 @@ class ChatViewModel(
      */
     private var lastUiRefreshMs = 0L
     private fun refreshUi(c: Conversation, force: Boolean = false, apply: (() -> Unit)? = null) {
+        // 🔴 数据写入绝不能受节流限制。旧实现把 apply 放在 80ms 节流里，
+        //    流式期间落在节流窗口内的 delta 全部被丢弃（contentBuf 在涨、ai.content 不跟），
+        //    直到下一个通过的 chunk 才一次跳过去 —— 用户看到的就是「内容被收回 / 一顿一顿」。
+        //    现在 apply 每次都执行，只把「触发重组」节流。
+        apply?.invoke()
         val now = System.currentTimeMillis()
         if (force || now - lastUiRefreshMs >= 80) {
             lastUiRefreshMs = now
-            apply?.invoke()   // 先写数据，再触发重组
             current = c
         }
     }
@@ -110,6 +114,8 @@ class ChatViewModel(
     var current by mutableStateOf<Conversation?>(null, neverEqualPolicy())
         private set
     var streaming by mutableStateOf(false)
+    /** 流刚结束、持久化尚未落盘期间禁止 collect 用旧磁盘快照覆盖内存实时内容。 */
+    private var finalizing = false
         private set
     /** 手机能力授权引导：是否已询问过（DataStore 记忆，弹一次）。 */
     var phoneAsked by mutableStateOf(true)
@@ -174,7 +180,7 @@ class ChatViewModel(
                 //    ai.content 的进度被定格/回退（"正常内容被收回"真因）。
                 //    流结束 finally 会 refreshUi(force) 用实时对象重新对齐。
                 val live = current
-                if (streaming && live != null) {
+                if ((streaming || finalizing) && live != null) {
                     // 只同步列表供抽屉展示，current 保持内存实时对象不动
                     return@collect
                 }
@@ -1043,10 +1049,16 @@ class ChatViewModel(
                 if (ai.content.isBlank() && ai.toolCalls.isEmpty()) ai.content = "（已停止生成）"
             } finally {
                 ai.streaming = false
+                // 🔴 顺序关键：先置 finalizing，再关 streaming 并落盘。
+                //    否则 collect 在 streaming=false 的瞬间用「还没写入最终内容」的
+                //    磁盘快照覆盖 current —— 这正是 AI 输出末尾被收回的真因。
+                finalizing = true
                 streaming = false
                 c.updated = System.currentTimeMillis()
                 persist()
                 refreshUi(c, force = true)
+                kotlinx.coroutines.delay(120)   // 等 DataStore 落盘完成
+                finalizing = false
                 // 自动故障转移（SeltranMultiProviderRepository.getNextProvider）：本次失败且未产出内容 → 切到下一个健康提供商并重试一次
                 if (allowFailover && ai.isError && ai.content.startsWith("请求失败") && ai.toolCalls.isEmpty()) {
                     val candidate = failoverCandidate(config.url)

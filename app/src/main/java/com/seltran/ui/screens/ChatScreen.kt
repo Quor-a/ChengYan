@@ -1182,6 +1182,15 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
     var subPage by remember { mutableStateOf<String?>(null) }   // "skills" / "connectors" / "mcp"
     var showMcpForm by remember { mutableStateOf(false) }
 
+    // 🔴 技能库必须在每次进入选择器时重新读磁盘：市场导入是在另一个 Dialog 里完成的，
+    //    remember 初始化只在首次组合时取值，之后导入的技能永远不显示。
+    LaunchedEffect(subPage) {
+        if (subPage == null) {
+            skills = vm.allSkills()
+            skillSel = vm.current?.selectedSkills.orEmpty().toSet()
+        }
+    }
+
     val mcpAll = all.filter { it.group == "MCP 服务器" }
     val connAll = all.filter { it.group == "连接器" }
     val mcpPicked = mcpAll.count { it.id in selected && it.ready }
