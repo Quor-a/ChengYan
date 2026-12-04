@@ -280,12 +280,25 @@ object ShellPrivilege {
             val denied = r.output.contains("SecurityException", true) ||
                 r.output.contains("permission denied", true) ||
                 r.output.contains("neither user", true)
-            out += Probe(what, r.ok && !denied, r.output.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(160))
+            // 🔴 「拿不到服务」不是权限问题，别混进 DUMP 判定里。
+            //    实测：这条自检原本探的是 `dumpsys battery`，而该机没注册 battery
+            //    服务（真名是 batteryproperties），于是自检报 ✘ —— 看起来像 DUMP
+            //    权限没给到，实际是服务名不对。探针本身必须先可靠，否则自检结论
+            //    会把人往错方向带。
+            val badName = r.output.contains("拿不到服务", true) ||
+                r.output.contains("服务名不对", true)
+            val line = r.output.lineSequence()
+                .firstOrNull { it.isNotBlank() }
+                .orEmpty().take(160)
+            val detail = if (badName) "$line  ← 服务名问题，不是权限" else line
+            out += Probe(what, r.ok && !denied && !badName, detail)
         }
 
         probe("基础通道（service list，无需权限）", "service list")
         probe("settings 读（普通权限）", "settings get global adb_enabled")
-        probe("dumpsys（需要 DUMP）", "dumpsys battery")
+        // 用 activity 而不是 battery：activity 服务在所有 Android 上都存在，
+        // 而 dump 它需要 android.permission.DUMP —— 正好干净地测这一项。
+        probe("dumpsys（需要 DUMP）", "dumpsys activity")
         return out
     }
 
