@@ -114,6 +114,20 @@ class ChatViewModel(
     var current by mutableStateOf<Conversation?>(null, neverEqualPolicy())
         private set
     var streaming by mutableStateOf(false)
+    /**
+     * 正在流式生成的消息 id + 实时正文。
+     *
+     * 🔴 「AI 内容老是收回」的结构性解法：流式正文不再只存在 Message 对象里。
+     *    Message 挂在 current 上，而 current 会被 conversations 的 collect 用磁盘快照
+     *    整个替换（persist 后的反序列化对象、或旧快照）—— 那一刻消息对象的 content
+     *    就回退了，UI 读到的自然是"变短了 / 没了"。
+     *    现在 UI 优先读这两个 State：只要还在生成，显示的就是这里的最新全文，
+     *    与 current 指向哪个对象无关。生成结束落盘后再清空，交回磁盘版本。
+     */
+    var liveMsgId by mutableStateOf(-1L)
+        private set
+    var liveContent by mutableStateOf("")
+        private set
     /** 流刚结束、持久化尚未落盘期间禁止 collect 用旧磁盘快照覆盖内存实时内容。 */
     private var finalizing = false
         private set
@@ -801,6 +815,9 @@ class ChatViewModel(
         val canAutoTitle = c.title == "新对话" || c.title == placeholderTitle || c.title.startsWith("新对话 · ")
         val ai = Message(com.seltran.data.IdGen.next(), "assistant", "", now, model = effCfg.model, streaming = true)
         c.messages.add(ai)
+        // 实时正文切换到这条消息：UI 从这一刻起直读 liveContent，不再依赖 current 上的对象
+        liveMsgId = ai.id
+        liveContent = ""
         streaming = true
         // 息屏执行：AI 任务期间拉起保活前台服务（PARTIAL_WAKE_LOCK，息屏/后台持续执行）
         runCatching { com.seltran.service.KeepAliveService.start(appContext) }
@@ -865,6 +882,9 @@ class ChatViewModel(
                 //    整段内容瞬间消失 —— 用户看到的就是"话说了一半突然没了"。
                 //    现在：fullBuf 存已完成轮次的正文，UI 显示 fullBuf + contentBuf，轮末并入。
                 val fullBuf = StringBuilder()
+                // liveContent 推送节流：0.06s 一次。因为推的是**全量**正文（不是增量），
+                // 被跳过的那次下一拍必然补上，永远不会出现内容不跟/丢字。
+                var lastLiveMs = 0L
 
                 while (true) {
                     iter++
@@ -904,7 +924,11 @@ class ChatViewModel(
                                 // 🔴 每 delta 全串 toString 是 O(n²) 分配（minor faults 元凶之一）：
                                 //    只在节流点通过 apply 拷贝一次，且在触发重组前完成写入，
                                 //    避免"UI 刷新了但内容还是上一帧"的内容回退错觉。
-                                refreshUi(c, apply = { ai.content = fullBuf.toString() + contentBuf })
+                                val shown = fullBuf.toString() + contentBuf
+                                ai.content = shown
+                                val tNow = System.currentTimeMillis()
+                                if (tNow - lastLiveMs >= 60) { lastLiveMs = tNow; liveContent = shown }
+                                refreshUi(c)
                             }
                             is OpenAiClient.StreamEvent.ThinkingDelta -> {
                                 if (ai.thinking.isEmpty()) ai.thinkingMs = 0
@@ -934,6 +958,7 @@ class ChatViewModel(
                                 lastFailMsg = ev.message
                                 ai.isError = true
                                 ai.content = if (ai.content.isBlank()) "请求失败：${ev.message}" else ai.content
+                                liveContent = ai.content
                                 markProfile(config.url, ok = false)
                             }
                             OpenAiClient.StreamEvent.Done -> {}
@@ -958,6 +983,7 @@ class ChatViewModel(
                         )
                         ai.isError = false
                         ai.content = fullBuf.toString()
+                        liveContent = ai.content
                         ai.thinking = ""
                         ai.thinkingMs = 0
                         _toast.value =
@@ -972,6 +998,7 @@ class ChatViewModel(
                     if (pendingCalls.isEmpty() || iter >= 64) {
                         ai.content = (fullBuf.toString() + contentBuf)
                             .ifBlank { ai.content.ifBlank { "（模型返回了空回复）" } }
+                        liveContent = ai.content
                         break
                     }
 
@@ -1034,10 +1061,12 @@ class ChatViewModel(
                         // 每完成一个就刷新：工具卡片逐个出现，而不是末尾齐刷
                         ai.toolCalls.add(info)
                         ai.content = fullBuf.toString() + contentBuf
+                        liveContent = ai.content
                         refreshUi(c, force = true)
                         if (idx < allCalls.lastIndex) kotlinx.coroutines.delay(TOOL_GAP_MS)
                     }
                     ai.content = fullBuf.toString() + contentBuf
+                    liveContent = ai.content
                     refreshUi(c, force = true)
 
                     // 回传本轮全部结果继续生成（tool_calls 与 tool 结果严格一一对应）
@@ -1063,6 +1092,9 @@ class ChatViewModel(
                 if (ai.content.isBlank() && ai.toolCalls.isEmpty()) ai.content = "（已停止生成）"
             } finally {
                 ai.streaming = false
+                // 收尾对齐：liveContent 定格为最终全文。不清空 —— 下一条消息开始时会重置，
+                // 这中间任何 collect 用磁盘快照换掉 current 都不会让内容闪回。
+                liveContent = ai.content
                 // 🔴 顺序关键：先置 finalizing，再关 streaming 并落盘。
                 //    否则 collect 在 streaming=false 的瞬间用「还没写入最终内容」的
                 //    磁盘快照覆盖 current —— 这正是 AI 输出末尾被收回的真因。
@@ -1142,7 +1174,9 @@ class ChatViewModel(
 
     /** 技能库全量（含停用的），供选择器列出并逐个启停。 */
     fun allSkills(): List<com.seltran.data.skills.SeltranSkill> =
-        com.seltran.data.skills.SkillStore.load(appContext)
+        // 🔴 必须 loadAll（prefs + filesDir/skills 双读）。只读 prefs 会让
+        //    设置 › Skills（SkillSheet → SkillManager 文件存储）里下载的技能永远不出现。
+        com.seltran.data.skills.SkillStore.loadAll(appContext)
 
     /**
      * 切换一条技能的「随消息下发」选中态（功能选择器 › 技能）。

@@ -351,6 +351,41 @@ object SkillStore {
         return loadRaw(context)
     }
 
+    /** 文件式技能（`filesDir/skills/<dir>/SKILL.md`）在统一列表里的 id 前缀，避免与 prefs id 撞键。 */
+    const val FS_PREFIX = "fs_"
+
+    /**
+     * 统一技能列表 = SharedPreferences 库 + 文件式库。
+     *
+     * 🔴 「功能选择器里看不到已经下载的技能」的真因就在这里：
+     *    设置 › Skills 那一页是 [com.seltran.ui.screens.SkillSheet]，它整套走的是
+     *    [com.seltran.data.SkillManager]（**filesDir/skills 文件存储**）+ 文件式市场；
+     *    而功能选择器读的是 [load]（**SharedPreferences**）。两套存储互不相通 ——
+     *    用户在设置里下载/导入多少个技能，选择器永远读到空列表。
+     *    一次性迁移 [migrateLegacyFileSkills] 救不了：它带 flag，
+     *    早前版本已经把 flag 置 true，之后新下载的技能再也不会被迁移。
+     *
+     *    所以这里不迁移、直接双读合并：同名以 prefs 为准（市场装的描述更完整）。
+     */
+    fun loadAll(context: Context): List<SeltranSkill> {
+        val prefs = load(context)
+        val files = runCatching {
+            com.seltran.data.SkillManager.list(context).mapNotNull { s ->
+                if (s.body.isBlank()) return@mapNotNull null
+                SeltranSkill(
+                    id = FS_PREFIX + s.id,
+                    name = s.name,
+                    description = s.desc,
+                    prompt = s.body,
+                    enabled = s.enabled,
+                    suite = "local",
+                )
+            }
+        }.getOrDefault(emptyList())
+        val prefsNames = prefs.map { it.name }.toHashSet()
+        return dedupeById(prefs + files.filter { it.name !in prefsNames }).sortedBy { it.name }
+    }
+
     /**
      * 从 GitHub 导入技能：仓库链接或 /tree/<分支>/<路径>。
      * 下载 zipball → 内存解压 → 扫描所有 SKILL.md（subPath 过滤）→ parseSkillMd 逐个入库。
@@ -544,7 +579,9 @@ object SkillStore {
     fun byIds(context: Context, ids: List<String>, personaId: String = ""): List<SeltranSkill> {
         if (ids.isEmpty()) return emptyList()
         val want = ids.toSet()
-        return scopedTo(load(context).filter { it.id in want && it.prompt.isNotBlank() }, personaId)
+        // 必须走 loadAll：选中项可能来自文件式库（fs_ 前缀），用 load() 会解析不到、
+        // attachedBlock 拼出空串，用户勾了技能却等于没勾。
+        return scopedTo(loadAll(context).filter { it.id in want && it.prompt.isNotBlank() }, personaId)
     }
 
     /** 「选择 → 发给 AI → AI 使用」这条链路的载荷：技能全文（隐藏 user 消息）。 */

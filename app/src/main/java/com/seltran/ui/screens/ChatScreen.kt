@@ -749,11 +749,16 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
             // 🔴 外提：原来每个 item lambda 内 O(n) 扫一遍 msgs（整体 O(n²)/次重组）
             val lastAiIdx = msgs.indexOfLast { it.role != "user" }
             itemsIndexed(msgs, key = { i, m -> "msg_${m.id}_$i" }) { i, m ->
+                // 🔴 正在生成的这条消息，正文一律取 vm.liveContent（独立 State）。
+                //    msgs 来自 current，而 current 会被磁盘快照整体替换 —— 旧快照里的
+                //    content 更短，直接显示它就是用户看到的「AI 内容被收回」。
+                val shown = if (m.id == vm.liveMsgId && vm.liveContent.isNotEmpty())
+                    m.copy(content = vm.liveContent) else m
                 MessageBubble(
-                    message = m,
+                    message = shown,
                     // 上游 showActions 门控：只在最后一条 AI 消息且本轮已结束时平铺操作行
                     showActions = i == lastAiIdx && !vm.streaming,
-                    onCopy = { clipboard.setText(AnnotatedString(m.content)); vm.showToast("已复制到剪贴板") },
+                    onCopy = { clipboard.setText(AnnotatedString(shown.content)); vm.showToast("已复制到剪贴板") },
                     onQuote = { vm.quoteReply(m) },
                     onRegenerate = { vm.regenerate(m) },
                     onDelete = { vm.deleteMessage(m) },

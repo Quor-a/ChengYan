@@ -65,10 +65,11 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // 已安装集合：每次 install/remove 后 +1 触发重算
+    // 已安装集合：每次 install/remove 后 +1 触发重算。
+    // 🔴 loadAll = prefs + filesDir/skills 双读，设置 › Skills 页下载的也算「已装」。
     var tick by remember { mutableIntStateOf(0) }
     val installed by remember(tick) {
-        mutableStateOf(SkillStore.load(ctx))
+        mutableStateOf(SkillStore.loadAll(ctx))
     }
     val installedOpenIds = remember(installed) {
         installed.filter { it.id.startsWith("cluster_gh_") }.map { it.id }.toHashSet()
@@ -86,6 +87,15 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
 
     fun idOf(e: OpenSkillHub.RemoteEntry) =
         "cluster_gh_" + SeltranSkill.sha1hex(e.key).take(12)
+
+    /** 卸一个技能：文件式库（`fs_` 前缀）走 SkillManager.delete，prefs 库走 SkillStore.remove。 */
+    fun uninstall(id: String) {
+        if (id.startsWith(SkillStore.FS_PREFIX)) {
+            com.seltran.data.SkillManager.delete(ctx, id.removePrefix(SkillStore.FS_PREFIX))
+        } else {
+            SkillStore.remove(ctx, id)
+        }
+    }
 
     // 切源就拉目录（已安装 tab 不发网络）。
     // 🔴 只依赖 tab：下载成功后靠 installed 重算已装态，不要再重拉一次目录 ——
@@ -168,10 +178,10 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                     ) {
                         items(list, key = { it.id }) { s ->
                             InstalledRow(s) {
-                                SkillStore.remove(ctx, s.id)
+                                uninstall(s.id)
                                 tick++
                                 toast = "已卸载「${s.name}」"
-                                onInstalled(SkillStore.load(ctx).size)
+                                onInstalled(SkillStore.loadAll(ctx).size)
                             }
                         }
                     }
@@ -234,10 +244,10 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                                 busy = busyKey == e.key,
                             ) {
                                 if (done) {
-                                    SkillStore.remove(ctx, idOf(e))
+                                    uninstall(idOf(e))
                                     tick++
                                     toast = "已卸载「${e.name}」"
-                                    onInstalled(SkillStore.load(ctx).size)
+                                    onInstalled(SkillStore.loadAll(ctx).size)
                                 } else {
                                     busyKey = e.key
                                     scope.launch {
@@ -246,7 +256,7 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                                         r.onSuccess { (skill, overwritten) ->
                                             tick++
                                             toast = if (overwritten) "已更新「${skill.name}」" else "已下载「${skill.name}」"
-                                            onInstalled(SkillStore.load(ctx).size)
+                                            onInstalled(SkillStore.loadAll(ctx).size)
                                         }.onFailure {
                                             toast = "下载失败：${it.message ?: it.javaClass.simpleName}"
                                         }
