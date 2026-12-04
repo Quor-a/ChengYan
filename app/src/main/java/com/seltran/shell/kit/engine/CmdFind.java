@@ -8,9 +8,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -21,6 +20,17 @@ import java.util.Map;
  * 想找某个东西但记不清它在哪张表里时，逐个命令去试很低效。
  *
  * 这条命令把它们全部打通，一次搜完。
+ *
+ * ── 关于「域」参数（踩过的坑） ──
+ *
+ * 旧版把第二个参数**强制**当域，不在域表里就直接报
+ *   `find battery health` → 「未知域: health」
+ * 于是「battery health」这种很自然的多关键字查询用不了，
+ * 而且报错只说"未知域"，不说"你其实可以不加域"。
+ *
+ * 现在：**第一个能识别的域才算域，其余一律当关键字**（全部满足才算命中），
+ * 并在输出里注明「health 不是域，已当作关键字」。
+ * 这样 `find battery health`、`find wake method`、`find adb_enabled prop` 都对。
  */
 public final class CmdFind implements Shell.Command {
 
@@ -30,9 +40,12 @@ public final class CmdFind implements Shell.Command {
     };
 
     public String name() { return "find"; }
-    public String desc() { return "★ 跨命令/服务/接口/常量/属性/包的统一搜索"; }
+    public String desc() { return "★ 跨命令/服务/接口/常量/属性/包的统一搜索（多关键字 AND）"; }
     public String usage() {
-        return "find <关键字> [域]        搜索，默认 all（全搜）\n"
+        return "find <关键字…> [域]       搜索，默认 all（全搜）\n"
+             + "\n"
+             + "多个关键字用空格分开，**全部满足**才算命中（AND）。\n"
+             + "域可以写在第 2 个及之后任意位置；不写就是全搜。\n"
              + "\n"
              + "域:\n"
              + "  cmd      shell 命令名\n"
@@ -42,7 +55,7 @@ public final class CmdFind implements Shell.Command {
              + "  const    常量名（Settings/AM/UM/PM/Intent，2400+ 个）\n"
              + "  prop     系统属性名（.prop 文件全量 + 运行时值）\n"
              + "  pkg      已安装包的包名\n"
-             + "  hidden   隐藏 API（@hide 成员，2678 个）\n"
+             + "  hidden   隐藏 API（@hide 成员）\n"
              + "  all      以上全部\n"
              + "\n"
              + "例:\n"
@@ -50,72 +63,119 @@ public final class CmdFind implements Shell.Command {
              + "  find reboot method       # 哪些接口有 reboot 方法\n"
              + "  find ADB const           # 常量里带 ADB 的\n"
              + "  find wifi svc            # 服务名里带 wifi 的\n"
+             + "  find battery health      # ★ 两个词都要有（以前会报「未知域」）\n"
+             + "  find settings secure     # 设置相关且带 secure 的\n"
              + "\n"
-             + "输出按域分组，每域最多显示 20 条，末尾给出总数。\n"
-             + "结果多时用域参数收窄。";
+             + "输出按域分组，每域最多显示 20 条，末尾给出总数。";
     }
 
     @Override
     public String exec(String[] argv, Shell sh) {
-        String kw = Shell.need(argv, 0, usage());
-        String domain = argv.length > 1 ? argv[1].toLowerCase() : "all";
+        String first = Shell.need(argv, 0, usage());
 
-        boolean ok = false;
-        for (String d : DOMAINS) {
-            if (d.equals(domain)) { ok = true; break; }
+        String domain = "all";
+        boolean domainSet = false;
+        List<String> kws = new ArrayList<>();
+        kws.add(first.toLowerCase(Locale.ROOT));
+        List<String> notDomain = new ArrayList<>();
+
+        for (int i = 1; i < argv.length; i++) {
+            String a = argv[i].toLowerCase(Locale.ROOT);
+            if (!domainSet && isDomain(a)) {
+                domain = a;
+                domainSet = true;
+            } else {
+                kws.add(a);
+                if (isDomain(a)) {
+                    // 第二个域写法（如 find x svc method）→ 只认第一个，其余当关键字
+                    notDomain.add(argv[i]);
+                } else if (i == 1) {
+                    notDomain.add(argv[i]);
+                }
+            }
         }
-        if (!ok) throw new Shell.CmdException("未知域: " + domain + "\n可用: "
-                + String.join(" ", DOMAINS));
 
-        String upper = kw.toUpperCase();
-        String lower = kw.toLowerCase();
+        String[] kwArr = kws.toArray(new String[0]);
+        String[] kwUpArr = new String[kwArr.length];
+        for (int i = 0; i < kwArr.length; i++) kwUpArr[i] = kwArr[i].toUpperCase(Locale.ROOT);
 
         StringBuilder sb = new StringBuilder();
-        int total = 0;
+        // 附注：把「不像域的词」当关键字这件事说清楚，避免用户以为参数被吃了
+        StringBuilder note = new StringBuilder();
+        if (!notDomain.isEmpty()) {
+            note.append("注：");
+            for (int i = 0; i < notDomain.size(); i++) {
+                if (i > 0) note.append("、");
+                note.append("「").append(notDomain.get(i)).append("」");
+            }
+            note.append(" 不是域，已当作关键字（全部满足才命中）。\n")
+                .append("    可用域: ").append(String.join(" ", DOMAINS)).append("\n");
+        }
 
+        int total = 0;
         if (domain.equals("all") || domain.equals("cmd")) {
-            total += searchCommands(sb, sh, lower, domain.equals("all"));
+            total += searchCommands(sb, sh, kwArr, domain.equals("all"));
         }
         if (domain.equals("all") || domain.equals("svc")) {
-            total += searchServices(sb, lower);
+            total += searchServices(sb, kwArr);
         }
         if (domain.equals("all") || domain.equals("iface")) {
-            total += searchIfaces(sb, lower);
+            total += searchIfaces(sb, kwArr);
         }
         if (domain.equals("all") || domain.equals("method")) {
-            total += searchMethods(sb, lower);
+            total += searchMethods(sb, kwArr);
         }
         if (domain.equals("all") || domain.equals("const")) {
-            total += searchConsts(sb, upper);
+            total += searchConsts(sb, kwUpArr);
         }
         if (domain.equals("all") || domain.equals("prop")) {
-            total += searchProps(sb, lower);
+            total += searchProps(sb, kwArr);
         }
         if (domain.equals("all") || domain.equals("pkg")) {
-            total += searchPkgs(sb, sh.context(), lower);
+            total += searchPkgs(sb, sh.context(), kwArr);
         }
         if (domain.equals("all") || domain.equals("hidden")) {
-            total += searchHidden(sb, lower);
+            total += searchHidden(sb, kwArr);
         }
 
+        String head = "── 搜索「" + String.join(" ", kws) + "」"
+                + (domainSet ? "（域: " + domain + "）" : "（全域）")
+                + " 共 " + total + " 处 ──\n";
         if (total == 0) {
-            return "无匹配: " + kw + "\n"
-                 + "  换个关键词，或指定域（如 find " + kw + " method）";
+            return "无匹配: " + String.join(" ", kws) + "\n"
+                 + note
+                 + "  换个关键词，或减少关键字个数（现在是全部满足才算命中）\n"
+                 + "  想只搜一个域: find " + first + " method";
         }
-        sb.insert(0, "── 搜索「" + kw + "」共 " + total + " 处 ──\n");
+        sb.insert(0, note + head);
         return sb.toString();
+    }
+
+    private static boolean isDomain(String s) {
+        for (String d : DOMAINS) if (d.equals(s)) return true;
+        return false;
+    }
+
+    /** 全部关键字都出现才算命中（AND） */
+    private static boolean hit(String text, String[] kws) {
+        if (text == null) return false;
+        String t = text.toLowerCase(Locale.ROOT);
+        for (String k : kws) {
+            if (!t.contains(k)) return false;
+        }
+        return true;
     }
 
     // ==================================================================
     //  各域
     // ==================================================================
 
-    private static int searchCommands(StringBuilder sb, Shell sh, String kw, boolean grouped) {
+    private static int searchCommands(StringBuilder sb, Shell sh, String[] kws, boolean grouped) {
         List<String> hits = new ArrayList<>();
         for (Map.Entry<String, Shell.Command> e : sh.commands().entrySet()) {
             String name = e.getKey();
-            if (name.contains(kw) || e.getValue().desc().toLowerCase().contains(kw)
-                    || e.getValue().usage().toLowerCase().contains(kw)) {
+            String hay = name + "\n" + e.getValue().desc() + "\n" + e.getValue().usage();
+            if (hit(hay, kws)) {
                 hits.add(String.format("  %-12s %s", name, e.getValue().desc()));
             }
         }
@@ -131,10 +191,10 @@ public final class CmdFind implements Shell.Command {
         return hits.size();
     }
 
-    private static int searchServices(StringBuilder sb, String kw) {
+    private static int searchServices(StringBuilder sb, String[] kws) {
         List<String> hits = new ArrayList<>();
         for (String s : com.seltran.shell.kit.SysServices.listServices()) {
-            if (s.toLowerCase().contains(kw)) hits.add(s);
+            if (hit(s, kws)) hits.add(s);
         }
         if (hits.isEmpty()) return 0;
         sb.append("\n【服务 ").append(hits.size()).append("】\n");
@@ -147,10 +207,10 @@ public final class CmdFind implements Shell.Command {
         return hits.size();
     }
 
-    private static int searchIfaces(StringBuilder sb, String kw) {
+    private static int searchIfaces(StringBuilder sb, String[] kws) {
         List<String> hits = new ArrayList<>();
         for (String i : TransactionCodes.interfaces()) {
-            if (i.toLowerCase().contains(kw)) hits.add(i);
+            if (hit(i, kws)) hits.add(i);
         }
         if (hits.isEmpty()) return 0;
         Collections.sort(hits);
@@ -162,12 +222,13 @@ public final class CmdFind implements Shell.Command {
     }
 
     /** 在 3236 个 AIDL 方法名里搜 —— 这是最有价值的一项 */
-    private static int searchMethods(StringBuilder sb, String kw) {
+    private static int searchMethods(StringBuilder sb, String[] kws) {
         List<String> hits = new ArrayList<>();
         for (String iface : TransactionCodes.interfaces()) {
             Map<String, Integer> tbl = TransactionCodes.table(iface);
             for (Map.Entry<String, Integer> e : tbl.entrySet()) {
-                if (e.getKey().toLowerCase().contains(kw)) {
+                // 方法名和接口名一起参与匹配：find IService reboot 这种也能中
+                if (hit(e.getKey() + "\n" + iface, kws)) {
                     hits.add(String.format("  %-42s %-26s 码=%d",
                             e.getKey(), iface, e.getValue()));
                 }
@@ -187,8 +248,11 @@ public final class CmdFind implements Shell.Command {
     }
 
     /** 在隐藏 API 索引里搜 */
-    private static int searchHidden(StringBuilder sb, String kw) {
-        java.util.List<String> hits = HiddenApiIndex.search(kw, null);
+    private static int searchHidden(StringBuilder sb, String[] kws) {
+        List<String> hits = new ArrayList<>();
+        for (String h : HiddenApiIndex.search(kws[0], null)) {
+            if (hit(h, kws)) hits.add(h);
+        }
         if (hits.isEmpty()) return 0;
         sb.append("\n【隐藏 API ").append(hits.size()).append("】\n");
         int n = 0;
@@ -211,7 +275,7 @@ public final class CmdFind implements Shell.Command {
             {"Intent",           "com.seltran.shell.kit.IntentKeys"},
     };
 
-    private static int searchConsts(StringBuilder sb, String kw) {
+    private static int searchConsts(StringBuilder sb, String[] kws) {
         List<String> hits = new ArrayList<>();
         for (String[] cc : CONST_CLASSES) {
             Class<?> c;
@@ -223,7 +287,8 @@ public final class CmdFind implements Shell.Command {
             for (Field f : c.getDeclaredFields()) {
                 if (!Modifier.isStatic(f.getModifiers())) continue;
                 String name = f.getName();
-                if (!name.toUpperCase().contains(kw)) continue;
+                // 类名也参与匹配（find SECURE const 能按表分组找）
+                if (!hit(name.toUpperCase(Locale.ROOT) + "\n" + cc[0].toUpperCase(Locale.ROOT), kws)) continue;
                 String val;
                 try {
                     f.setAccessible(true);
@@ -247,19 +312,18 @@ public final class CmdFind implements Shell.Command {
         return hits.size();
     }
 
-    private static int searchProps(StringBuilder sb, String kw) {
+    private static int searchProps(StringBuilder sb, String[] kws) {
         List<String> hits = new ArrayList<>();
-        // 用 propscan 那套：从 .prop 文件解析出全量属性名，再补上已知动态键
         for (String k : PropFiles.parseAll().keySet()) {
-            if (k.toLowerCase().contains(kw)) hits.add(k);
+            if (hit(k, kws)) hits.add(k);
         }
         for (String k : CmdPropWatch.watchedKeys()) {
-            if (k.toLowerCase().contains(kw) && !hits.contains(k)) hits.add(k);
+            if (hit(k, kws) && !hits.contains(k)) hits.add(k);
         }
-        // 用户可能直接给了一个完整属性名，试着读一下
-        if (!kw.isEmpty() && !hits.contains(kw)) {
-            String v = com.seltran.shell.kit.SysProps.get(kw);
-            if (v != null && !v.isEmpty()) hits.add(kw);
+        // 用户可能直接给了一个完整属性名，试着读一下（只对单关键字有意义）
+        if (kws.length == 1 && !hits.contains(kws[0])) {
+            String v = com.seltran.shell.kit.SysProps.get(kws[0]);
+            if (v != null && !v.isEmpty()) hits.add(kws[0]);
         }
         if (hits.isEmpty()) return 0;
         Collections.sort(hits);
@@ -274,12 +338,12 @@ public final class CmdFind implements Shell.Command {
         return hits.size();
     }
 
-    private static int searchPkgs(StringBuilder sb, Context ctx, String kw) {
+    private static int searchPkgs(StringBuilder sb, Context ctx, String[] kws) {
         PackageManager pm = ctx.getPackageManager();
         List<PackageInfo> ps = pm.getInstalledPackages(0);
         List<String> hits = new ArrayList<>();
         for (PackageInfo pi : ps) {
-            if (pi.packageName.toLowerCase().contains(kw)) hits.add(pi.packageName);
+            if (hit(pi.packageName, kws)) hits.add(pi.packageName);
         }
         if (hits.isEmpty()) return 0;
         Collections.sort(hits);

@@ -241,7 +241,33 @@ public final class CmdsDevice {
                     am.setStreamVolume(st, Integer.parseInt(argv[2]), 0);
                     return "✔ " + stream + " 音量 → " + argv[2];
                 }
-                return String.valueOf(am.getStreamVolume(st));
+                // 🔴 读值必须说清「0 是真静音还是读失败」。
+                //    旧版直接 return String.valueOf(getStreamVolume(st))，
+                //    返回值 0 既可能是真 0，也可能是任何异常被吞掉后的默认 ——
+                //    分不清就会误判成"系统静音了"。
+                try {
+                    int cur = am.getStreamVolume(st);
+                    int max = am.getStreamMaxVolume(st);
+                    StringBuilder sb = new StringBuilder(String.valueOf(cur));
+                    sb.append("    （流 ").append(stream).append("，范围 0-").append(max);
+                    try {
+                        boolean mute = am.isStreamMute(st);
+                        sb.append(mute ? "，当前**静音**（mute=true）" : "，未静音");
+                        if (mute && cur > 0) sb.append("；注意 mute 与 volume 是两套状态");
+                    } catch (Throwable ignored) { }
+                    if (cur == 0) {
+                        sb.append("；0 是真实值（该流确实为 0），不是读取失败");
+                    }
+                    sb.append("）");
+                    return sb.toString();
+                } catch (Throwable t) {
+                    Throwable root = t;
+                    while (root.getCause() != null) root = root.getCause();
+                    return "✘ 读 " + stream + " 音量失败: "
+                         + root.getClass().getSimpleName()
+                         + (root.getMessage() == null ? "" : ": " + root.getMessage())
+                         + "\n  （这条是读取异常，不是「音量=0」，别当成静音）";
+                }
             }
             throw new Shell.CmdException("未知子命令: " + sub);
         }

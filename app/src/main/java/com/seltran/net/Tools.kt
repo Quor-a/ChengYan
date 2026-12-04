@@ -120,6 +120,8 @@ object Tools {
                     "run 能读写 sysprop 与 settings 三表、dumpsys 任意服务、transact 任意 binder 方法、反射调 framework、" +
                     "注入 input、改分辨率/亮度/夜间模式、查权限与 AppOps、强停/启停/授权应用、查电池/温度/传感器/存储/网络/显示。" +
                     "与 linux 工具分工：linux 管文件与脚本（Alpine），本工具管 Android 系统本身。" +
+                    "判断「设置表能不能写」只用 `diag write`（真写临时键→读回→删除）的实测结果，" +
+                    "**不要**用权限位或权限数量推断 —— 实测存在「权限位 GRANTED 但 SettingsProvider 仍拒写」的机型。" +
                     "遇到 SecurityException / permission denied **不要反复改参数重试**：先 priv channels 看通道，有通道就改用 exec。")
                 put("parameters", buildJsonObject {
                     put("type", "object")
@@ -133,7 +135,8 @@ object Tools {
                         put("command", buildJsonObject {
                             put("type", "string")
                             put("description",
-                                "run：引擎命令行，如 `sysinfo`、`settings get global adb_enabled`、`dumpsys battery`。" +
+                                "run：引擎命令行，如 `sysinfo`、`settings get global adb_enabled`、`dumpsys battery`、" +
+                                "`diag write`（设置表真实写入测试）、`find battery health`（多关键字 AND）。" +
                                 "exec：真正的 shell 命令行，如 `id`、`ls -l /data/local/tmp`、`pm list packages -3`。" +
                                 "都支持引号与 `|` 管道、`;` 串联。不要用 watch / propwatch / death（长驻命令，会被拒绝）。")
                         })

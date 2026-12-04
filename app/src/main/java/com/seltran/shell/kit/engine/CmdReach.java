@@ -32,7 +32,7 @@ public final class CmdReach implements Shell.Command {
         return "reach              列出全部索引类的加载情况\n"
              + "reach ok           只列能加载的\n"
              + "reach no           只列加载不到的\n"
-             + "reach <类名>       单独查一个\n"
+             + "reach <类名>       单独查一个（短名/全限定名都收）\n"
              + "\n"
              + "── 解决什么 ──\n"
              + "索引有 5831 个隐藏成员，但\"索引里有\"和\"能调到\"是两回事。\n"
@@ -102,18 +102,49 @@ public final class CmdReach implements Shell.Command {
     }
 
     private static String one(String cls) {
+        String wanted = cls;
         List<HiddenApiIndex.Entry> es = HiddenApiIndex.of(cls);
         if (es == null) {
             for (String c : HiddenApiIndex.classes()) {
                 if (c.equalsIgnoreCase(cls)) { es = HiddenApiIndex.of(c); cls = c; break; }
             }
         }
+        // 口径统一：索引里存的是**短类名**（ActivityManager），
+        // 但 help 的例子里又让人写全限定名（android.app.ActivityManager），
+        // 第一次用必踩「索引里没有这个类」。这里两种写法都收。
         if (es == null) {
-            return "✘ 索引里没有这个类: " + cls + "\n  用 hide classes 看收录了哪些。";
+            String simple = shortName(cls);
+            if (!simple.equals(cls)) {
+                for (String c : HiddenApiIndex.classes()) {
+                    if (c.equalsIgnoreCase(simple)) {
+                        es = HiddenApiIndex.of(c);
+                        cls = c;
+                        break;
+                    }
+                }
+            }
+        }
+        if (es == null) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("✘ 索引里没有这个类: ").append(wanted).append("\n\n");
+            sb.append("  ⚠ 索引收录的是**短类名**（ActivityManager），不是全限定名。\n")
+              .append("    写 android.app.ActivityManager 也能识别，但如果它在索引外，两种写法都一样报错。\n");
+            String simple = shortName(wanted).toLowerCase();
+            java.util.List<String> near = new ArrayList<>();
+            for (String c : HiddenApiIndex.classes()) {
+                if (c.toLowerCase().contains(simple) || simple.contains(c.toLowerCase())) near.add(c);
+            }
+            if (!near.isEmpty()) {
+                sb.append("\n  名字相近的收录类: ").append(String.join(" ", near)).append("\n");
+            }
+            sb.append("\n  收录的 ").append(HiddenApiIndex.classCount()).append(" 个类: hide classes");
+            return sb.toString();
         }
         Class<?> c = load(cls);
         StringBuilder sb = new StringBuilder();
-        sb.append("── ").append(cls).append(" ──\n");
+        sb.append("── ").append(cls);
+        if (!wanted.equalsIgnoreCase(cls)) sb.append("（由 ").append(wanted).append(" 归一）");
+        sb.append(" ──\n");
         sb.append(Shell.kv("索引成员", es.size()));
         int st = 0;
         for (HiddenApiIndex.Entry e : es) if (e.isStatic) st++;
@@ -127,6 +158,15 @@ public final class CmdReach implements Shell.Command {
             sb.append("\n✔ 可加载，反射命令可用。");
         }
         return sb.toString();
+    }
+
+    /** `android.app.ActivityManager` / `android.app.ActivityManager$Task` → 短名 */
+    private static String shortName(String cls) {
+        if (cls == null) return "";
+        String s = cls;
+        int dot = s.lastIndexOf('.');
+        if (dot >= 0 && dot < s.length() - 1) s = s.substring(dot + 1);
+        return s;
     }
 
     private static Class<?> load(String simple) {

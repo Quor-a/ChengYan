@@ -22,18 +22,24 @@ public final class CmdDiag implements Shell.Command {
     public String usage() {
         return "diag quick     快速诊断（秒级，不逐服务探测）\n"
              + "diag full      完整诊断（含逐服务实测，耗时几十秒）\n"
+             + "diag write     ★只做设置表真实写入测试（写临时键→读回→删除）\n"
              + "\n"
              + "── 报告内容 ──\n"
              + "  1. 设备与系统版本\n"
              + "  2. 隐藏 API 状态（reflect 能不能用）\n"
              + "  3. 权限全景（normal / dangerous / signature 各拿到多少）\n"
              + "  4. 四通道可达性（binder / cmd / provider / intent）\n"
-             + "  5. 设置表可写性（system / secure / global）\n"
+             + "  5. 设置表可写性（权限位 + 可选真实写入）\n"
              + "  6. 结论：这台机器上普通 App 实际能做什么\n"
              + "\n"
              + "quick 和 full 的区别只在第 4 项：\n"
              + "  quick 只统计事务码表收录情况（本地查表，瞬间）\n"
              + "  full  会真的给每个服务发请求实测（慢，但准确）\n"
+             + "\n"
+             + "── 为什么还要 diag write ──\n"
+             + "第 5 项默认只查「权限位是否 GRANTED」。实测发现同一台机器上\n"
+             + "权限位可能是 GRANTED 但 SettingsProvider 仍然拒写 —— 两者不一致时\n"
+             + "以真实写入为准。diag write 就是那条判定线。\n"
              + "\n"
              + "想保存报告:  diag quick ; save diag.txt";
     }
@@ -41,13 +47,18 @@ public final class CmdDiag implements Shell.Command {
     @Override
     public String exec(String[] argv, Shell sh) {
         String mode = argv.length > 0 ? argv[0].toLowerCase() : "quick";
-        if (!mode.equals("quick") && !mode.equals("full")) {
-            throw new Shell.CmdException("只支持 quick / full");
+        if (!mode.equals("quick") && !mode.equals("full") && !mode.equals("write")) {
+            throw new Shell.CmdException("只支持 quick / full / write");
         }
         boolean full = mode.equals("full");
 
         StringBuilder sb = new StringBuilder();
         Context ctx = sh.context();
+
+        if (mode.equals("write")) {
+            sb.append(sh.settings().dumpWriteProbe());
+            return sb.toString();
+        }
 
         sb.append(sec("设备与系统"));
         sb.append(Shell.kv("机型", Build.MODEL + " (" + Build.MANUFACTURER + ")"));
@@ -69,9 +80,15 @@ public final class CmdDiag implements Shell.Command {
 
         sb.append(sec("设置表可写性"));
         sb.append(sh.settings().dumpPermissionState());
+        // 🔴 权限位与实际执行不是一回事：这一步是真写一个临时键再读回。
+        //    用户观察到的「可写性会翻」正是只看权限位造成的误判，
+        //    所以 diag 必须把实测结果一起给出来，两者不一致时以实测为准。
+        java.util.List<com.seltran.shell.kit.SysSettings.WriteProbe> probes =
+                sh.settings().probeWrites();
+        sb.append("\n").append(sh.settings().renderWriteProbe(probes));
 
         sb.append(sec("结论"));
-        sb.append(conclusion(sh));
+        sb.append(conclusion(sh, probes));
 
         return sb.toString();
     }
@@ -212,10 +229,26 @@ public final class CmdDiag implements Shell.Command {
         return sb.toString();
     }
 
-    private static String conclusion(Shell sh) {
+    private static String conclusion(Shell sh,
+                                     java.util.List<com.seltran.shell.kit.SysSettings.WriteProbe> probes) {
         StringBuilder sb = new StringBuilder();
-        boolean canWriteSys = sh.settings().canWriteSystem();
-        boolean canWriteSec = sh.settings().canWriteSecure();
+
+        // 🔴 结论里的「能不能写」一律以**真实写入**为准，不看权限位。
+        //    上一版直接用 canWriteSecure()（只读权限位），于是 pm grant 之后
+        //    diag 就翻成「可写」，但没人验证过值真能落库 —— 用户当场就质疑
+        //    「这只是判定变了，不算已验证」。凡是会误导后续动作的结论，
+        //    都必须由可验证的行为得出。
+        boolean realSys = false, realSecure = false, realGlobal = false;
+        boolean permSys = sh.settings().canWriteSystem();
+        boolean permSecure = sh.settings().canWriteSecure();
+        if (probes != null) {
+            for (com.seltran.shell.kit.SysSettings.WriteProbe p : probes) {
+                if (!p.ok) continue;
+                if (p.table.equals("system")) realSys = true;
+                if (p.table.equals("secure")) realSecure = true;
+                if (p.table.equals("global")) realGlobal = true;
+            }
+        }
 
         sb.append("这台机器上，普通第三方 App 实际能做的:\n\n");
         sb.append("  ✔ 读取：全部系统属性、三张设置表、进程/内存/电池/传感器/\n")
@@ -224,15 +257,32 @@ public final class CmdDiag implements Shell.Command {
         sb.append("  ✔ 调通：事务码表覆盖的服务方法（能否成功看服务端校验）\n");
         sb.append("  ✔ 控制：振动、音量、通知、剪切板写入、杀自己后台进程\n");
         sb.append("\n被挡住的:\n\n");
-        sb.append(canWriteSec ? "  ✔ 可写 secure/global 设置表\n"
-                              : "  ✘ 写 secure/global 设置表（需 WRITE_SECURE_SETTINGS, signature）\n");
-        sb.append(canWriteSys ? "  ✔ 可写 system 设置表\n"
-                              : "  ✘ 写 system 设置表（WRITE_SETTINGS 需在设置里手动开）\n");
+
+        sb.append(writeLine("写 secure 表", realSecure, permSecure, "WRITE_SECURE_SETTINGS"));
+        sb.append(writeLine("写 global 表", realGlobal, permSecure, "WRITE_SECURE_SETTINGS"));
+        sb.append(writeLine("写 system 表", realSys, permSys, "WRITE_SETTINGS（appop，需用户手动开）"));
+
         sb.append("  ✘ 重启/关机、改移动数据、强停他人应用、注入按键\n");
         sb.append("    （均为 signature 级，非 root 无解）\n");
         sb.append("\n想要上面那些，只有两条路：\n");
         sb.append("  1. 用 AOSP 公开的 test key 重新签名（仅对模拟器/自编译 ROM 有效）\n");
         sb.append("  2. 以 shell UID 运行（adb 授权一次，非 root）\n");
+        sb.append("\n注：本结论的「写」一律来自**真实写入测试**（写临时键→读回→删除），\n")
+          .append("    不是读权限位推出来的。权限位与实际能写不一致时以本结论为准。\n");
         return sb.toString();
+    }
+
+    /** 一行「能不能写」：以实测为准，并把权限位的分歧点出来。 */
+    private static String writeLine(String what, boolean realOk, boolean permOk, String permName) {
+        if (realOk) {
+            return "  ✔ " + what + "（实测通过）\n";
+        }
+        String base = "  ✘ " + what + "（实测被拒，需要 " + permName + "）\n";
+        if (permOk) {
+            // 这条正是用户踩到的坑：权限位看着给到了，实际写不进去。
+            base += "      ⚠ 但权限位显示已授予 —— 说而不等于能做。\n"
+                  + "        该 ROM 的 SettingsProvider 比权限位更严，别按「已可写」来规划操作。\n";
+        }
+        return base;
     }
 }

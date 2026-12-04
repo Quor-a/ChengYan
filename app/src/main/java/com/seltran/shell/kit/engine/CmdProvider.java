@@ -29,20 +29,33 @@ public final class CmdProvider implements Shell.Command {
     public String name() { return "provider"; }
     public String desc() { return "★ 访问任意 ContentProvider：query / call / insert / delete"; }
     public String usage() {
-        return "provider query <uri> [列名,列名…] [where]\n"
+        return "provider query <uri> [列名,列名…] [col=value…]\n"
              + "provider call <authority> <方法> [arg] [k=v k=v…]\n"
              + "provider insert <uri> <k=v> [k=v…]\n"
-             + "provider delete <uri> [where]\n"
+             + "provider delete <uri> [col=value…]\n"
              + "provider known                列出已知的系统 authority\n"
+             + "\n"
+             + "── 参数位置（最容易踩的一条）──\n"
+             + "  URI | 列名 | 过滤条件   ← 三个位置，别把过滤条件写到列名的位置上\n"
+             + "  列名只能是真列（Settings: name / value / is_preserved_in_restore），\n"
+             + "  写成 name=xxx 会被当成列名 → Invalid column。\n"
+             + "  现在 `name=xxx` 写在列位置会自动识别成过滤条件；\n"
+             + "  过滤条件里的 col=value 会自动转成 col=? 并绑定参数（SQLite 不接受直接写值）。\n"
+             + "\n"
+             + "  例:\n"
+             + "    provider query content://settings/global name,value name=adb_enabled\n"
+             + "    provider query content://settings/global \"\" name=adb_enabled\n"
+             + "    provider delete content://settings/global demo_key\n"
              + "\n"
              + "── call 是重点 ──\n"
              + "ContentProvider.call() 是 Provider 自带的 RPC 入口。\n"
              + "很多系统 Provider 在 call() 里塞了大量方法，这些既不出现在\n"
              + "AIDL 里、也没有 SDK 封装，只能这样调。\n"
              + "\n"
+             + "  ⚠ 方法名**大小写不敏感但不随意**：官方原名是 GET_global / PUT_system\n"
+             + "    （前半大写、后半小写）。写 get_global 也行，会自动规范化并在输出首行注明。\n"
+             + "\n"
              + "例:\n"
-             + "  provider query content://settings/global\n"
-             + "  provider query content://settings/secure name value\n"
              + "  provider call settings GET_global adb_enabled\n"
              + "                                    ↑ 键名是 arg，不是 extras\n"
              + "  provider call settings PUT_system demo value=1\n"
@@ -111,15 +124,42 @@ public final class CmdProvider implements Shell.Command {
             case "query": {
                 String uriStr = Shell.need(argv, 1, usage());
                 Uri uri = Uri.parse(uriStr);
+
+                String projArg = argv.length > 2 && !argv[2].isEmpty() ? argv[2] : null;
+                String whereArg = argv.length > 3 ? argv[3] : null;
+
+                // 容错①：把过滤条件写在「列」的位置。
+                // 实测坑：`provider query content://settings/global name=adb_enabled`
+                // 会被当成投影列 → SettingsProvider 的 normalizeProjection 抛
+                // IllegalArgumentException("Invalid column: name=adb_enabled")，
+                // 报错只说列名非法，完全没提示「你其实是想过滤」。
+                if (projArg != null && whereArg == null && projArg.contains("=")) {
+                    whereArg = projArg;
+                    projArg = null;
+                }
+
                 String[] proj = null;
-                if (argv.length > 2 && !argv[2].isEmpty()) proj = argv[2].split(",");
-                String where = argv.length > 3 ? argv[3] : null;
-                return doQuery(cr, uri, proj, where);
+                if (projArg != null) {
+                    proj = projArg.split(",");
+                    for (int i = 0; i < proj.length; i++) proj[i] = proj[i].trim();
+                }
+
+                // 容错②：where 里写 `col=value` 不写占位符 —— SQLite 不允许，
+                // 但用户都这么写。这里自动转成 `col=?` + selectionArgs。
+                Where w = parseWhere(whereArg);
+                String r = doQuery(cr, uri, proj, w.sel, w.args);
+                if (w.note != null) r = "（" + w.note + "）\n" + r;
+                return r;
             }
 
             case "call": {
                 String authority = Shell.need(argv, 1, usage());
-                String method = Shell.need(argv, 2, usage());
+                String methodRaw = Shell.need(argv, 2, usage());
+                // 🔴 方法名忽略大小写匹配，但**必须用官方原名去调**。
+                // 实测坑：`get_global` 报找不到方法，官方是 `GET_global`
+                // （前半大写、后半小写），大小写敏感且毫无提示。
+                String method = ProviderMethods.canonical(methodRaw);
+                boolean renamed = !method.equals(methodRaw);
 
                 // arg 是 call() 的独立参数，不是 extras 里的键。
                 // 官方 ProviderMethods 表里标了哪些方法需要 arg，
@@ -152,7 +192,11 @@ public final class CmdProvider implements Shell.Command {
                     }
                 }
                 Bundle extras = parseExtras(argv, extrasStart);
-                return doCall(cr, authority, method, arg, extras);
+                String r = doCall(cr, authority, method, arg, extras);
+                if (renamed) {
+                    r = "（方法名已规范化：" + methodRaw + " → " + method + "）\n" + r;
+                }
+                return r;
             }
 
             case "insert": {
@@ -169,10 +213,10 @@ public final class CmdProvider implements Shell.Command {
 
             case "delete": {
                 String uriStr = Shell.need(argv, 1, usage());
-                String where = argv.length > 2 ? argv[2] : null;
+                Where w = parseWhere(argv.length > 2 ? argv[2] : null);
                 try {
-                    int n = cr.delete(Uri.parse(uriStr), where, null);
-                    return "✔ 删除 " + n + " 行";
+                    int n = cr.delete(Uri.parse(uriStr), w.sel, w.args);
+                    return (w.note == null ? "" : "（" + w.note + "）\n") + "✔ 删除 " + n + " 行";
                 } catch (Throwable t) {
                     return formatErr(t, "delete");
                 }
@@ -188,9 +232,9 @@ public final class CmdProvider implements Shell.Command {
     // ==================================================================
 
     private static String doQuery(ContentResolver cr, Uri uri,
-                                  String[] proj, String where) {
+                                  String[] proj, String where, String[] whereArgs) {
         StringBuilder sb = new StringBuilder();
-        try (Cursor c = cr.query(uri, proj, where, null, null)) {
+        try (Cursor c = cr.query(uri, proj, where, whereArgs, null)) {
             if (c == null) {
                 return "✘ 返回 null 游标\n"
                      + "  可能原因: URI 不存在、Provider 未导出、或无权限。\n"
@@ -242,10 +286,109 @@ public final class CmdProvider implements Shell.Command {
                 sb.append("\n");
             }
             if (rows > shown) sb.append("… 仅显示前 ").append(shown).append(" 行\n");
+            if (where != null) {
+                sb.append("\n  过滤条件: ").append(where);
+                if (whereArgs != null && whereArgs.length > 0) {
+                    sb.append("  ← ").append(java.util.Arrays.toString(whereArgs));
+                }
+                sb.append("\n");
+            }
             return sb.toString();
         } catch (Throwable t) {
-            return formatErr(t, "query");
+            Throwable root = t;
+            while (root.getCause() != null) root = root.getCause();
+            String msg = root.getMessage() == null ? "" : root.getMessage();
+            StringBuilder eb = new StringBuilder();
+            eb.append("✘ query 失败: ")
+              .append(root.getClass().getSimpleName()).append(": ").append(msg).append("\n");
+            // 「Invalid column」几乎全是位置写错，不是权限 —— 直接给出正确姿势
+            if (msg.toLowerCase().contains("invalid column")) {
+                eb.append("  → 这不是权限问题，是**参数位置**问题。\n")
+                  .append("    Settings 的 query 参数顺序是: URI | 列名,列名 | 过滤条件\n")
+                  .append("    列名只能是 name / value / is_preserved_in_restore 这类真列，\n")
+                  .append("    `name=xxx` 属于**过滤条件**，要放在第 3 个位置：\n")
+                  .append("      provider query content://settings/global \"\" name=adb_enabled\n")
+                  .append("      provider query content://settings/global name,value name=adb_enabled\n")
+                  .append("    （本命令已能自动识别 `name=xxx` 写在列位置的情况，\n")
+                  .append("      若仍报错说明是别的列名拼错了）\n")
+                  .append("  可用列: provider cols\n");
+            } else if (root instanceof SecurityException) {
+                eb.append("  → 该 Provider 有权限保护，普通 App 被拒。\n")
+                  .append("    看它声明了什么: dumpsys package providers\n")
+                  .append("    要真读到数据: exec 走 shell 身份（provider 走的是 App 自己的 uid）\n");
+            }
+            return eb.toString();
         }
+    }
+
+    // ==================================================================
+    //  where 子句解析
+    // ==================================================================
+
+    /** 解析后的过滤条件 */
+    private static final class Where {
+        final String sel;
+        final String[] args;
+        /** 做了自动转换时的说明，给用户看；没转换则为 null */
+        final String note;
+
+        Where(String sel, String[] args, String note) {
+            this.sel = sel;
+            this.args = args;
+            this.note = note;
+        }
+    }
+
+    /**
+     * 把用户习惯的 `col=value` 写法转成 SQLite 认的 `col=?` + selectionArgs。
+     *
+     * 为什么要做这件事：
+     *   直接写 `provider query content://settings/global "" name=adb_enabled`
+     *   会让 selection 变成字符串 "name=adb_enabled" → SQLite 报
+     *   `no such column: name` 或直接 0 行；而报错信息完全指向不了"缺占位符"。
+     *
+     * 规则（保守，只在**肯定**是 k=v 时转换）：
+     *   · 含 `?` → 原样使用（用户自己写了占位符）
+     *   · 否则按空格切成若干并列条件，每段必须含 `=`；全部满足才转换
+     *   · 值两端的单/双引号会剥掉
+     */
+    private static Where parseWhere(String where) {
+        if (where == null || where.trim().isEmpty()) return new Where(null, null, null);
+        String w = where.trim();
+
+        if (w.contains("?")) {
+            return new Where(w, null,
+                    "where 里用了占位符 ?，但本命令不接收 selectionArgs —— "
+                    + "要么写 col=value，要么会得到空结果");
+        }
+
+        String[] parts = w.split("\\s+");
+        List<String> conds = new ArrayList<>();
+        List<String> args = new ArrayList<>();
+        for (String p : parts) {
+            if (p.equalsIgnoreCase("and") || p.equalsIgnoreCase("or")) {
+                conds.add(p.toUpperCase());
+                continue;
+            }
+            int eq = p.indexOf('=');
+            if (eq <= 0) {
+                // 有一段不是 k=v → 整体原样传下去，不做猜测
+                return new Where(w, null, null);
+            }
+            String k = p.substring(0, eq);
+            String v = p.substring(eq + 1);
+            if (v.length() >= 2
+                    && ((v.startsWith("'") && v.endsWith("'"))
+                        || (v.startsWith("\"") && v.endsWith("\"")))) {
+                v = v.substring(1, v.length() - 1);
+            }
+            conds.add(k + "=?");
+            args.add(v);
+        }
+        if (args.isEmpty()) return new Where(w, null, null);
+        return new Where(String.join(" ", conds), args.toArray(new String[0]),
+                "已自动把 " + w + " 转成 " + String.join(" ", conds)
+                + " 并绑定参数（SQLite 不接受 where 里直接写值）");
     }
 
     private static String pad(String s, int w) {

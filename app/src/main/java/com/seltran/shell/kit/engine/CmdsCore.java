@@ -759,7 +759,19 @@ public final class CmdsCore {
                  + "\n"
                  + "原理：向 Binder 发 DUMP_TRANSACTION(0x5f444d50)，\n"
                  + "      把一个 pipe 的写端塞进 Parcel，再从读端把服务输出读回来。\n"
-                 + "      完全不走 Runtime.exec，因此不需要 shell 权限。";
+                 + "      完全不走 Runtime.exec，因此不需要 shell 权限。\n"
+                 + "\n"
+                 + "服务名解析（本机实测踩过坑，特意做了容错）:\n"
+                 + "  · servicemanager 的名字**大小写敏感**，surfaceflinger ≠ SurfaceFlinger\n"
+                 + "  · 名字不对时自动尝试：忽略大小写 → 别名表 → 唯一模糊匹配\n"
+                 + "    （如 battery → batteryproperties，会在输出首行注明替换）\n"
+                 + "  · 仍拿不到 → 有提权通道就自动改用 shell 通道（等同 adb shell dumpsys），\n"
+                 + "    没有通道才输出「服务名错 / 客户端取句柄失败」的判定报告\n"
+                 + "\n"
+                 + "常见服务名: activity package window power alarm display audio wifi\n"
+                 + "            battery batteryproperties batterystats sensorservice\n"
+                 + "            SurfaceFlinger input_method notification mount user\n"
+                 + "不确定有哪些: service list | grep 关键字";
         }
 
         private static final int DUMP_TRANSACTION = 0x5f444d50; // '_DMP'
@@ -769,13 +781,48 @@ public final class CmdsCore {
             String[] args = new String[Math.max(0, argv.length - 1)];
             System.arraycopy(argv, 1, args, 0, args.length);
 
-            IBinder binder = SysServices.getService(svc);
-            if (binder == null) return "✘ 拿不到服务: " + svc;
+            // ── 服务名解析（本项目补的）────────────────────────────────
+            // 旧实现只有 SysServices.getService(svc) 一次调用，名字一不对就只吐
+            // 「✘ 拿不到服务: battery」——三种情况看起来完全一样：
+            //   ① 本机没注册这个名字  ② 大小写敲错  ③ 客户端取句柄失败
+            // 现在先走解析（精确→忽略大小写→别名→唯一模糊），再走 shell 通道兜底，
+            // 最后才给可判定报告。实测 `dumpsys battery` 挂在这条上。
+            com.seltran.shell.kit.SvcNames.Hit hit = com.seltran.shell.kit.SvcNames.resolve(svc);
+            if (hit == null) {
+                String viaShell = com.seltran.shell.kit.SvcNames.dumpsysViaChannel(svc, args);
+                if (viaShell != null) {
+                    return "（进程内拿不到服务 " + svc + "，已改用 shell 通道执行，"
+                         + "输出等同 adb shell dumpsys " + svc + "）\n"
+                         + truncate(viaShell);
+                }
+                return com.seltran.shell.kit.SvcNames.diagnose(svc);
+            }
 
-            String out = PipeTransact.dump(binder, args);
-            if (out == null) return "（该服务未输出内容）";
+            String out = PipeTransact.dump(hit.binder, args);
+            StringBuilder pre = new StringBuilder();
+            if (hit.note != null) pre.append("（").append(hit.note).append("）\n");
+
+            if (out == null || out.isEmpty()) {
+                return pre
+                     + "（该服务没有输出内容）\n"
+                     + "  两种可能，别混：\n"
+                     + "   · 服务端按 uid 拒了 dump（需要 android.permission.DUMP）\n"
+                     + "     → 用 exec dumpsys " + hit.name + " 以 shell 身份做同一件事\n"
+                     + "   · 这个服务本身就没实现 dump()（如纯 HAL/只读注册器）\n"
+                     + "  权限被拒时正常会回 SecurityException，没回异常就是第二种。";
+            }
+            if (out.startsWith("✘")) {
+                // SecurityException 之类：如实转述，并给出可执行的下一步
+                return pre + out
+                     + "\n  这是 uid 被拒，不是命令坏了。改走提权通道：\n"
+                     + "    exec dumpsys " + hit.name;
+            }
+            return pre + truncate(out);
+        }
+
+        private static String truncate(String out) {
             if (out.length() > 8000) {
-                out = out.substring(0, 8000) + "\n… 已截断";
+                return out.substring(0, 8000) + "\n… 已截断（共 " + out.length() + " 字符）";
             }
             return out;
         }
@@ -929,14 +976,50 @@ public final class CmdsCore {
 
         public String exec(String[] argv, Shell sh) {
             StringBuilder sb = new StringBuilder();
-            sb.append("════ 属性 ════\n").append(SysProps.dumpSnapshot());
-            sb.append("\n════ 设置 ════\n").append(sh.settings().dumpSnapshot());
-            sb.append("\n════ 服务 ════\n")
-              .append(Shell.kv("已注册服务数", SysServices.listServices().size()))
-              .append(Shell.kv("隐藏API解除", HiddenApi.isBypassed()))
-              .append(Shell.kv("可写System表", sh.settings().canWriteSystem()));
-            sb.append("\n════ 电话 ════\n").append(sh.telephony().dumpSnapshot());
+            List<String> failed = new ArrayList<>();
+
+            // 🔴 每一段独立容错。
+            // 旧版是四段裸串，任何一段里任何一个键抛异常（实测
+            // `lock_pattern_visible_pattern` 抛 SecurityException），
+            // 整条 sysinfo 直接崩、一个字符都拿不到 —— 单点故障拖垮整条命令。
+            // 现在一段挂了只标该段，其余照常输出。
+            section(sb, failed, "属性", () -> SysProps.dumpSnapshot());
+            section(sb, failed, "设置", () -> sh.settings().dumpSnapshot());
+            section(sb, failed, "服务", () -> Shell.kv("已注册服务数", SysServices.listServices().size())
+                    + Shell.kv("隐藏API解除", HiddenApi.isBypassed())
+                    + Shell.kv("可写System表", sh.settings().canWriteSystem()));
+            section(sb, failed, "电话", () -> sh.telephony().dumpSnapshot());
+
+            if (!failed.isEmpty()) {
+                sb.append("\n⚠ 以下段落读取失败（其余段落不受影响）：\n");
+                for (String f : failed) sb.append("  · ").append(f).append("\n");
+                sb.append("  想单独排查某段: 属性→sysprop dump / 设置→settings snapshot /")
+                  .append(" 服务→service list / 电话→telephony\n");
+            }
             return sb.toString();
+        }
+
+        /** 跑一段，失败只记录不抛出 */
+        private static void section(StringBuilder sb, List<String> failed,
+                                    String title, Section body) {
+            sb.append("════ ").append(title).append(" ════\n");
+            try {
+                String s = body.get();
+                sb.append(s == null || s.isEmpty() ? "（无内容）\n" : s);
+                if (!s.endsWith("\n")) sb.append("\n");
+            } catch (SecurityException e) {
+                sb.append("✘ 整段被拒: SecurityException")
+                  .append(e.getMessage() == null ? "" : "（" + e.getMessage() + "）").append("\n");
+                failed.add(title + "（权限不足）");
+            } catch (Throwable t) {
+                sb.append("✘ 整段失败: ").append(t.getClass().getSimpleName())
+                  .append(t.getMessage() == null ? "" : "（" + t.getMessage() + "）").append("\n");
+                failed.add(title + "（" + t.getClass().getSimpleName() + "）");
+            }
+        }
+
+        private interface Section {
+            String get() throws Throwable;
         }
     }
 

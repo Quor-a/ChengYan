@@ -125,7 +125,7 @@ public final class CmdHide implements Shell.Command {
         String cls = first;
         List<HiddenApiIndex.Entry> es = HiddenApiIndex.of(cls);
         if (es == null) {
-            // 容错：用户可能只写了简单类名
+            // 容错：用户可能只写了简单类名 —— 或反过来写了全限定名
             for (String c : HiddenApiIndex.classes()) {
                 if (c.equalsIgnoreCase(cls)) {
                     cls = c;
@@ -135,8 +135,31 @@ public final class CmdHide implements Shell.Command {
             }
         }
         if (es == null) {
-            StringBuilder sb = new StringBuilder("✘ 未收录类: " + cls + "\n\n已收录的:\n  ");
-            sb.append(String.join(" ", HiddenApiIndex.classes()));
+            String simple = shortName(cls);
+            if (!simple.equals(cls)) {
+                for (String c : HiddenApiIndex.classes()) {
+                    if (c.equalsIgnoreCase(simple)) {
+                        cls = c;
+                        es = HiddenApiIndex.of(c);
+                        break;
+                    }
+                }
+            }
+        }
+        if (es == null) {
+            // 报错要把「收录的是短名」讲明白，否则每次都得先跑 hide classes 才知道口径
+            StringBuilder sb = new StringBuilder("✘ 未收录类: " + first + "\n\n");
+            sb.append("  ⚠ 这里收录的是**短类名**（如 ActivityManager），不是全限定名。\n")
+              .append("    全限定名也能识别，但如果它不在索引里，两种写法结果一样。\n\n");
+            String simple = shortName(first).toLowerCase();
+            StringBuilder near = new StringBuilder();
+            for (String c : HiddenApiIndex.classes()) {
+                if (c.toLowerCase().contains(simple) || simple.contains(c.toLowerCase())) {
+                    near.append(" ").append(c);
+                }
+            }
+            if (near.length() > 0) sb.append("名字相近的:").append(near).append("\n\n");
+            sb.append("全部收录:\n  ").append(String.join(" ", HiddenApiIndex.classes()));
             return sb.toString();
         }
 
@@ -183,7 +206,7 @@ public final class CmdHide implements Shell.Command {
     private static String listStatic(String clsName) {
         List<HiddenApiIndex.Entry> es = HiddenApiIndex.of(clsName);
         if (es == null) {
-            // 容错：用户可能只写了简单类名
+            // 容错：简单类名 / 全限定名 / 大小写差异都收
             for (String c : HiddenApiIndex.classes()) {
                 if (c.equalsIgnoreCase(clsName)) {
                     clsName = c;
@@ -193,8 +216,20 @@ public final class CmdHide implements Shell.Command {
             }
         }
         if (es == null) {
-            return "✘ 未收录类: " + clsName + "\n\n已收录的:\n  "
-                    + String.join(" ", HiddenApiIndex.classes());
+            String simple = shortName(clsName);
+            if (!simple.equals(clsName)) {
+                for (String c : HiddenApiIndex.classes()) {
+                    if (c.equalsIgnoreCase(simple)) {
+                        clsName = c;
+                        es = HiddenApiIndex.of(c);
+                        break;
+                    }
+                }
+            }
+        }
+        if (es == null) {
+            return "✘ 未收录类: " + clsName + "\n  收录的是短类名（如 ActivityManager）\n"
+                    + "  全部收录:\n  " + String.join(" ", HiddenApiIndex.classes());
         }
         StringBuilder sb = new StringBuilder();
         int n = 0;
@@ -208,5 +243,14 @@ public final class CmdHide implements Shell.Command {
             return title + "（这个类没有收录到静态成员；去掉 static 看全部）";
         }
         return title + sb + "\n  这些可以直接 reflect call / get，不需要先造对象。";
+    }
+
+    /** `android.app.ActivityManager` → `ActivityManager` */
+    private static String shortName(String cls) {
+        if (cls == null) return "";
+        String s = cls;
+        int dot = s.lastIndexOf('.');
+        if (dot >= 0 && dot < s.length() - 1) s = s.substring(dot + 1);
+        return s;
     }
 }

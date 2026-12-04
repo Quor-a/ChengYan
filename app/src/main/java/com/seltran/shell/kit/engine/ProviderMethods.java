@@ -136,10 +136,33 @@ public final class ProviderMethods {
     public static int count() { return LIST.length; }
 
     /** 按方法名查；没有返回 null */
+    /**
+     * 按方法名找（**忽略大小写**）。
+     *
+     * 实测坑：`provider call settings get_global adb_enabled` 报「找不到方法」，
+     * 因为 SettingsProvider 的 switch 用的是 `GET_global`（前半大写、后半小写）。
+     * 大小写敏感又没有任何提示，第一次用必踩。所以这里统一按忽略大小写匹配，
+     * 返回的 {@link M#method} 是**官方原名**，调用方必须用它去调。
+     */
     public static M find(String method) {
+        if (method == null) return null;
         for (M m : LIST) {
             if (m.method.equals(method)) return m;
         }
+        for (M m : LIST) {
+            if (m.method.equalsIgnoreCase(method)) return m;
+        }
+        // 再给一次机会：去掉下划线后比较（getglobal / GET_GLOBAL → GET_global）
+        String norm = method.replace("_", "").toLowerCase(java.util.Locale.ROOT);
+        for (M m : LIST) {
+            if (m.method.replace("_", "").toLowerCase(java.util.Locale.ROOT).equals(norm)) return m;
+        }
         return null;
+    }
+
+    /** 官方原名；找不到原样返回。调用前置参数时用它。 */
+    public static String canonical(String method) {
+        M m = find(method);
+        return m == null ? method : m.method;
     }
 }

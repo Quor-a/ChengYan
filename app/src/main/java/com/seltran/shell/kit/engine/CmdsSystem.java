@@ -131,12 +131,45 @@ public final class CmdsSystem {
             throw new Shell.CmdException("未知子命令: " + sub);
         }
 
+        /** 刷新率去掉多余小数：60.0 → 60，89.97 → 89.97（避免 59.94006 这种长尾）。 */
+        private static String nf(float hz) {
+            if (Math.abs(hz - Math.round(hz)) < 0.05f) {
+                return String.valueOf(Math.round(hz));
+            }
+            return new java.math.BigDecimal(Float.toString(hz))
+                    .setScale(2, java.math.RoundingMode.HALF_UP)
+                    .stripTrailingZeros().toPlainString();
+        }
+
         private static String describe(Display d, boolean verbose) {
             StringBuilder sb = new StringBuilder();
             sb.append("── Display #").append(d.getDisplayId()).append("  ")
               .append(d.getName()).append("\n");
             sb.append(Shell.kv("  状态", d.getState() == Display.STATE_ON ? "亮" : "非亮"));
-            sb.append(Shell.kv("  刷新率", d.getRefreshRate() + " Hz"));
+            // 🔴 getRefreshRate() 返回的是**当前**刷新率，不是屏幕固有值。
+            //    可变刷新率屏（LTPO/120Hz 高刷）会随画面动/静、省电策略实时切换，
+            //    所以同一台机器隔一分钟跑两次可能一次 60 一次 90 —— 那是真实现象，
+            //    不是读错。必须把「当前 / 当前模式 / 峰值」三个数分开写，
+            //    否则用户会以为工具在瞎报，或者拿它跟 adb 的固定值对比得出错结论。
+            float curHz = d.getRefreshRate();
+            sb.append(Shell.kv("  刷新率(当前此刻)", curHz + " Hz   ← 会随画面/省电策略变化"));
+            try {
+                Display.Mode m = d.getMode();
+                if (m != null) {
+                    sb.append(Shell.kv("  当前模式",
+                            "#" + m.getModeId() + "  " + m.getPhysicalWidth() + "x"
+                            + m.getPhysicalHeight() + " @" + nf(m.getRefreshRate()) + "Hz"));
+                }
+            } catch (Throwable ignored) { }
+            try {
+                Display.Mode[] modes = d.getSupportedModes();
+                float maxHz = 0;
+                for (Display.Mode mm : modes) maxHz = Math.max(maxHz, mm.getRefreshRate());
+                if (maxHz > 0) {
+                    sb.append(Shell.kv("  峰值刷新率(该屏能力)", nf(maxHz) + " Hz   ← 固定值"));
+                }
+                sb.append(Shell.kv("  支持的模式数", modes.length));
+            } catch (Throwable ignored) { }
             android.graphics.Point p = new android.graphics.Point();
             d.getRealSize(p);
             sb.append(Shell.kv("  物理分辨率", p.x + " x " + p.y));
