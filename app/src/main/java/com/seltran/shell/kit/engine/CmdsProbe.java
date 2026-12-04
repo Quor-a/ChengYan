@@ -367,8 +367,10 @@ public final class CmdsProbe {
                     }
                 } catch (PackageManager.NameNotFoundException ignored) { }
                 StringBuilder sb = new StringBuilder();
-                sb.append(String.format("%-16s %-10s %-12s %-34s %s%n",
-                        "能力面", "声明", "自检", "权限", "AppOps OPSTR"));
+                // 中文占两格，%-16s 按字符数补空格会让整列错位 —— 一律走 padW。
+                sb.append(padW("能力面", 14)).append(padW("声明", 8))
+                  .append(padW("自检", 13)).append(padW("权限", 45))
+                  .append("AppOps OPSTR").append('\n');
                 int nd = 0, nu = 0;
                 for (String[] r : PermissionFaces.FACES) {
                     String face = r[0], perm = r[1], op = r[2];
@@ -396,10 +398,10 @@ public final class CmdsProbe {
                                 == PackageManager.PERMISSION_GRANTED
                                 ? "GRANTED" : "DENIED";
                     }
-                    sb.append(String.format("%-16s %-10s %-12s %-34s %s%n",
-                            face, state, selfCheck,
-                            perm.isEmpty() ? "（无系统权限）" : perm,
-                            op.isEmpty() ? "—" : op));
+                    sb.append(padW(face, 14)).append(padW(state, 8))
+                      .append(padW(selfCheck, 13))
+                      .append(padW(perm.isEmpty() ? "（无系统权限）" : perm, 45))
+                      .append(op.isEmpty() ? "—" : op).append('\n');
                 }
                 sb.insert(0, String.format(
                         "共 %d 个能力面：已声明 %d / 未声明 %d / 无系统权限 %d%n%n",
@@ -411,6 +413,23 @@ public final class CmdsProbe {
                 return sb.toString();
             }
             throw new Shell.CmdException("未知子命令: " + sub);
+        }
+
+        /**
+         * 按**显示宽度**补齐：汉字/全角标点占两格，ASCII 占一格。
+         *
+         * 为什么不直接 String.format("%-16s")：那按 char 数补，中文列会整体
+         * 左偏，手机上看着像没对齐的表。超宽不截断（宁可错位也不丢信息）。
+         */
+        private static String padW(String s, int width) {
+            int w = 0;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                w += (c >= 0x1100 && c <= 0xFF60) ? 2 : 1;
+            }
+            StringBuilder sb = new StringBuilder(s);
+            for (int i = w; i < width; i++) sb.append(' ');
+            return sb.toString();
         }
 
         /** 真查 protectionLevel，而不是靠权限名猜档位。 */
