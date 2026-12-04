@@ -32,6 +32,9 @@ public final class CmdIntent implements Shell.Command {
              + "附加参数写法:\n"
              + "  s:k=v    String     i:k=v    int     b:k=v    boolean\n"
              + "  l:k=v    long       f:k=v    float\n"
+             + "  d:<uri>  设置 data（打开网页/文件必须有它）\n"
+             + "  t:<mime> 设置 type，可与 d: 同用（内部走 setDataAndType）\n"
+             + "  F:<整数|0x…> 追加 flag，如 F:0x10000000 = NEW_TASK\n"
              + "  不写类型前缀则按 String\n"
              + "\n"
              + "例:\n"
@@ -40,6 +43,12 @@ public final class CmdIntent implements Shell.Command {
              + "  intent broadcast android.intent.action.CLOSE_SYSTEM_DIALOGS\n"
              + "  intent component com.android.settings com.android.settings.Settings\n"
              + "  intent resolve android.intent.action.MAIN\n"
+             + "  intent activity android.intent.action.VIEW d:https://example.com\n"
+             + "                                           # 系统浏览器打开网页\n"
+             + "  intent activity android.intent.action.VIEW d:content://… t:audio/*\n"
+             + "                                           # 系统音乐播放器\n"
+             + "  intent activity android.intent.action.VIEW d:content://… t:application/pdf\n"
+             + "                                           # 系统文档/查看器\n"
              + "\n"
              + "说明:\n"
              + "  · 启动 Activity 不需要任何权限，能不能起来看对方是否 exported\n"
@@ -173,11 +182,49 @@ public final class CmdIntent implements Shell.Command {
         }
     }
 
-    /** 按 s:/i:/b:/l:/f: 前缀填 extras */
+    /**
+     * 按前缀填充 Intent。
+     *
+     * 前缀分两组，必须分开处理：
+     *   d:&lt;uri&gt;      setData        （打开浏览器 / 音乐 / 文档必须有它）
+     *   t:&lt;mime&gt;     setType
+     *   F:&lt;整数|0x…&gt;  addFlags       （大写 F，和小写 f:float extra 区分）
+     *   s:/i:/l:/f:/b: + k=v       extras
+     *
+     * 🔴 关键坑：Intent.setData() 会清掉 type，setType() 会清掉 data。
+     *    两者同时出现时必须用 setDataAndType() 一次设完，否则「用浏览器
+     *    打开带 MIME 的链接」会静默丢掉半个参数，而且不报错。
+     */
     private static void fillExtras(Intent it, String[] argv, int start) {
         if (argv.length <= start) return;
+
+        // 第一遍：只收结构字段，不碰 extras
+        String data = null, mime = null;
+        int flags = 0;
         for (int i = start; i < argv.length; i++) {
             String spec = argv[i];
+            if (spec.startsWith("d:") && spec.length() > 2) {
+                data = spec.substring(2);
+            } else if (spec.startsWith("t:") && spec.length() > 2) {
+                mime = spec.substring(2);
+            } else if (spec.startsWith("F:") && spec.length() > 2) {
+                try {
+                    flags |= Integer.decode(spec.substring(2));
+                } catch (NumberFormatException ignored) {
+                    // 非法 flag 直接忽略，不让它变成 extra 静默混进去
+                }
+            }
+        }
+        if (data != null || mime != null) {
+            it.setDataAndType(data == null ? null : android.net.Uri.parse(data), mime);
+        }
+        if (flags != 0) it.addFlags(flags);
+
+        // 第二遍：extras，跳过 d:/t:/F: 结构前缀
+        for (int i = start; i < argv.length; i++) {
+            String spec = argv[i];
+            if (spec.startsWith("d:") || spec.startsWith("t:")
+                    || spec.startsWith("F:")) continue;
             int colon = spec.indexOf(':');
             String type = colon > 0 ? spec.substring(0, colon) : "s";
             String body = colon > 0 ? spec.substring(colon + 1) : spec;

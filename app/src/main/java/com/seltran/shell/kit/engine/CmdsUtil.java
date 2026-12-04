@@ -254,6 +254,13 @@ public final class CmdsUtil {
 
         public String exec(String[] argv, Shell sh) {
             String filename = Shell.need(argv, 0, usage());
+            // 🔴 顺序关键：先校验、再补 .txt。
+            //    反过来的话 "../../x" 会先变成 "../../x.txt" 再校验，
+            //    只要校验逻辑写宽一点就漏。
+            if (!safeFilename(filename)) {
+                return "✘ 文件名不合法: " + filename
+                     + "\n  只允许单层文件名，不能含 / \\ 或 ..，也不能以 / 开头。";
+            }
             if (!filename.endsWith(".txt")) filename += ".txt";
 
             String content;
@@ -274,6 +281,17 @@ public final class CmdsUtil {
             if (!dir.exists() && !dir.mkdirs()) return "✘ 无法创建目录: " + dir;
 
             File target = new File(dir, filename);
+            // 双保险：即便 safeFilename 被改坏，canonical 前缀也必须仍在
+            // App 专属目录内。软链指向目录外时这里一样拦得住。
+            try {
+                String root = dir.getCanonicalPath();
+                String real = target.getCanonicalPath();
+                if (!real.startsWith(root + File.separator)) {
+                    return "✘ 写入路径越出 App 专属目录: " + filename;
+                }
+            } catch (Throwable t) {
+                return "✘ 路径解析失败: " + t.getMessage();
+            }
             try (FileOutputStream fos = new FileOutputStream(target)) {
                 fos.write(content.getBytes("UTF-8"));
             } catch (Throwable t) {
@@ -281,6 +299,29 @@ public final class CmdsUtil {
             }
             return "✔ 已保存 " + content.length() + " 字符\n  路径: " + target.getAbsolutePath()
                  + "\n  取回: adb pull " + target.getAbsolutePath();
+        }
+
+        /**
+         * 文件名校验：**只给 save 用**，和 Safety.isSafeName() 不是一回事。
+         * 后者按驼峰切词判断「方法名是不是写语义」，词表跟路径完全无关，
+         * 拿它校验 "../../x.txt" 会得出无意义的结果。
+         *
+         * 注意 Java 的 new File(parent, child) 对以 / 开头的 child **不会**
+         * 忽略 parent（会拼成 parent/child），所以这里仍显式拒绝前导分隔符，
+         * 并把 .. 与分隔符一起挡掉；canonical 前缀校验在调用点再兜一层。
+         */
+        static boolean safeFilename(String name) {
+            if (name == null || name.isEmpty()) return false;
+            if (name.length() > 120) return false;
+            if (".".equals(name) || "..".equals(name)) return false;
+            if (name.startsWith("/") || name.startsWith("\\")) return false;
+            if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return false;
+            if (name.contains("..")) return false;
+            for (int i = 0; i < name.length(); i++) {
+                char c = name.charAt(i);
+                if (c < 0x20 || c == 0x7f) return false;
+            }
+            return true;
         }
     }
 

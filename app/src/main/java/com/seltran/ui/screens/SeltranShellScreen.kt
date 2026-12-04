@@ -68,6 +68,7 @@ private val QUICK = listOf(
     "battery",
     "display",
     "binder ifaces",
+    "perm faces",
     "exec id",
     "priv",
     "help",
@@ -547,6 +548,7 @@ private fun motd(): String = """
       binder methods power    列出 IPowerManager 全部方法
       dumpsys power           直接 dump 服务
       hidden status           隐藏 API 解除状态
+      perm faces              按能力面看权限（声明/未声明 + AppOps 操作码）
 
     需要更高身份时（看上面「通道」条，任一条亮着就可用）：
       exec id                 以 shell(2000) 或 root(0) 身份跑真正的命令

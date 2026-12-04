@@ -440,6 +440,16 @@ object SeltranShellEngine {
             append("\n  · reflect 在 Android 14+ 可能只列出字段名读不出值（ReflectionGuard）；")
             append("reflect call 只调**静态**方法，实例方法要用 reflect new + reflect inst。")
             append("\n  · 取值返回 0 要先区分「真是 0」和「读失败的默认值」：audio vol 会明确标注，别自己猜。")
+            append("\n  · 谈「某能力有没有权限」先看是哪一个口径，三者不可混：")
+            append("\n      ① `perm faces` —— 按能力面列出「声明/未声明 / 自检结果 / AppOps 操作码」，")
+            append("这才是「相机、麦克风、悬浮窗」这类面的正确入口。")
+            append("\n      ② `perm self` —— 只列 **manifest 已声明**的权限，每行标了真实 protectionLevel。")
+            append("\n      ③ 未声明 ≠ 被拒绝：没申请过的权限 checkSelfPermission 必然 DENIED。")
+            append("不要说成「系统不给」。appop 类（WRITE_SETTINGS / PACKAGE_USAGE_STATS）")
+            append("必须用 `appops check <OPSTR>`，checkSelfPermission 对它不作数。")
+            append("\n  · `save` 只接受**单层文件名**（不能含 / \\ 或 ..），想存子目录用 shelluid exec 或 linux 工具。")
+            append("\n  · `intent` 打开网页/文件必须带 `d:<uri>`，要指定类型再加 `t:<mime>`，")
+            append("加 flag 用 `F:0x…`。d: 与 t: 会合并成 setDataAndType —— 单独 setData/setType 会互相清掉。")
             if (names.isNotEmpty()) {
                 append("\n- 已注册命令：").append(names.joinToString(" "))
             }

@@ -258,15 +258,22 @@ public final class CmdsProbe {
         public String name() { return "perm"; }
         public String desc() { return "★ 探测权限授予状态，看权限模型的真实分层"; }
         public String usage() {
-            return "perm self            列出本 App 全部权限的授予状态\n"
+            return "perm self            列出本 App【已声明】权限的授予状态\n"
                  + "perm self granted    只看已授予的\n"
                  + "perm self denied     只看未授予的\n"
+                 + "perm faces           ★ 按能力面看：已声明/未声明 + AppOps 操作码\n"
                  + "perm pkg <包名>       列出指定包申请的权限\n"
                  + "perm groups          列出系统权限组\n"
                  + "\n"
-                 + "这是理解 Android 权限模型最直接的一条命令：\n"
-                 + "跑一遍 perm self，就能看到哪些是装了就有(normal)、\n"
-                 + "哪些要用户点(dangerous)、哪些永远拿不到(signature)。";
+                 + "★ 口径（别再被旧说明骗了）:\n"
+                 + "  perm self 走 PackageInfo.requestedPermissions，只列 manifest\n"
+                 + "  里【声明过】的权限。没声明的危险/特殊权限在这里看不到，\n"
+                 + "  不等于「被系统拒绝」—— 是根本没申请过。要看这些面跑 perm faces。\n"
+                 + "\n"
+                 + "  标 ✘ 的原因按 protectionLevel 分别标注（不是一律 signature）:\n"
+                 + "    dangerous → 可以在设置里点一下就授予\n"
+                 + "    appop 类  → 要跑 appops check，checkSelfPermission 不作数\n"
+                 + "    signature → 普通第三方 App 确实拿不到";
         }
 
         public String exec(String[] argv, Shell sh) {
@@ -325,15 +332,109 @@ public final class CmdsProbe {
                     if (ok) granted++;
                     if ("granted".equals(filter) && !ok) continue;
                     if ("denied".equals(filter) && ok) continue;
-                    sb.append(String.format("  %-10s %s%n",
-                            ok ? "✔ 已授予" : "✘ 未授予", p));
+                    sb.append(String.format("  %-10s %-10s %s%n",
+                            ok ? "✔ 已授予" : "✘ 未授予", protectionOf(pm, p), p));
                 }
-                sb.insert(0, String.format("已授予 %d / %d 个:\n", granted, req.length));
-                sb.append("\n说明: 标 ✘ 的多半是 protectionLevel=signature 的权限，\n")
-                  .append("      普通第三方 App 无论怎么申请都拿不到。");
+                sb.insert(0, String.format(
+                        "已授予 %d / %d 个【仅 manifest 已声明的权限】:\n",
+                        granted, req.length));
+                // 🔴 旧说明「标 ✘ 的多半是 signature，普通 App 无论怎么申请都拿不到」
+                //    是错的：POST_NOTIFICATIONS 是 dangerous（点一下就有），
+                //    WRITE_SETTINGS / PACKAGE_USAGE_STATS 是 appop 类（看 AppOpsManager）。
+                //    一刀切会把用户带去「系统不给我」这个错误结论，连授权都不去点。
+                sb.append("\n按 protectionLevel 分别看（上面每行已标注）:\n")
+                  .append("  dangerous  → 未授予时去设置里点一下即可，不是系统不给\n")
+                  .append("  appop类    → 必须跑 appops check <OPSTR>；\n")
+                  .append("               checkSelfPermission 对这类不作数\n")
+                  .append("  signature  → 普通第三方 App 确实拿不到\n")
+                  .append("  normal     → 安装即授予\n\n")
+                  .append("★ 这里【没有】列出未声明的危险权限，跑 perm faces 看。\n")
+                  .append("  看不到 ≠ 被拒绝：根本没在 manifest 里申请过。");
+                return sb.toString();
+            }
+
+            // ★ 按能力面看权限声明状态 + AppOps 操作码。
+            //   数据源只有 PermissionFaces.FACES 一处，不另写清单。
+            if (sub.equals("faces")) {
+                String selfPkg = sh.context().getPackageName();
+                java.util.Set<String> declared = new java.util.HashSet<>();
+                try {
+                    PackageInfo me = pm.getPackageInfo(selfPkg,
+                            PackageManager.GET_PERMISSIONS);
+                    if (me.requestedPermissions != null) {
+                        java.util.Collections.addAll(declared,
+                                me.requestedPermissions);
+                    }
+                } catch (PackageManager.NameNotFoundException ignored) { }
+                StringBuilder sb = new StringBuilder();
+                sb.append(String.format("%-16s %-10s %-12s %-34s %s%n",
+                        "能力面", "声明", "自检", "权限", "AppOps OPSTR"));
+                int nd = 0, nu = 0;
+                for (String[] r : PermissionFaces.FACES) {
+                    String face = r[0], perm = r[1], op = r[2];
+                    boolean isDeclared = !perm.isEmpty() && declared.contains(perm);
+                    String state;
+                    if (perm.isEmpty()) {
+                        state = "—";
+                    } else if (isDeclared) {
+                        state = "已声明";
+                        nd++;
+                    } else {
+                        state = "未声明";
+                        nu++;
+                    }
+                    // 🔴 关键：对【未声明】权限，checkSelfPermission 必然返回
+                    //    DENIED。这不是「用户拒绝了」，也不是「系统不给」。
+                    //    必须显式区分，否则又会得出错误结论。
+                    String selfCheck;
+                    if (perm.isEmpty()) {
+                        selfCheck = "—";
+                    } else if (!isDeclared) {
+                        selfCheck = "DENIED(必然)";
+                    } else {
+                        selfCheck = sh.context().checkSelfPermission(perm)
+                                == PackageManager.PERMISSION_GRANTED
+                                ? "GRANTED" : "DENIED";
+                    }
+                    sb.append(String.format("%-16s %-10s %-12s %-34s %s%n",
+                            face, state, selfCheck,
+                            perm.isEmpty() ? "（无系统权限）" : perm,
+                            op.isEmpty() ? "—" : op));
+                }
+                sb.insert(0, String.format(
+                        "共 %d 个能力面：已声明 %d / 未声明 %d / 无系统权限 %d%n%n",
+                        PermissionFaces.FACES.length, nd, nu,
+                        PermissionFaces.FACES.length - nd - nu));
+                sb.append("\n★ 「未声明」的权限调用 checkSelfPermission 必然返回 DENIED，\n")
+                  .append("  这既不是用户拒绝、也不是系统不给：根本没申请过。\n")
+                  .append("  真实授予状态请跑 appops check <OPSTR 去掉前缀>。");
                 return sb.toString();
             }
             throw new Shell.CmdException("未知子命令: " + sub);
+        }
+
+        /** 真查 protectionLevel，而不是靠权限名猜档位。 */
+        private static String protectionOf(PackageManager pm, String p) {
+            try {
+                android.content.pm.PermissionInfo pi = pm.getPermissionInfo(p, 0);
+                int lv = pi.protectionLevel;
+                int base = lv & android.content.pm.PermissionInfo.PROTECTION_MASK_BASE;
+                boolean appop = (lv
+                        & android.content.pm.PermissionInfo.PROTECTION_FLAG_APPOP) != 0;
+                if (appop) return "appop类";
+                switch (base) {
+                    case android.content.pm.PermissionInfo.PROTECTION_NORMAL:
+                        return "normal";
+                    case android.content.pm.PermissionInfo.PROTECTION_DANGEROUS:
+                        return "dangerous";
+                    case android.content.pm.PermissionInfo.PROTECTION_SIGNATURE:
+                        return "signature";
+                    default:
+                        return "lv=" + base;
+                }
+            } catch (Throwable t) {
+                return "?";
+            }
         }
     }
 

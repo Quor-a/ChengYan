@@ -122,6 +122,8 @@ object Tools {
                     "与 linux 工具分工：linux 管文件与脚本（Alpine），本工具管 Android 系统本身。" +
                     "判断「设置表能不能写」只用 `diag write`（真写临时键→读回→删除）的实测结果，" +
                     "**不要**用权限位或权限数量推断 —— 实测存在「权限位 GRANTED 但 SettingsProvider 仍拒写」的机型。" +
+                    "问「相机/麦克风/悬浮窗这类能力有没有权限」用 `perm faces`（按能力面列声明状态 + AppOps 操作码）；" +
+                    "`perm self` 只列 manifest 已声明的权限，未声明 ≠ 被拒绝。" +
                     "遇到 SecurityException / permission denied **不要反复改参数重试**：先 priv channels 看通道，有通道就改用 exec。")
                 put("parameters", buildJsonObject {
                     put("type", "object")
