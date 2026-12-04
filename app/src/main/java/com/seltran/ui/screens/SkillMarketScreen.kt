@@ -71,9 +71,13 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
     val installed by remember(tick) {
         mutableStateOf(SkillStore.loadAll(ctx))
     }
-    val installedOpenIds = remember(installed) {
-        installed.filter { it.id.startsWith("cluster_gh_") }.map { it.id }.toHashSet()
+    // 文件式库的目录名（整目录安装的落点）与 prefs 库的技能名：两端都算「已装」
+    val installedDirNames = remember(tick) {
+        runCatching {
+            com.seltran.data.SkillManager.list(ctx).map { it.id }.toHashSet()
+        }.getOrDefault(hashSetOf())
     }
+    val installedNames = remember(installed) { installed.map { it.name }.toHashSet() }
 
     // tab：null = 已安装，其它 = 源 id
     var tab by remember { mutableStateOf<String?>(null) }
@@ -84,6 +88,9 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
     var busyKey by remember { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
+    var showImport by remember { mutableStateOf(false) }
+    var ghUrl by remember { mutableStateOf("") }
+    var ghBusy by remember { mutableStateOf(false) }
 
     fun idOf(e: OpenSkillHub.RemoteEntry) =
         "cluster_gh_" + SeltranSkill.sha1hex(e.key).take(12)
@@ -94,6 +101,34 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
             com.seltran.data.SkillManager.delete(ctx, id.removePrefix(SkillStore.FS_PREFIX))
         } else {
             SkillStore.remove(ctx, id)
+        }
+    }
+
+    // 本地导入：SKILL.md 单文件，或整个技能 ZIP（完整解包，含 references/ scripts/）
+    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val r = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("读不到文件内容")
+                    // ZIP 头 PK\x03\x04 → 当技能包完整解包；否则当 SKILL.md 文本导入
+                    if (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+                        com.seltran.data.SkillManager.importSkillZip(ctx, bytes)
+                    } else {
+                        com.seltran.data.SkillManager.importSkillMd(ctx, String(bytes, Charsets.UTF_8))
+                    }
+                }
+            }
+            r.onSuccess {
+                tick++
+                toast = "已导入「$it」"
+                onInstalled(SkillStore.loadAll(ctx).size)
+            }.onFailure {
+                toast = "导入失败：${it.message ?: it.javaClass.simpleName}"
+            }
         }
     }
 
@@ -129,6 +164,15 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                     fontSize = 11.sp, color = Ink4, modifier = Modifier.padding(top = 2.dp),
                 )
             }
+            // 直接下载之外，导入通道必须留在这里（用户明确要求「直接下载和导入」都在）
+            Text(
+                "＋ 导入",
+                fontSize = 11.5.sp, color = AccentInk,
+                modifier = Modifier
+                    .background(Paper3, RoundedCornerShape(8.dp))
+                    .pressable({ showImport = true }, scale = 0.94f)
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+            )
         }
 
         // ── 分类 chips ──
@@ -237,25 +281,33 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         items(list, key = { it.key }) { e ->
-                            val done = idOf(e) in installedOpenIds
+                            val localDir = OpenSkillHub.localDirName(e.dir)
+                            val done = (localDir != null && localDir in installedDirNames) ||
+                                e.dir in installedNames || idOf(e) in installedNames
                             RemoteRow(
                                 entry = e,
                                 installed = done,
                                 busy = busyKey == e.key,
                             ) {
                                 if (done) {
-                                    uninstall(idOf(e))
+                                    if (localDir != null && localDir in installedDirNames) {
+                                        com.seltran.data.SkillManager.delete(ctx, localDir)
+                                    } else {
+                                        uninstall(idOf(e))
+                                    }
                                     tick++
                                     toast = "已卸载「${e.name}」"
                                     onInstalled(SkillStore.loadAll(ctx).size)
                                 } else {
                                     busyKey = e.key
                                     scope.launch {
-                                        val r = OpenSkillHub.install(ctx, e.sourceId, e.dir)
+                                        // 🔴 installFull：整目录递归下载（SKILL.md + references/ + scripts/ + 资源），
+                                        //    旧 install 只存 SKILL.md 正文到 prefs，附属文件全丢 → 用户说的「下载不完整」。
+                                        val r = OpenSkillHub.installFull(ctx, e.sourceId, e.dir)
                                         busyKey = null
-                                        r.onSuccess { (skill, overwritten) ->
+                                        r.onSuccess { (localName, overwritten) ->
                                             tick++
-                                            toast = if (overwritten) "已更新「${skill.name}」" else "已下载「${skill.name}」"
+                                            toast = if (overwritten) "已更新「$localName」" else "已下载「$localName」"
                                             onInstalled(SkillStore.loadAll(ctx).size)
                                         }.onFailure {
                                             toast = "下载失败：${it.message ?: it.javaClass.simpleName}"
@@ -280,6 +332,81 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                     .padding(horizontal = 10.dp, vertical = 7.dp),
             )
         }
+    }
+
+    // ── 导入通道：本地 SKILL.md / 技能 ZIP（完整解包）· GitHub 仓库链接 ──
+    if (showImport) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!ghBusy) showImport = false },
+            containerColor = Paper,
+            title = {
+                Text("导入技能", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            },
+            text = {
+                Column {
+                    Text("方式一 · 本地文件", fontSize = 11.5.sp, color = Ink3)
+                    Text(
+                        "选择 SKILL.md 或技能 ZIP（ZIP 会完整解包：references / scripts / 资源全部保留）",
+                        fontSize = 10.5.sp, color = Ink4,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Spacer(Modifier.height(7.dp))
+                    Text(
+                        "选择文件…",
+                        fontSize = 12.sp, color = AccentInk,
+                        modifier = Modifier
+                            .background(Paper3, RoundedCornerShape(8.dp))
+                            .pressable({ importLauncher.launch(arrayOf("*/*")) }, scale = 0.94f)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text("方式二 · GitHub 链接", fontSize = 11.5.sp, color = Ink3)
+                    OutlinedTextField(
+                        value = ghUrl,
+                        onValueChange = { ghUrl = it },
+                        singleLine = true,
+                        placeholder = { Text("https://github.com/owner/repo", fontSize = 12.sp) },
+                        textStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 12.sp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                Text(
+                    if (ghBusy) "导入中…" else "从链接导入",
+                    fontSize = 13.sp,
+                    color = if (ghUrl.isBlank() || ghBusy) Ink4 else AccentInk,
+                    modifier = Modifier.pressable({
+                        if (ghUrl.isBlank() || ghBusy) return@pressable
+                        ghBusy = true
+                        scope.launch {
+                            val r = runCatching {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    SkillStore.importFromGitHub(ctx, ghUrl.trim(), "")
+                                }
+                            }
+                            ghBusy = false
+                            r.onSuccess { (added, updated) ->
+                                tick++
+                                toast = "GitHub 导入：新增 $added / 更新 $updated"
+                                showImport = false
+                                ghUrl = ""
+                                onInstalled(SkillStore.loadAll(ctx).size)
+                            }.onFailure {
+                                toast = "导入失败：${it.message ?: it.javaClass.simpleName}"
+                            }
+                        }
+                    }, scale = 0.94f).padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            },
+            dismissButton = {
+                Text(
+                    "取消", fontSize = 13.sp, color = Ink3,
+                    modifier = Modifier.pressable({ if (!ghBusy) showImport = false }, scale = 0.94f)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            },
+        )
     }
 }
 

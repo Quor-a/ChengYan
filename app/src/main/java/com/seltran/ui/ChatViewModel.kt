@@ -432,13 +432,13 @@ class ChatViewModel(
         val c = current ?: run { newConversation(); current!! }
         val now = System.currentTimeMillis()
         if (c.messages.isEmpty()) c.title = text.replace("\n", " ").trim().take(18)
-        // 🔴 用户选中的技能全文作为隐藏 user 消息随本条下发（Skill.attachedBlock 通道）。
-        //    之前这条通道只有实现没有调用方 —— 功能选择器里点开关毫无效果。
-        val picked = com.seltran.data.skills.SkillStore.byIds(appContext, c.selectedSkills, c.soulId)
-        val skillBlock = com.seltran.data.skills.SkillStore.attachedBlock(picked)
-        val wireText = if (skillBlock.isBlank()) text else skillBlock + "\n\n" + text
+        // 🔴 用户选中的技能全文**不再写进消息对象**。
+        //    旧实现把 attachedBlock 拼进 wireText 再 c.messages.add(...) ——
+        //    结果整篇技能正文被当成用户消息上屏，用户在对话框里看到一大坨指令，
+        //    而且落库后每轮都要靠字符串切分去剥。现在正文只保存在 c.selectedSkills，
+        //    由 historyUpTo 在「发给模型的那一刻」拼到最后一条 user 消息上。
         c.messages.add(Message(
-            com.seltran.data.IdGen.next(), "user", wireText, now,
+            com.seltran.data.IdGen.next(), "user", text, now,
             images = images,
             attachments = attachments,
         ))
@@ -713,13 +713,21 @@ class ChatViewModel(
                             else -> null
                         }
                     }
-                    // 🔴 历史回放要剥掉上一轮附加的技能全文块：它只对那一条消息生效，
-                    //    否则多轮后同样的指令被反复注入，上下文爆炸且技能约束越积越多。
-                    val replayText = if (m.content.contains(com.seltran.data.skills.SkillStore.ATTACHED_MARKER)) {
-                        val idx = m.content.indexOf("\n\n")
-                        if (idx > 0) m.content.substring(idx + 2) else m.content
-                    } else m.content
-                    turns.add(OpenAiClient.ChatTurn(m.role, replayText, m.images, parts = parts))
+                    // 🔴 历史回放要剥掉技能全文块：技能只对那一条消息生效。
+                    //    老数据（曾把块拼进 content 落库）用 stripAttached 按结尾定界串精确剥离，
+                    //    不能在块内按首个空行切 —— 块内本身就有空行，切不干净。
+                    val replayText = com.seltran.data.skills.SkillStore.stripAttached(m.content)
+                    // 🔴 技能全文的唯一注入点：只拼在「发出去的 turns」里、只针对最后一条 user 消息，
+                    //    绝不写回 messages（那样会把整篇技能显示到对话框里）。
+                    val attach = if (i == endIdx && i == c.messages.lastIndex && m.role == "user") {
+                        runCatching {
+                            com.seltran.data.skills.SkillStore.attachedBlock(
+                                com.seltran.data.skills.SkillStore.byIds(appContext, c.selectedSkills, c.soulId)
+                            )
+                        }.getOrDefault("")
+                    } else ""
+                    val outText = if (attach.isBlank()) replayText else attach + "\n\n" + replayText
+                    turns.add(OpenAiClient.ChatTurn(m.role, outText, m.images, parts = parts))
                 }
             }
         }

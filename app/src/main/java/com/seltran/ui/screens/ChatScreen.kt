@@ -752,14 +752,19 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
                 // 🔴 正在生成的这条消息，正文一律取 vm.liveContent（独立 State）。
                 //    msgs 来自 current，而 current 会被磁盘快照整体替换 —— 旧快照里的
                 //    content 更短，直接显示它就是用户看到的「AI 内容被收回」。
-                val shown = if (m.id == vm.liveMsgId && vm.liveContent.isNotEmpty())
-                    m.copy(content = vm.liveContent) else m
+                val base = if (m.id == vm.liveMsgId && vm.liveContent.isNotEmpty())
+                    vm.liveContent else m.content
+                // 🔴 老数据兜底：早期版本把技能全文拼进 user 消息并落库了，
+                //    这里显示前剥掉，对话框里只留用户真正说的话。
+                val visible = if (m.role == "user")
+                    com.seltran.data.skills.SkillStore.stripAttached(base) else base
+                val shown = if (visible == m.content) m else m.copy(content = visible)
                 MessageBubble(
                     message = shown,
                     // 上游 showActions 门控：只在最后一条 AI 消息且本轮已结束时平铺操作行
                     showActions = i == lastAiIdx && !vm.streaming,
                     onCopy = { clipboard.setText(AnnotatedString(shown.content)); vm.showToast("已复制到剪贴板") },
-                    onQuote = { vm.quoteReply(m) },
+                    onQuote = { vm.quoteReply(shown) },
                     onRegenerate = { vm.regenerate(m) },
                     onDelete = { vm.deleteMessage(m) },
                     onRetry = { vm.regenerate(m) },

@@ -600,8 +600,33 @@ object SkillStore {
                 append('\n').append("### 技能 ").append(i + 1).append("：").append(s.name).append('\n')
                 append(s.prompt.trim()).append('\n')
             }
-            append("\n（以上技能仅对本条消息生效；现在请处理用户的下一条消息。）")
+            append('\n').append(ATTACHED_END_MARKER)
         }
+    }
+
+    /** 附加块的结尾定界串：剥离时必须靠它定位，不能在块内按首个空行切（块内本身就有空行）。 */
+    const val ATTACHED_END_MARKER = "（以上技能仅对本条消息生效；现在请处理用户的下一条消息。）"
+
+    /**
+     * 从一段文本里剥掉技能附加块，只留用户原文。
+     *
+     * 用于两处：
+     * 1. 历史回放 —— 技能只对那一条消息生效，不能每轮重复注入；
+     * 2. **界面显示** —— 早期版本把技能全文直接拼进了 user 消息并落库，
+     *    对话框里会整篇显示出来（用户报的「选技能后内容直接发到对话框」）。
+     *    老消息无法追溯，只能显示时剥掉。
+     */
+    fun stripAttached(text: String): String {
+        if (!text.contains(ATTACHED_MARKER)) return text
+        val end = text.indexOf(ATTACHED_END_MARKER)
+        if (end < 0) {
+            // 块被截断/老格式：退回按首个空行切，至少别把整块继续发给模型
+            val i = text.indexOf("\n\n")
+            return if (i > 0) text.substring(i + 2) else text
+        }
+        var p = end + ATTACHED_END_MARKER.length
+        while (p < text.length && (text[p] == '\n' || text[p] == '\r' || text[p] == ' ')) p++
+        return text.substring(p)
     }
 
     /** 按触发词匹配技能（用于 send 的按需预注入）。 */

@@ -226,6 +226,128 @@ object OpenSkillHub {
         Result.success(skill to (existing != null))
     }
 
+    // ══════════ 完整安装（整目录，含 references / scripts / 资源） ══════════
+
+    /**
+     * 目录名 → 本地安全目录名（防路径穿越 / 非法字符）。返回 null 表示这个目录名不可用。
+     * UI 判定「是否已装」也要用同一个函数，保证两端口径一致。
+     */
+    fun localDirName(dir: String): String? {
+        val t = dir.trim()
+        if (t.isEmpty() || t == "." || t == "..") return null
+        if (t.contains('/') || t.contains('\\')) return null
+        val out = t.replace(Regex("[^A-Za-z0-9._\\u4e00-\\u9fa5-]"), "-")
+        return out.takeIf { it.isNotBlank() }?.take(80)
+    }
+
+    /**
+     * **完整**安装一个开源技能：把远端技能目录（SKILL.md + references/ + scripts/ + 资源）
+     * 整目录落地到 `filesDir/skills/<dir>/`。
+     *
+     * 为什么不用 contents API 逐个文件下（实测结论，别再改回去）：
+     * - GitHub 的**目录列表接口不返回文件内容**（实测 anthropics/skills 的 docx 目录：
+     *   has_content=false），必须每个文件再单独 GET 一次；
+     * - 匿名 API 配额只有 60 次/小时，一个带 scripts 的技能就要 4~10 次，
+     *   装几个技能就把配额打光，用户看到的是「下载失败 / 不完整」。
+     * 所以改为下 **zipball（codeload.github.com）**：一次请求拿整仓库，
+     * 而且 codeload **不占 API rate limit**；再从压缩包里只解目标目录。
+     *
+     * 先下到 cache 临时目录，全部成功才替换目标目录 —— 失败不会留下半截技能，
+     * 也不会破坏原来已装好的那份。
+     *
+     * @return Pair(本地目录名, 是否覆盖了已存在的)
+     */
+    suspend fun installFull(
+        context: Context,
+        sourceId: String,
+        dir: String,
+    ): Result<Pair<String, Boolean>> = withContext(Dispatchers.IO) {
+        val src = sourceById(sourceId)
+            ?: return@withContext Result.failure(IllegalArgumentException("没有这个开源源：$sourceId"))
+        val safe = localDirName(dir)
+            ?: return@withContext Result.failure(IllegalArgumentException("目录名不合法：$dir"))
+        val target = java.io.File(com.seltran.data.SkillManager.root(context), safe)
+        val existed = target.isDirectory
+        val tmp = java.io.File(context.cacheDir, "skdl_${System.currentTimeMillis()}_$safe")
+        tmp.mkdirs()
+        try {
+            val zip = fetchRepoZip(src)
+            // 仓库内的真实路径前缀用**原始**目录名（落地目录才用 safe）
+            val prefix = listOf(src.path.trim('/'), dir.trim())
+                .filter { it.isNotEmpty() }.joinToString("/")
+            val canonicalTmp = tmp.canonicalPath
+            var count = 0
+            var bytes = 0L
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zip)).use { zin ->
+                var e = zin.nextEntry
+                while (e != null) {
+                    val raw = e.name.replace('\\', '/')
+                    if (!e.isDirectory && !raw.startsWith("/") && !raw.contains("..")) {
+                        // zipball 顶层是 <repo>-<ref>/，先剥掉再比目标前缀
+                        val rel = raw.removePrefix(raw.substringBefore('/') + "/")
+                        if (rel.startsWith("$prefix/")) {
+                            val outRel = rel.removePrefix("$prefix/")
+                            if (outRel.isNotBlank()) {
+                                val out = java.io.File(tmp, outRel)
+                                if (out.canonicalPath.startsWith(canonicalTmp)) {
+                                    out.parentFile?.mkdirs()
+                                    val data = zin.readBytes()
+                                    out.writeBytes(data)
+                                    count++
+                                    bytes += data.size
+                                }
+                            }
+                        }
+                    }
+                    zin.closeEntry()
+                    e = zin.nextEntry
+                }
+            }
+            if (count == 0) {
+                return@withContext Result.failure(
+                    IllegalStateException("仓库里没有 $prefix/ 这个目录（源可能改名或调整了结构）")
+                )
+            }
+            val mdFile = java.io.File(tmp, "SKILL.md")
+            if (!mdFile.isFile) {
+                return@withContext Result.failure(
+                    IllegalStateException("目录里没有 SKILL.md，不是标准技能目录")
+                )
+            }
+            if (mdFile.readText(Charsets.UTF_8).isBlank()) {
+                return@withContext Result.failure(IllegalStateException("SKILL.md 是空文件"))
+            }
+            // 全部拿到手才替换（整个换掉，避免残留上一次的旧文件）
+            if (target.exists()) target.deleteRecursively()
+            target.mkdirs()
+            tmp.copyRecursively(target, overwrite = true)
+            Log.i(TAG, "完整安装 $sourceId/$dir -> ${target.absolutePath}（$count 个文件 / $bytes 字节）")
+            Result.success(safe to existed)
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            runCatching { tmp.deleteRecursively() }
+        }
+    }
+
+    /** 下整个仓库的 zipball（codeload 域名，不计入 GitHub API 配额）。 */
+    private fun fetchRepoZip(src: Source): ByteArray {
+        val url = "https://codeload.github.com/${src.owner}/${src.repo}/zip/refs/heads/${src.ref}"
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 120_000
+            instanceFollowRedirects = true
+        }
+        if (conn.responseCode !in 200..299) {
+            throw java.io.IOException("下载 ${src.slug} 压缩包失败 HTTP ${conn.responseCode}")
+        }
+        val len = conn.contentLengthLong
+        if (len > 120L * 1024 * 1024) {
+            throw java.io.IOException("仓库压缩包过大（${len / 1048576} MB），已放弃")
+        }
+        return conn.inputStream.use { it.readBytes() }
+    }
+
     /** 本地已安装的开源技能（按 `cluster_gh_` 前缀判定）。 */
     fun installedOpenSkills(context: Context): List<SeltranSkill> =
         SkillStore.load(context).filter { it.id.startsWith("cluster_gh_") }

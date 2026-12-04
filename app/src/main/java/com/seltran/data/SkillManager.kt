@@ -86,50 +86,54 @@ object SkillManager {
     }
 
     /**
-     * 从 ZIP 流导入完整技能包（SKILL.md 在根或单层子目录，连同 scripts/ 一起解包）。
-     * 只解出 SKILL.md 与 scripts/ 下的文件，忽略其余，防止恶意路径穿越。
+     * 从 ZIP 流导入**完整**技能包：SKILL.md 所在目录下的所有文件按相对路径原样落地
+     * （references/、scripts/、assets/、模板…全部保留，不只是 SKILL.md + scripts/）。
+     *
+     * 🔴 旧实现只解 SKILL.md 与 `scripts/` 下的文件，`references/` 下的 .md 全被丢掉 ——
+     *    而 SKILL.md 正文里经常写着「详见 references/xxx.md」「按 assets/template 填」，
+     *    结果装上的是残篇，AI 照着找不到文件。用户看到的正是「下载不完整」。
+     *
+     * 路径穿越防护：绝对路径、`..`、以及落地后跑出技能根目录的条目一律跳过。
      */
     fun importSkillZip(ctx: Context, zipBytes: ByteArray, preferredId: String = ""): String {
-        val baseDir = File(ctx.cacheDir, "skill_unzip_${System.currentTimeMillis()}").apply { mkdirs() }
-        var skillMd: File? = null
-        var sourceDir: File? = null
-        try {
-            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    val name = entry.name.replace('\\', '/')
-                    // 路径穿越防护：拒绝 .. 与绝对路径
-                    if (!entry.isDirectory && !name.startsWith("/") && !name.contains("..")) {
-                        val fileName = name.substringAfterLast('/')
-                        if (fileName.equals("SKILL.md", true)) {
-                            val out = File(baseDir, "SKILL.md")
-                            out.outputStream().use { zis.copyTo(it) }
-                            skillMd = out
-                            sourceDir = baseDir
-                        }
-                    }
-                    // scripts/ 下的文件（ZIP 内可能是 scripts/xxx 或 <dir>/scripts/xxx）
-                    if (!entry.isDirectory && name.contains("scripts/") && !name.contains("..") && !name.startsWith("/")) {
-                        val rel = name.substring(name.indexOf("scripts/"))
-                        val out = File(baseDir, rel)
-                        out.parentFile?.mkdirs()
-                        out.outputStream().use { zis.copyTo(it) }
-                    }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
+        // 先整包读进内存再处理：ZIP 输入流不可随机访问，需要先定位 SKILL.md 才能确定包根
+        val entries = LinkedHashMap<String, ByteArray>()
+        java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val name = entry.name.replace('\\', '/')
+                if (!entry.isDirectory && !name.startsWith("/") && !name.contains("..")) {
+                    entries[name] = zis.readBytes()
                 }
+                zis.closeEntry()
+                entry = zis.nextEntry
             }
-            val md = skillMd ?: throw IllegalArgumentException("ZIP 内没有 SKILL.md")
-            val id = importSkillMd(ctx, md.readText(Charsets.UTF_8), preferredId)
-            val srcScripts = sourceDir?.let { File(it, "scripts") }
-            if (srcScripts?.isDirectory == true) {
-                val dst = scriptDir(ctx, id).apply { mkdirs() }
-                srcScripts.listFiles()?.filter { it.isFile }?.forEach { it.copyTo(File(dst, it.name), true) }
-            }
-            return id
-        } finally {
-            runCatching { baseDir.deleteRecursively() }
         }
+        val mdName = entries.keys.firstOrNull {
+            it.substringAfterLast('/').equals("SKILL.md", true)
+        } ?: throw IllegalArgumentException("ZIP 内没有 SKILL.md")
+        val mdText = String(entries[mdName] ?: ByteArray(0), Charsets.UTF_8)
+        val id = importSkillMd(ctx, mdText, preferredId)
+
+        // 以 SKILL.md 所在目录为包根，其余文件按相对路径全部落地
+        val prefix = mdName.substringBeforeLast('/', "")
+        val strip = if (prefix.isEmpty()) "" else "$prefix/"
+        val skillRoot = File(root(ctx), id).apply { mkdirs() }
+        val canonicalRoot = skillRoot.canonicalPath
+        var written = 0
+        entries.forEach { (path, bytes) ->
+            if (!path.startsWith(strip) || path == mdName) return@forEach
+            val rel = path.removePrefix(strip)
+            if (rel.isBlank()) return@forEach
+            val out = File(skillRoot, rel)
+            if (!out.canonicalPath.startsWith(canonicalRoot)) return@forEach
+            runCatching {
+                out.parentFile?.mkdirs()
+                out.writeBytes(bytes)
+                written++
+            }
+        }
+        return id
     }
 
     fun setEnabled(ctx: Context, id: String, on: Boolean) {
