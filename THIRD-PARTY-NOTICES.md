@@ -136,7 +136,7 @@ GPL 二进制分发义务：提供或指明对应源码的获取方式（上表�
 | 内置宠物形象「大肥鱼」（dsh-pet） | 悬浮宠物默认形象，经抽帧 / 缩放对齐 / spritesheet 合成 | **CC BY-NC-SA 4.0**（形象）/ MIT（代码）。作者 PC2005-cloud；原型「溟月」设计 上善无形；DeepSeek 版设计 ZipZipPipe。**不得商用**，衍生须署名并同协议共享：https://github.com/PC2005-cloud/dsh-pet |
 | `assets/connector_icons/**` | 第三方服务品牌图标（连接器列表显示） | 商标与图形版权归各厂商；**仅作标识用途**，不随本项目授权，不得单独再分发 |
 | `assets/connectors/*.json`、`app/src/main/java/com/seltran/data/skills/*.kt` | 连接器端点清单、技能实现 | 本项目原创，GPL-3.0-or-later |
-| 应用图标 / 启动图 / 视觉体系（暖纸 × 墨色） | 本项目原创设计 | 本项目原创，GPL-3.0-or-later；「Seltran」名称为保留商标 |
+| 应用图标 / 启动图 / 视觉体系（浅雾灰单色磨砂） | 本项目原创设计 | 本项目原创，GPL-3.0-or-later；「Seltran」名称为保留商标 |
 
 ---
 
