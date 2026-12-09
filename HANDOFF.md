@@ -49,7 +49,7 @@ TerminalScreen (Compose UI，保留原样)
 
 ## ui-card 富卡片（组件渲染 SDK）
 `data/UiCard.kt`：模型在回复里输出 ```ui-card JSON 围栏 → 解析成 Card(note/list/kv/action/code)。
-`MessageBubble.UiCardView` 渲染成暖纸卡片；正文里围栏被摘除避免重复显示。
+`MessageBubble.UiCardView` 渲染成磨砂卡片；正文里围栏被摘除避免重复显示。
 **术语铁律**：可视化小卡片 = ui_widget/ui_card 富卡片，不是 visual_popup/visual_question/ui_control。
 系统提示词里说明了 ui-card 用法，模型才知道有这个能力。单测 5 项。
 
