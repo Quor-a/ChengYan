@@ -320,7 +320,7 @@ fun TerminalScreen(onBack: () -> Unit) {
 /** 空态 motd：真实登录横幅形态。 */
 private fun motd(): AnnotatedString = buildAnnotatedString {
     withStyle(SpanStyle(color = TermTheme.FgDim, fontSize = 12.sp, fontFamily = Mono)) {
-        append("Welcome to ChengYan terminal (Alpine 3.24, aarch64)\n")
+        append("Welcome to Seltran terminal (Alpine 3.24, aarch64)\n")
         append("Kernel-type musl · shell bash/ash · real PTY via proot\n\n")
     }
     withStyle(SpanStyle(color = TermTheme.Fg, fontSize = 12.sp, fontFamily = Mono)) {

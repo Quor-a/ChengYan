@@ -40,7 +40,7 @@ import java.util.concurrent.TimeUnit
 object UpdateChecker {
 
     /** GitHub 仓库（与 README / 关于页一致）。 */
-    private const val REPO = "Quor-a/ChengYan"
+    private const val REPO = "Quor-a/Seltran"
     private const val API = "https://api.github.com/repos/$REPO/releases/latest"
 
     /** 与 [com.seltran.BuildConfig.VERSION_NAME] 对齐的 UA，GitHub 要求带 UA。 */

@@ -135,13 +135,13 @@ fun AboutSeltranContent(
         SettingsGroupTitle("源码与授权")
         SettingsCard {
             SettingNavRow(
-                "GitHub 仓库", "github.com/Quor-a/ChengYan",
-                onClick = { open("https://github.com/Quor-a/ChengYan") },
+                "GitHub 仓库", "github.com/Quor-a/Seltran",
+                onClick = { open("https://github.com/Quor-a/Seltran") },
             )
             SettingDivider()
             SettingNavRow(
                 "许可证清单文件", "LICENSE-SCOPE.md · THIRD-PARTY-NOTICES.md",
-                onClick = { open("https://github.com/Quor-a/ChengYan/blob/main/LICENSE-SCOPE.md") },
+                onClick = { open("https://github.com/Quor-a/Seltran/blob/main/LICENSE-SCOPE.md") },
             )
         }
 
@@ -283,7 +283,7 @@ fun TermsContent() {
         )
         DocSection(
             "11", "联系我们",
-            "问题、漏洞与授权疑问请走仓库 Issues：github.com/Quor-a/ChengYan/issues。" +
+            "问题、漏洞与授权疑问请走仓库 Issues：github.com/Quor-a/Seltran/issues。" +
                 "涉及安全漏洞请勿公开提交，先在 Issue 里说明以取得私下联系方式。",
         )
 
@@ -387,7 +387,7 @@ fun PrivacyContent() {
         Spacer(Modifier.height(20.dp))
         Text(
             "上述路径与行为都能在源码中核对：本应用以 GPL-3.0-or-later 发布，" +
-                "仓库地址 github.com/Quor-a/ChengYan。",
+                "仓库地址 github.com/Quor-a/Seltran。",
             fontSize = 10.sp, color = Ink4, lineHeight = 15.sp,
         )
         Spacer(Modifier.height(24.dp))

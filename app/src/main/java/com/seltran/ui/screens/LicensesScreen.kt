@@ -548,15 +548,15 @@ fun LicensesContent(context: Context) {
         SettingsCard {
             SettingNavRow(
                 "第三方清单", "THIRD-PARTY-NOTICES.md",
-            ) { openUrl("https://github.com/Quor-a/ChengYan/blob/main/THIRD-PARTY-NOTICES.md") }
+            ) { openUrl("https://github.com/Quor-a/Seltran/blob/main/THIRD-PARTY-NOTICES.md") }
             SettingDivider()
             SettingNavRow(
                 "协议全文", "LICENSES/ 目录（Apache-2.0 / GPL / MPL / MIT …）",
-            ) { openUrl("https://github.com/Quor-a/ChengYan/tree/main/LICENSES") }
+            ) { openUrl("https://github.com/Quor-a/Seltran/tree/main/LICENSES") }
             SettingDivider()
             SettingNavRow(
-                "对应源码", "github.com/Quor-a/ChengYan",
-            ) { openUrl("https://github.com/Quor-a/ChengYan") }
+                "对应源码", "github.com/Quor-a/Seltran",
+            ) { openUrl("https://github.com/Quor-a/Seltran") }
         }
 
         Spacer(Modifier.height(14.dp))

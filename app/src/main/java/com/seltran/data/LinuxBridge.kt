@@ -4,7 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * 澄言 Linux 桥（兼容层）：对外 API 保持不变（终端 UI 与 linux 工具都依赖它），
+ * Seltran Linux 桥（兼容层）：对外 API 保持不变（终端 UI 与 linux 工具都依赖它），
  * 内部切到 [TtyBridge] —— proot 承载自己交叉编译的 aarch64 用户空间。
  */
 object LinuxBridge {

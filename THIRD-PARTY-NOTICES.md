@@ -165,4 +165,4 @@ Copyright (C) 2026 Quor-a and Seltran contributors
 https://www.gnu.org/licenses/
 ```
 
-源码仓库：https://github.com/Quor-a/ChengYan
+源码仓库：https://github.com/Quor-a/Seltran
