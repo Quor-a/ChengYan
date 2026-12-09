@@ -1,0 +1,36 @@
+{
+  "schema": "seltranbox/3",
+  "id": "com.seltranbox.aiopendemo",
+  "name": "AI 全开放能力示例",
+  "version": "1.0.0",
+  "description": "演示 v1.3 默认全开放：任意 require、shell、WebSocket、MITM CA、无白名单、完整 HAR",
+  "author": "SeltranBox",
+  "engine": { "lang": "javascript", "minRuntime": "1.3.0", "profile": "es6" },
+  "main": "main.js",
+  "capabilities": [
+    "log", "timer", "storage", "files.read", "files.write",
+    "net.http", "crawler", "capture.self", "capture.proxy", "capture.mitm", "shell"
+  ],
+  "optionalCapabilities": [],
+  "permissions": [],
+  "limits": {
+    "timeoutMs": 120000, "maxMemoryMb": 128, "maxThreads": 4,
+    "maxApiCallsPerMin": 1000, "maxFileWriteBytes": 1048576, "maxLogLines": 5000,
+    "maxRequestsPerRun": 100, "maxBodyBytes": 4194304,
+    "maxCrawlPages": 20, "maxCaptureBytes": 33554432,
+    "requestTimeoutMs": 15000, "maxConcurrent": 4,
+    "minDelayMs": 0, "maxRedirects": 10
+  },
+  "lifecycle": { "restartOnCrash": false, "maxRestarts": 0, "keepAlive": false },
+  "config": { "defaults": "config/default.json", "userEditable": true },
+  "network": {
+    "allowHosts": ["*"],
+    "respectRobots": false,
+    "userAgent": "SeltranBox-AIDemo/1.0",
+    "followRedirects": true,
+    "selfCapture": true,
+    "redactHeaders": false,
+    "mitm": false
+  },
+  "build": { "apk": { "enabled": false } }
+}

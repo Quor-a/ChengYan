@@ -1,0 +1,25 @@
+{
+  "schema": "seltranbox/3",
+  "id": "com.seltranbox.uitask",
+  "name": "控件任务示例",
+  "version": "1.1.0",
+  "description": "控件查找 + 点击 + 配置覆盖 + 资源 + 定时器 + 停止钩子的完整示例",
+  "author": "SeltranBox",
+  "engine": { "lang": "javascript", "minRuntime": "1.0.0", "profile": "es6" },
+  "main": "main.js",
+  "hooks": { "onStop": "hooks/on_stop.js" },
+  "capabilities": [
+    "log", "timer", "storage", "files.read", "files.write",
+    "app.launch", "app.info", "ui.read", "ui.action", "input.tap", "screen.capture"
+  ],
+  "optionalCapabilities": [],
+  "permissions": [],
+  "limits": {
+    "timeoutMs": 60000, "maxMemoryMb": 96, "maxThreads": 3,
+    "maxApiCallsPerMin": 180, "maxFileWriteBytes": 131072, "maxLogLines": 2000
+  },
+  "lifecycle": { "restartOnCrash": false, "maxRestarts": 2, "keepAlive": false },
+  "assets": ["assets/**/*"],
+  "config": { "defaults": "config/default.json", "userEditable": true },
+  "build": { "apk": { "enabled": false } }
+}

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图标底色：**取自用户给的原图**（原图四角实测 #ECEDEF 中性浅灰）。
+     以前这里是暖米白渐变（#FCF9F4→#D9D1C2），和原图的冷灰底一对比就"不像那张图"，
+     用户连着两次说"还用旧的"，其实猫是新的、底色是旧的。现在整块对齐原图取样色。
+     🔴 这里只放底色，图形全在前景 PNG 里。历史版本还出现过 #1C1F25→#0E1013 的深墨，
+     桌面上就是一块黑，已被用户否掉，不要再回退。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 1. 主渐变：左上受光 → 右下沉 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0" android:startY="0"
+                android:endX="96" android:endY="108">
+                <item android:offset="0" android:color="#F4F5F6" />
+                <item android:offset="0.55" android:color="#ECEDEF" />
+                <item android:offset="1" android:color="#DDDFE2" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 2. 左上纸面受光 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="26" android:centerY="20"
+                android:gradientRadius="74">
+                <item android:offset="0" android:color="#8CFFFFFC" />
+                <item android:offset="1" android:color="#00FFFFFC" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 3. 右下暖砂晕：让浅底不死板 -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="94" android:centerY="96"
+                android:gradientRadius="64">
+                <item android:offset="0" android:color="#3BD3C1A6" />
+                <item android:offset="1" android:color="#00D3C1A6" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

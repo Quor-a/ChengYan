@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- capture.proxy：用户必须在系统 VPN 授权弹窗里亲自确认 -->
+    <uses-permission android:name="android.permission.BIND_VPN_SERVICE" />
+    <!-- QUERY_ALL_PACKAGES 仅 app.info / app.launch 需要，上架时按用途声明 -->
+
+    <application
+        android:name="com.seltranbox.app.SeltranBoxApp"
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.SeltranBox">
+
+        <activity
+            android:name="com.seltranbox.app.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.seltranbox.app.PermissionGateActivity"
+            android:exported="false" />
+
+        <activity
+            android:name="com.seltranbox.inrt.SplashActivity"
+            android:exported="true" />
+
+        <!-- L0：无障碍通道。开关必须由用户在系统设置里亲自打开 -->
+        <service
+            android:name="com.seltranbox.channel.SeltranBoxAccessibilityService"
+            android:exported="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/seltranbox_accessibility_config" />
+        </service>
+
+        <!-- 抓包通道：本地 VPN，仅记录元数据/HTTP 明文头，HTTPS 默认不解密 -->
+        <service
+            android:name="com.seltranbox.api.SeltranVpnCaptureService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
+        <!-- 脚本前台服务：持有 Execution 表、看门狗、日志、调度 -->
+        <service
+            android:name="com.seltranbox.host.ScriptHostService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="script_runtime" />
+        </service>
+    </application>
+</manifest>

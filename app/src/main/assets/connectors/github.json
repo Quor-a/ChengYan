@@ -1,0 +1,299 @@
+{
+  "id": "github",
+  "name": "GitHub",
+  "category": "开发工具",
+  "desc": "完整 GitHub 控制：仓库/文件/提交/分支/Issue/PR/Release/Actions/搜索/通知/Star。需 PAT（repo 权限）或用设备码授权登录。",
+  "auth": {"type": "bearer", "header": "Authorization", "prefix": "token ", "cred": "token", "base": "https://api.github.com"},
+  "oauth": {"type": "device", "client_id": "178c6fc778ccc68e1d6a", "device_url": "https://github.com/login/device/code", "token_url": "https://github.com/login/oauth/access_token", "scope": "repo read:user notifications"},
+  "headers": {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+  "credentials": [
+    {"key": "token", "label": "Personal Access Token", "placeholder": "ghp_…（github.com/settings/tokens，勾 repo / read:user）", "required": true}
+  ],
+  "tools": [
+    {
+      "name": "get_me", "desc": "看当前登录的 GitHub 账号是谁（验证 token 是否有效最快的方法）",
+      "method": "GET", "endpoint": "/user",
+      "params": [], "fields": ["login", "name", "public_repos", "followers", "html_url"]
+    },
+    {
+      "name": "get_user", "desc": "查某个 GitHub 用户/组织的公开资料",
+      "method": "GET", "endpoint": "/users/{username}",
+      "params": [{"name": "username", "in": "path", "required": true, "type": "string", "desc": "用户名，如 torvalds"}],
+      "fields": ["login", "name", "bio", "public_repos", "followers", "html_url"]
+    },
+    {
+      "name": "list_repos", "desc": "列出当前账号的仓库（含私有），按最近更新排序",
+      "method": "GET", "endpoint": "/user/repos?per_page={limit}&sort=updated",
+      "params": [
+        {"name": "limit", "in": "query", "type": "number", "default": "20", "desc": "条数 1-100"}
+      ],
+      "array_path": "", "fields": ["full_name", "private", "stargazers_count", "updated_at", "html_url"]
+    },
+    {
+      "name": "search_repos", "desc": "搜索 GitHub 仓库，返回名称/star/语言/描述/地址",
+      "method": "GET", "endpoint": "/search/repositories?q={query}&per_page={limit}",
+      "params": [
+        {"name": "query", "in": "query", "required": true, "type": "string", "desc": "搜索关键词，可用 GitHub 语法如 language:kotlin stars:>1000"},
+        {"name": "limit", "in": "query", "type": "number", "default": "10", "desc": "条数 1-50"}
+      ],
+      "array_path": "items", "fields": ["full_name", "stargazers_count", "language", "description", "html_url"]
+    },
+    {
+      "name": "search_code", "desc": "在 GitHub 全站代码里搜（找某个函数/字段在哪用）",
+      "method": "GET", "endpoint": "/search/code?q={query}&per_page={limit}",
+      "params": [
+        {"name": "query", "in": "query", "required": true, "type": "string", "desc": "代码关键词，可加 repo:owner/name 限定仓库"},
+        {"name": "limit", "in": "query", "type": "number", "default": "10"}
+      ],
+      "array_path": "items", "fields": ["name", "path", "repository.full_name", "html_url"]
+    },
+    {
+      "name": "search_issues", "desc": "跨仓库搜 Issue / PR（找已知 bug、相似需求）",
+      "method": "GET", "endpoint": "/search/issues?q={query}&per_page={limit}",
+      "params": [
+        {"name": "query", "in": "query", "required": true, "type": "string", "desc": "关键词，可加 repo:owner/name is:issue 等限定"},
+        {"name": "limit", "in": "query", "type": "number", "default": "10"}
+      ],
+      "array_path": "items", "fields": ["number", "title", "state", "html_url"]
+    },
+    {
+      "name": "get_repo", "desc": "读仓库概况：描述、star、fork、开放 Issue 数、默认分支",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"}
+      ],
+      "fields": ["full_name", "description", "private", "stargazers_count", "forks_count", "open_issues_count", "default_branch", "html_url"]
+    },
+    {
+      "name": "list_dir", "desc": "列仓库某个目录下有哪些文件和子目录（path 留空=根目录）",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/contents/{path}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "path", "in": "path", "type": "string", "default": "", "desc": "目录路径，留空为仓库根"}
+      ],
+      "array_path": "", "fields": ["type", "name", "size", "path"]
+    },
+    {
+      "name": "get_file", "desc": "读仓库里某个文件的真实内容（纯文本，最长 6000 字）",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/contents/{path}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "path", "in": "path", "required": true, "type": "string", "desc": "文件路径，如 app/src/main/a.kt"}
+      ],
+      "headers": {"Accept": "application/vnd.github.raw"}
+    },
+    {
+      "name": "list_commits", "desc": "看仓库最近提交历史（可指定分支）",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/commits?per_page={limit}&sha={branch}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "limit", "in": "query", "type": "number", "default": "15"},
+        {"name": "branch", "in": "query", "type": "string", "desc": "分支名，留空为默认分支"}
+      ],
+      "fields": ["sha", "commit.message", "commit.author.date", "author.login"]
+    },
+    {
+      "name": "get_commit", "desc": "看某个提交的详情（改了哪些文件、增删行数）",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/commits/{ref}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "ref", "in": "path", "required": true, "type": "string", "desc": "commit sha 或分支名"}
+      ],
+      "fields": ["sha", "commit.message", "stats.total", "files.0.filename"]
+    },
+    {
+      "name": "list_branches", "desc": "列仓库所有分支",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/branches?per_page={limit}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "limit", "in": "query", "type": "number", "default": "30"}
+      ],
+      "fields": ["name", "commit.sha"]
+    },
+    {
+      "name": "list_issues", "desc": "列仓库的 Issue（按状态过滤）",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/issues?state={state}&per_page={limit}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "state", "in": "query", "type": "string", "default": "open", "desc": "open / closed / all"},
+        {"name": "limit", "in": "query", "type": "number", "default": "20"}
+      ],
+      "fields": ["number", "title", "state", "user.login", "html_url"]
+    },
+    {
+      "name": "get_issue", "desc": "读单个 Issue 的完整正文与状态",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/issues/{number}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "number", "in": "path", "required": true, "type": "number", "desc": "Issue 编号"}
+      ],
+      "fields": ["number", "title", "state", "body", "user.login", "html_url"]
+    },
+    {
+      "name": "list_issue_comments", "desc": "读某个 Issue / PR 下的全部评论",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/issues/{number}/comments?per_page={limit}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "number", "in": "path", "required": true, "type": "number"},
+        {"name": "limit", "in": "query", "type": "number", "default": "30"}
+      ],
+      "fields": ["user.login", "body", "created_at"]
+    },
+    {
+      "name": "create_issue", "desc": "在仓库创建 Issue",
+      "method": "POST", "endpoint": "/repos/{owner}/{repo}/issues",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "title", "in": "body", "required": true, "type": "string", "desc": "Issue 标题"},
+        {"name": "body", "in": "body", "type": "string", "desc": "Issue 正文（支持 Markdown）"}
+      ],
+      "array_path": "", "fields": ["number", "title", "state", "html_url"]
+    },
+    {
+      "name": "comment_issue", "desc": "给 Issue / PR 加一条评论",
+      "method": "POST", "endpoint": "/repos/{owner}/{repo}/issues/{number}/comments",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "number", "in": "path", "required": true, "type": "number"},
+        {"name": "body", "in": "body", "required": true, "type": "string", "desc": "评论内容（Markdown）"}
+      ],
+      "array_path": "", "fields": ["id", "html_url", "body"]
+    },
+    {
+      "name": "update_issue", "desc": "改 Issue 状态（关闭/重开）或改标题/正文",
+      "method": "PATCH", "endpoint": "/repos/{owner}/{repo}/issues/{number}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "number", "in": "path", "required": true, "type": "number"},
+        {"name": "state", "in": "body", "type": "string", "desc": "open / closed"},
+        {"name": "title", "in": "body", "type": "string"},
+        {"name": "body", "in": "body", "type": "string"}
+      ],
+      "array_path": "", "fields": ["number", "title", "state", "html_url"]
+    },
+    {
+      "name": "list_pulls", "desc": "列仓库的 Pull Request",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/pulls?state={state}&per_page={limit}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "state", "in": "query", "type": "string", "default": "open"},
+        {"name": "limit", "in": "query", "type": "number", "default": "20"}
+      ],
+      "fields": ["number", "title", "state", "user.login", "head.ref", "html_url"]
+    },
+    {
+      "name": "get_pull", "desc": "读单个 PR 的详情（分支、合并状态、改动统计）",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/pulls/{number}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "number", "in": "path", "required": true, "type": "number"}
+      ],
+      "fields": ["number", "title", "state", "merged", "head.ref", "base.ref", "additions", "deletions", "changed_files", "html_url"]
+    },
+    {
+      "name": "create_pull", "desc": "创建 Pull Request",
+      "method": "POST", "endpoint": "/repos/{owner}/{repo}/pulls",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "title", "in": "body", "required": true, "type": "string"},
+        {"name": "head", "in": "body", "required": true, "type": "string", "desc": "源分支名（或 owner:branch）"},
+        {"name": "base", "in": "body", "required": true, "type": "string", "desc": "目标分支名，如 main"},
+        {"name": "body", "in": "body", "type": "string", "desc": "PR 描述"}
+      ],
+      "array_path": "", "fields": ["number", "title", "state", "html_url"]
+    },
+    {
+      "name": "list_pull_files", "desc": "看 PR 改了哪些文件、每个文件增删多少行",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/pulls/{number}/files?per_page={limit}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "number", "in": "path", "required": true, "type": "number"},
+        {"name": "limit", "in": "query", "type": "number", "default": "50"}
+      ],
+      "fields": ["filename", "status", "additions", "deletions"]
+    },
+    {
+      "name": "merge_pull", "desc": "合并一个 Pull Request",
+      "method": "PUT", "endpoint": "/repos/{owner}/{repo}/pulls/{number}/merge",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "number", "in": "path", "required": true, "type": "number"},
+        {"name": "commit_title", "in": "body", "type": "string", "desc": "合并提交标题"}
+      ],
+      "array_path": "", "fields": ["merged", "message", "sha"]
+    },
+    {
+      "name": "list_releases", "desc": "列仓库的 Release（版本发布记录）",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/releases?per_page={limit}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "limit", "in": "query", "type": "number", "default": "10"}
+      ],
+      "fields": ["tag_name", "name", "prerelease", "draft", "published_at", "html_url"]
+    },
+    {
+      "name": "create_release", "desc": "创建 Release（发布新版本）",
+      "method": "POST", "endpoint": "/repos/{owner}/{repo}/releases",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "tag_name", "in": "body", "required": true, "type": "string", "desc": "标签名，如 v1.0.0"},
+        {"name": "name", "in": "body", "type": "string", "desc": "Release 标题"},
+        {"name": "body", "in": "body", "type": "string", "desc": "发布说明（Markdown）"},
+        {"name": "target_commitish", "in": "body", "type": "string", "desc": "基于哪个分支，默认主分支"}
+      ],
+      "array_path": "", "fields": ["tag_name", "name", "html_url"]
+    },
+    {
+      "name": "list_workflow_runs", "desc": "看 GitHub Actions 最近的运行记录与结果",
+      "method": "GET", "endpoint": "/repos/{owner}/{repo}/actions/runs?per_page={limit}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"},
+        {"name": "limit", "in": "query", "type": "number", "default": "10"}
+      ],
+      "array_path": "workflow_runs", "fields": ["name", "status", "conclusion", "head_branch", "created_at", "html_url"]
+    },
+    {
+      "name": "list_notifications", "desc": "看当前账号的 GitHub 通知（未读 / 全部）",
+      "method": "GET", "endpoint": "/notifications?all={all}&per_page={limit}",
+      "params": [
+        {"name": "all", "in": "query", "type": "string", "default": "false", "desc": "false=只看未读，true=全部"},
+        {"name": "limit", "in": "query", "type": "number", "default": "20"}
+      ],
+      "fields": ["subject.title", "subject.type", "reason", "repository.full_name", "updated_at"]
+    },
+    {
+      "name": "star_repo", "desc": "给仓库点 Star（也可以说“收藏”）",
+      "method": "PUT", "endpoint": "/user/starred/{owner}/{repo}",
+      "params": [
+        {"name": "owner", "in": "path", "required": true, "type": "string"},
+        {"name": "repo", "in": "path", "required": true, "type": "string"}
+      ]
+    },
+    {
+      "name": "list_gists", "desc": "列当前账号的 Gist 代码片段",
+      "method": "GET", "endpoint": "/gists?per_page={limit}",
+      "params": [{"name": "limit", "in": "query", "type": "number", "default": "20"}],
+      "fields": ["id", "description", "public", "updated_at", "html_url"]
+    }
+  ]
+}

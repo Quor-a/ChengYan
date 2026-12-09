@@ -1,0 +1,672 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      ═══════════════ Seltran 本身的自定义权限（对齐 Shizuku manager 的结构）═══════════════
+
+      参照 Shizuku manager 的 AndroidManifest.xml，它声明的是「Shizuku 这个主应用自己」
+      的权限，而不是内部某个子系统的权限：
+
+        permission group  moe.shizuku.manager.permission-group.API
+        MANAGER           protectionLevel=signature   → 主应用声明并自己 uses-permission
+        API_V23           protectionLevel=dangerous  → 给别的应用用系统授权框申请
+                          主应用用 tools:node=remove 把自己从 uses-permission 里摘掉
+                          （否则自己持有自己的对外权限，授权判定就失去意义）
+
+      🔴 这正是「给 Seltran 本身声明权限」与「给 SeltranShell 声明权限」的区别：
+         下面这四枚前缀是 com.seltran.permission.*，是主应用对外/对内的身份；
+         再往下那组 SHELL / SHELL_EXEC 是 SeltranShell 子系统入口的组件权限，
+         两者不互相替代。
+
+        · MANAGER   Seltran 自身管理权（signature，同签名安装自动授予）
+        · API       外部应用接入 Seltran（旧版兼容，dangerous）
+        · API_V23   外部应用接入 Seltran（Android 6+ 运行时授权，dangerous）
+        · API_EXEC  高危：经 Seltran 执行特权命令（signature|development）
+
+      外部应用接入三步：① 清单写 uses-permission API_V23；② 运行时 requestPermissions
+      或发 com.seltran.intent.action.REQUEST_PERMISSION 让 Seltran 弹确认页；
+      ③ Seltran 用 Binder.getCallingUid() 校验并落授权记录。实现见
+      com.seltran.permission.SeltranApiPermission 与 RequestPermissionActivity。
+    -->
+    <permission-group
+        android:name="com.seltran.permission-group.API"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/perm_group_api_label"
+        android:description="@string/perm_group_api_desc" />
+
+    <permission
+        android:name="com.seltran.permission.MANAGER"
+        android:label="@string/perm_manager_label"
+        android:description="@string/perm_manager_desc"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.seltran.permission.MANAGER" />
+
+    <permission
+        android:name="com.seltran.permission.API"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/perm_api_label"
+        android:description="@string/perm_api_desc"
+        android:permissionGroup="com.seltran.permission-group.API"
+        android:protectionLevel="dangerous" />
+    <uses-permission
+        android:name="com.seltran.permission.API"
+        tools:node="remove" />
+    <!-- 对齐 Shizuku manager：对外权限用 <uses-permission tools:node="remove"> 显式摘掉。
+         写 remove 而不是「干脆不写」是有区别的 —— 写下来等于声明「即使将来有库往清单里
+         注入同名 uses-permission，也必须删掉」，否则主应用会持有自己对外发的权限，
+         Binder 侧按 uid 的授权判定就失去意义。 -->
+
+    <permission
+        android:name="com.seltran.permission.API_V23"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/perm_api_v23_label"
+        android:description="@string/perm_api_v23_desc"
+        android:permissionGroup="com.seltran.permission-group.API"
+        android:protectionLevel="dangerous" />
+    <uses-permission
+        android:name="com.seltran.permission.API_V23"
+        tools:node="remove" />
+
+    <!-- 对齐 Shizuku：AndroidX Core 会自动往合并清单里注入这枚动态广播权限，
+         这里显式摘掉，避免多出一枚没人使用的签名权限。 -->
+    <permission
+        android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        android:protectionLevel="signature"
+        tools:node="remove" />
+    <uses-permission
+        android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        tools:node="remove" />
+
+    <permission
+        android:name="com.seltran.permission.API_EXEC"
+        android:label="@string/perm_api_exec_label"
+        android:description="@string/perm_api_exec_desc"
+        android:permissionGroup="com.seltran.permission-group.API"
+        android:protectionLevel="signature|development" />
+    <uses-permission android:name="com.seltran.permission.API_EXEC" />
+
+    <!--
+      ═══════════════ Seltran 能力权限（按能力分枚，对齐 ZorvAI 的 ACI 模式）═══════════════
+
+      ZorvAI 在它自己的 manifest 里是这么写的（原文）：
+        「ACI 权限定义（主应用作为权限定义者，第三方受控端只需 <uses-permission> 引用）」
+        <permission android:name="ai.aci.permission.CALL" android:protectionLevel="normal" />
+        <permission android:name="ai.aci.permission.CALL_DANGEROUS" android:protectionLevel="dangerous" />
+        <permission android:name="ai.aci.permission.DISCOVER" android:protectionLevel="normal" />
+        …… 每项对外能力一枚，normal 居多，高危的才给 dangerous。
+
+      要点是：**主应用是权限定义者**，权限名独立成一套，第三方只需在自己的清单里
+      uses-permission 引用就能表达「我要用 Seltran 的哪项能力」。
+      normal 的语义是「声明即自动授予」—— 所以它**不是**安全边界；
+      ZorvAI 的注释写得很清楚：「真实的调用方鉴权仍由被调用方 onCheckPermission
+      （Binder UID 反查 + 白名单）把关」。Seltran 这边对应的是
+      SeltranShellGatewayProvider.gate() 里按 uid 判的那一层。
+
+      与上面那组 Shizuku 式权限的关系（两组并存，各回答一个问题）：
+        · MANAGER / API / API_V23 → 「这个应用能不能接入 Seltran」（一次性许可）
+        · 下面这组 CAP_*          → 「它能用 Seltran 的哪一项能力」（能力分权）
+
+      🔴 为什么 SHELL_EXEC 不在这里降成 normal：
+         执行特权命令是真的高危，ZorvAI 对应位置也留了 dangerous，
+         且需要 adb pm grant 才能跨签名授予。这条底线不动。
+    -->
+    <permission
+        android:name="com.seltran.permission.CALL"
+        android:label="@string/perm_cap_call_label"
+        android:description="@string/perm_cap_call_desc"
+        android:protectionLevel="normal" />
+
+    <permission
+        android:name="com.seltran.permission.DISCOVER"
+        android:label="@string/perm_cap_discover_label"
+        android:description="@string/perm_cap_discover_desc"
+        android:protectionLevel="normal" />
+
+    <permission
+        android:name="com.seltran.permission.SEND_DIRECTIVE"
+        android:label="@string/perm_cap_directive_label"
+        android:description="@string/perm_cap_directive_desc"
+        android:protectionLevel="normal" />
+
+    <permission
+        android:name="com.seltran.permission.SEND_NOTIFICATION"
+        android:label="@string/perm_cap_notify_label"
+        android:description="@string/perm_cap_notify_desc"
+        android:protectionLevel="normal" />
+
+    <permission
+        android:name="com.seltran.permission.READ_SCREEN"
+        android:label="@string/perm_cap_screen_label"
+        android:description="@string/perm_cap_screen_desc"
+        android:protectionLevel="dangerous" />
+
+    <!--
+      ═══════════════ SeltranShell 自定义权限（本包自己声明的 Android 权限）═══════════════
+
+      在此之前 SeltranShell 没有属于自己的权限身份：能做什么全靠「借」——
+      manifest 里一堆 signature 级 AOSP 权限（其实拿不到）＋ Shizuku/root/ADB 的通道
+      身份（shell 2000 / root 0）。系统层面没有任何开关能回答「别的应用能不能用
+      SeltranShell」。这两枚就是那个开关。
+
+      · SHELL       查询通道/状态（低危）
+      · SHELL_EXEC  经 SeltranShell 执行特权命令（高危，独立一枚）
+
+      protectionLevel = signature|development：
+        - signature   同签名（CN=Seltran）应用安装即自动授予，别人签不出来，拿不到；
+        - development 让 adb `pm grant` 可用 —— 纯 signature 级是 grant 不了的，
+                      加这个位是给跨签名联调留口子，不是削弱保护（能 adb 的人本来
+                      就能拿 shell，多给一条明路口子不增加实际攻击面）。
+
+      校验点：com.seltran.shell.SeltranShellGatewayProvider.gate()
+              （authorities = ${applicationId}.shell.gateway，见下方 <provider>）。
+              组件级不挂 android:permission，改在 Binder 侧按 uid 判，
+              这样主应用声明的 API_V23 也接得进来（Shizuku 的做法）。
+
+      🔴 不要往这些组件上挂：MainActivity（launcher 需要 startActivity，挂了桌面点不开）、
+      ShowerBinderReceiver（发送方是 shower-server.jar 里 uid=shell/root 的 app_process
+      进程，它不持有签名权限，挂了 manifest android:permission 等于把虚拟屏握手的唯一
+      入口掐死；那一侧只能在代码里判发送方 uid）。
+    -->
+    <permission-group
+        android:name="com.seltran.permission-group.SHELL"
+        android:label="@string/perm_group_shell_label"
+        android:description="@string/perm_group_shell_desc" />
+
+    <permission
+        android:name="com.seltran.permission.SHELL"
+        android:label="@string/perm_shell_label"
+        android:description="@string/perm_shell_desc"
+        android:permissionGroup="com.seltran.permission-group.SHELL"
+        android:protectionLevel="signature|development" />
+
+    <permission
+        android:name="com.seltran.permission.SHELL_EXEC"
+        android:label="@string/perm_shell_exec_label"
+        android:description="@string/perm_shell_exec_desc"
+        android:permissionGroup="com.seltran.permission-group.SHELL"
+        android:protectionLevel="signature|development" />
+
+    <!-- 自己也要声明使用：自定义权限虽然「声明方=持有方」，但清单里写上之后
+         PackageManager 才会把它记进本包的 requestedPermissions，priv custom /
+         perm faces 里查得到，卸载重装/包替换时也不会被系统判成「未请求」。 -->
+    <uses-permission android:name="com.seltran.permission.SHELL" />
+    <uses-permission android:name="com.seltran.permission.SHELL_EXEC" />
+
+    <!-- ═══ Shizuku 客户端必须声明的 API 权限 ═══
+         缺了这两条，Shizuku 管理器不会把本应用列进「可授权应用」列表，现象就是
+         「Shizuku 里看不到 Seltran / 连不上 / 授权状态一直未授权」。
+
+         Shizuku 管理器按这两枚权限判断谁能进入授权列表：
+           · moe.shizuku.manager.permission.API_V23  新版管理器（v13+）认这一枚；
+           · moe.shizuku.manager.permission.API      旧版管理器（v13 之前）只认这一枚。
+         只声明其中一枚，对应版本的管理器就把本应用整条漏掉。两枚同时声明互不冲突
+         —— 清单里正是这么做的，注释也写明「缺失时表现为看不到 / 连不上」。
+
+         tools:ignore="MissingPermission" 是必须的：这两枚权限由 Shizuku 应用声明，
+         编译期 lint 找不到定义会报错。 -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API"
+        xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingPermission" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23"
+        xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingPermission" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_MMS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.WRITE_CALL_LOG" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_PHONE_NUMBERS" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" xmlns:tools="http://schemas.android.com/tools" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" xmlns:tools="http://schemas.android.com/tools" tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 悬浮宠物说话时用 microphone 类型的前台服务；targetSdk 34 下必须同时声明这条权限 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
+    <!-- 「ADB 调试」全链路所需（v1.9.39 补齐）：
+         · CHANGE_WIFI_MULTICAST_STATE  → mDNS(NsdManager) 自动发现无线调试的配对/连接端口，免手抄
+         · REQUEST_INSTALL_PACKAGES     → 安装插件 APK
+         · SYSTEM_ALERT_WINDOW          → 悬浮球/浮层交互
+         · PACKAGE_USAGE_STATS          → 读当前前台应用（无无障碍时的替代判据）
+         · MANAGE_EXTERNAL_STORAGE      → 工作区选手机任意文件夹后读写
+         · WRITE_SECURE_SETTINGS        → 拿到 shell/root 后可改系统设置
+         · READ_LOGS / DUMP             → 特权通道下读引擎日志与窗口信息（普通应用拿不到，shell uid 可）
+         · ACCESS_SUPERUSER             → 兼容老式 su 管理器识别白名单 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.READ_LOGS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.DUMP" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_SUPERUSER" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+
+    <!--
+      SeltranShell（进程内直调 Binder/AIDL 的系统 shell）需要的权限。
+      其中大部分是 signature / privileged 档：普通 App 声明了也拿不到，系统会在
+      安装时忽略。声明它们的实际作用是：
+        1) 命令报错时能给出确切权限名（"服务端按 UID 拒绝了 xxx"），而不是"未声明"；
+        2) 用户在开发者选项 / adb pm grant 里有明确目标可授。
+      真正能拿到的是 normal 档（VIBRATE / ACCESS_NETWORK_STATE / CHANGE_NETWORK_STATE）
+      与 danger 档（POST_NOTIFICATIONS / PACKAGE_USAGE_STATS）。
+    -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.DEVICE_POWER" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.REBOOT" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.SET_PROCESS_LIMIT" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.INJECT_EVENTS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.STATUS_BAR_SERVICE" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.DISABLE_STATUS_BAR" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_PHONE_STATE" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.READ_PRIVILEGED_PHONE_STATE" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.GRANT_RUNTIME_PERMISSIONS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.REVOKE_RUNTIME_PERMISSIONS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CLEAR_APP_USER_DATA" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.DELETE_CACHE_FILES" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.INSTALL_PACKAGES" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CHANGE_DISPLAY_SIZE" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CHANGE_DISPLAY_DENSITY" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CONTROL_DISPLAY_BRIGHTNESS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MANAGE_USERS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_DAY_NIGHT_MODE" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+
+    <!-- USB Host：控制被连接的设备（adb 接口识别 + bulk 传输） -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
+    <!-- ═══ 包可见性（Android 11+ 必须声明，targetSdk≥30 默认看不到别的应用）═══
+         🔴 不写这段的后果（真机已踩）：`getPackageInfo("moe.shizuku.privileged.api")`
+            直接抛 NameNotFoundException —— 用户明明装了 Shizuku，本应用却一律判成
+            「未安装」，点「去授权」就被当成没装而跳去应用商店，`getLaunchIntentForPackage`
+            也永远返回 null（想帮用户打开 Shizuku 都打不开）。
+         Shizuku SDK 的 provider 只保证 binder 通信，**不保证包可见性**，
+            所以这里必须显式声明两个历史包名（v12+ 主包 + v11 及更早的旧包）。 -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="moe.shizuku.manager" />
+        <!-- 带桌面入口的应用全部可见。Shizuku 有 launcher activity，这条能覆盖它，
+             也让 getLaunchIntentForPackage / bindService 对第三方应用（Shizuku、插件、
+             已安装应用列表）恢复正常。 -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Android 11+ 的包可见性：不声明这条，TextToSpeech 看不到系统/第三方
+             朗读引擎，OnInit 直接回 ERROR，悬浮宠物永远发不出声音。 -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <!-- Android 11+ 同理：语音识别也是跨 app 的 RecognitionService。不声明这条，
+             SpeechRecognizer.isRecognitionAvailable() 会返回 false，悬浮宠物直接
+             报「设备不支持语音识别」——功能没坏，是看不见对方的包。 -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
+    <!-- extractNativeLibs=true：让系统把 jniLibs 解到 /data/app/.../lib/arm64/ 再 dlopen，
+         而不是直接从 APK 里 mmap。后者要求 APK 内 so 严格页对齐，一旦被第三方安装器
+         重新打包/对齐就会 dlopen 失败。解包路径最稳。 -->
+    <application android:usesCleartextTraffic="true"
+        android:name=".SeltranApp"
+        android:extractNativeLibs="true"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Seltran">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+        <!--
+          内置浏览器可被设为**系统默认浏览器**。
+          系统判定「这是一款浏览器」的硬性条件就是这三条：ACTION VIEW + CATEGORY DEFAULT
+          + CATEGORY BROWSABLE，并且声明 http/https scheme。缺任何一条，
+          「默认应用 · 浏览器应用」的候选列表里就不会出现本应用。
+          链接进来后由 MainActivity.consumeViewIntent → BrowserHub.openUrl 打开。
+        -->
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+            <data android:scheme="https" />
+        </intent-filter>
+        </activity>
+
+        <!-- 悬浮宠物语音服务：前台常驻，悬浮窗显隐与服务生命周期解耦。
+             🔴 类型必须含 specialUse：服务在 Application.onCreate / 开机广播里就会被拉起，
+                那时录音权限往往还没给。只声明 microphone 的话，Android 14 的
+                startForeground 会因缺 RECORD_AUDIO 直接抛 SecurityException，
+                服务起不来、通知栏也跟着消失。默认按 specialUse 常驻，
+                真正开口说话时才升级到 microphone（见 VoicePetService.startConversation）。 -->
+        <service
+            android:name=".voicepet.service.VoicePetService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|microphone">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="悬浮宠物语音助手（等待唤醒）" />
+        </service>
+
+        <!-- 权限申请代理：Service 不能直接弹运行时权限框，所有授权入口先过这里 -->
+        <activity
+            android:name=".voicepet.ui.VoicePetPermissionActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Seltran"
+            android:taskAffinity=""
+            android:excludeFromRecents="true" />
+
+        <!-- 保活前台服务（息屏执行/后台任务持续运行） -->
+        <service
+            android:name=".service.KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="AI 任务持续执行（息屏/后台保活）" />
+        </service>
+
+        <!-- 对外 MCP HTTP 服务端：把本机工具表以标准 MCP 协议暴露出去 -->
+        <service
+            android:name=".service.McpHttpServerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 屏幕捕获（MediaProjection / 媒体投影）：AI「看懂屏幕」的像素级通道。
+             🔴 必须是 mediaProjection 类型前台服务：Android 14+ 规定
+                getMediaProjection() 只能在该类型前台服务运行期调用，否则抛 SecurityException；
+                且服务一停投影立刻作废，所以注入成功后服务常驻（通知栏可点「停止」收回）。 -->
+        <service
+            android:name=".vision.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- 无线调试配对前台服务：把「输入 6 位配对码」搬到通知栏（对齐 Shizuku AdbPairingService）。
+             系统那个配对码弹窗 App 读不到，所以反过来由通知栏收码。 -->
+        <service
+            android:name=".service.AdbPairingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="无线调试配对（mDNS 发现 + 通知栏输入配对码）" />
+        </service>
+
+        <!-- ══ 事件钩子：通知监听 ══
+
+             用户要「收到某类通知时 → 告诉我关键内容」。Android 唯一合法的做法就是
+             NotificationListenerService，且**必须由用户在系统设置里手动授权**
+             （设置 › 通知 › 通知使用权）。没有授权，这个服务根本不会收到回调 ——
+             不是"我们不读"，而是系统不给。
+
+             exported=true + BIND_NOTIFICATION_LISTENER_SERVICE 是系统要求：
+             绑定方是系统（NotificationManagerService），不是普通应用；
+             权限由系统签名保护，第三方应用无法伪造绑定。 -->
+        <service
+            android:name=".hooks.HookNotificationService"
+            android:exported="true"
+            android:label="Seltran 通知读取"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="conversations|alerting" />
+        </service>
+
+        <!-- 自启动广播接收器：开机完成自动拉起保活服务 -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+ <!-- ══ 自动化：定时任务 + 工作流 ══
+
+             两套接收器分工不同，别合并：
+             · ScheduleReceiver         —— 定时任务的 AlarmManager 回调（显式 PendingIntent 拉起，
+                                           不需要 intent-filter；到点写会话、发通知、重排下一次）
+             · ScheduleBootReceiver     —— 开机/覆盖安装后把闹钟全部重排 + 重武装工作流定时器
+                                           （系统重启会清空所有 AlarmManager 闹钟，不重排等于定时失效）
+             · WorkflowAlarmReceiver    —— 工作流 time 触发器的闹钟回调
+             · WorkflowTriggerReceiver  —— 工作流 event 触发器（开机/解锁/亮灭屏/网络变化）
+
+             🔴 exported 一律 false：这些广播只该由系统或本 App 自己的 PendingIntent 投递，
+                对外暴露等于让第三方 App 能凭空触发用户的自动化流程。 -->
+        <receiver
+            android:name=".auto.schedule.ScheduleReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.seltran.SCHEDULED_TASK_EXACT_ALARM" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".auto.schedule.ScheduleBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".auto.wf.trigger.WorkflowAlarmReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".auto.wf.trigger.WorkflowTriggerReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="android.intent.action.SCREEN_ON" />
+                <action android:name="android.intent.action.SCREEN_OFF" />
+                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ══ 事件钩子：短信 / 设备状态 / 主动发言兜底闹钟 ══
+
+             · HookSmsReceiver      —— SMS_RECEIVED（有序广播）。带 BROADCAST_SMS 权限，
+                                       防止第三方应用伪造短信广播来骗 AI 做事。
+             · HookDeviceReceiver   —— 开机 / 亮灭屏 / 解锁。注意 Android 8+ 的隐式广播
+                                       限制会让 SCREEN_* 的清单注册失效，真正生效的是
+                                       HookEngine.init 里的动态注册；这里保留一份兼容。
+             · ProactiveAlarmReceiver —— 主动发言的 15 分钟兜底唤醒（见 ProactiveAlarm）。 -->
+        <receiver
+            android:name=".hooks.HookSmsReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="900">
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".hooks.HookDeviceReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.SCREEN_ON" />
+                <action android:name="android.intent.action.SCREEN_OFF" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".data.ProactiveAlarmReceiver"
+            android:exported="false" />
+
+        <!-- 息屏/锁屏全屏提醒页：由通知的 fullScreenIntent 拉起，盖在锁屏之上并点亮屏幕。
+             excludeFromRecents + taskAffinity="" —— 它不该出现在最近任务里，
+             关掉就应该干干净净地消失，而不是留一张"提醒"卡在后台。 -->
+        <activity
+            android:name=".auto.SeltranReminderActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.Seltran" />
+
+        <!--
+          外部应用申请接入 Seltran 的确认页（对齐 Shizuku 的 RequestPermissionActivity）。
+          exported=true 是必须的：它存在的意义就是给别的应用 startActivityForResult。
+          安全性不靠隐藏，而靠页面内按包名反查 uid、用户显式点「允许」后才落授权记录。
+        -->
+        <activity
+            android:name=".permission.RequestPermissionActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Seltran.PermissionDialog">
+            <intent-filter>
+                <action android:name="com.seltran.intent.action.REQUEST_PERMISSION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          Shower 后台虚拟屏的 Binder 握手入口（原样取自 上游 `ShowerBinderReceiver`）。
+          服务端是独立 app_process 进程，不注册系统服务，而是把 IShowerService 的 Binder
+          用广播回传。
+
+          🔴 第一条 action 是 shower-server.jar（预编译件）里**硬编码的协议常量**，
+          不是品牌。它写成 com.ai.assistance.operit.action.* 是那个 jar 的原始命名：
+          dex 的 string_ids 必须按 UTF-16 排序、且代码全按索引引用字符串，
+          改名会同时破坏排序与索引 —— 只能由接收端去匹配发送端。曾把它当品牌替换成
+          seltran.* 之后，发送方与接收方差一个字符串，Binder 永远收不到，
+          后台虚拟屏从此停在「未创建」。
+          第二条是本 App 自己的名字，留作日后换成自编译 jar 时用。
+          exported=true 是必须的：广播来自另一个 uid 的独立进程。
+        -->
+        <receiver
+            android:name=".shower.ShowerBinderReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.ai.assistance.operit.action.SHOWER_BINDER_READY" />
+                <action android:name="com.seltran.action.SHOWER_BINDER_READY" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 无障碍服务（真实能力：屏幕读取 + 全局动作） -->
+        <service
+            android:name=".service.SeltranAccessibilityService"
+            android:exported="false"
+            android:label="@string/a11y_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_config" />
+        </service>
+
+        <!--
+          SeltranShell 对外入口 —— 由 SeltranShellGatewayProvider.gate() 在代码里校验。
+
+          🔴 组件级不再挂 android:permission="com.seltran.permission.SHELL"：
+             AMS 的那道闸是「只认一枚权限」的，挂死 SHELL 之后，持有
+             com.seltran.permission.API_V23（Seltran 主应用本身的对外权限）的应用
+             连 provider 实例都拿不到 —— 主应用声明的那套权限就永远接不进来。
+             Shizuku 的 provider 同样是靠 Binder 侧按 uid 校验，不把 API 权限挂在组件上。
+             现在 gate() 同时认：主应用 API_V23/API（系统授权框或 uid 白名单）
+             与子系统 SHELL/SHELL_EXEC（兼容旧调用方），两者都不满足才抛 SecurityException。
+
+          exported=true 是必须的：它存在的意义就是给「另一个应用」用。
+
+          方法（见 ShellPermission）：
+            ping    自检，返回版本/包名/调用方
+            status  通道与权限快照（需 SHELL）
+            exec    执行一条特权命令（需 SHELL_EXEC，组件级只挂 SHELL，故 provider
+                    内部再按方法二次校验）
+
+          adb 现场验证（不装第二个 App 也能确认权限生效）：
+            content call uri=content://com.seltran.shell.gateway method=ping
+            → 无权限：SecurityException；本包内：正常返回 Bundle。
+            （完整命令行见 `priv custom` 的输出，XML 注释里不能写连续两个减号）
+        -->
+        <provider
+            android:name=".shell.SeltranShellGatewayProvider"
+            android:authorities="${applicationId}.shell.gateway"
+            android:exported="true"
+            android:multiprocess="false"
+            android:grantUriPermissions="false" />
+
+        <!-- Shizuku 授权入口（真实集成：dev.rikka.shizuku:provider） -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

@@ -1,0 +1,21 @@
+{
+  "schema": "seltranbox/3",
+  "id": "com.seltranbox.hello",
+  "name": "Hello 脚本匣",
+  "version": "1.0.0",
+  "description": "最小合法脚本包：模块、配置、资源、写出、正常退出",
+  "author": "SeltranBox",
+  "engine": { "lang": "javascript", "minRuntime": "1.0.0", "profile": "es6" },
+  "main": "main.js",
+  "capabilities": ["log", "timer", "storage", "files.read", "files.write"],
+  "optionalCapabilities": [],
+  "permissions": [],
+  "limits": {
+    "timeoutMs": 30000, "maxMemoryMb": 64, "maxThreads": 2,
+    "maxApiCallsPerMin": 120, "maxFileWriteBytes": 65536, "maxLogLines": 1000
+  },
+  "lifecycle": { "restartOnCrash": false, "maxRestarts": 2, "keepAlive": false },
+  "assets": ["assets/**/*"],
+  "config": { "defaults": "config/default.json", "userEditable": true },
+  "build": { "apk": { "enabled": false } }
+}

@@ -1,0 +1,31 @@
+{
+  "schema": "seltranbox/3",
+  "id": "com.seltranbox.capturedemo",
+  "name": "抓包示例 · HAR 录制与本地代理",
+  "version": "1.0.0",
+  "description": "演示自录模式、域名白名单预检、本地 HTTP 代理启停与 HAR 导出",
+  "author": "SeltranBox",
+  "engine": { "lang": "javascript", "minRuntime": "1.2.0", "profile": "es6" },
+  "main": "main.js",
+  "capabilities": ["log", "timer", "files.write", "net.http", "capture.self", "capture.proxy"],
+  "optionalCapabilities": [],
+  "permissions": [],
+  "limits": {
+    "timeoutMs": 90000, "maxMemoryMb": 64, "maxThreads": 2,
+    "maxApiCallsPerMin": 200, "maxFileWriteBytes": 262144, "maxLogLines": 2000,
+    "maxRequestsPerRun": 30, "maxBodyBytes": 1048576,
+    "maxCrawlPages": 10, "maxCaptureBytes": 8388608,
+    "requestTimeoutMs": 10000, "maxConcurrent": 2,
+    "minDelayMs": 300, "maxRedirects": 3
+  },
+  "lifecycle": { "restartOnCrash": false, "maxRestarts": 0, "keepAlive": false },
+  "config": { "defaults": "config/default.json", "userEditable": true },
+  "network": {
+    "allowHosts": ["example.com"],
+    "respectRobots": true,
+    "userAgent": "SeltranBox-CaptureDemo/1.0 (+contact: owner)",
+    "followRedirects": true,
+    "selfCapture": true
+  },
+  "build": { "apk": { "enabled": false } }
+}

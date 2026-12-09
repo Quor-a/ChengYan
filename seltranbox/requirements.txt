@@ -1,0 +1,13 @@
+# SeltranBox v1.3 运行依赖
+# 安装：pip install -r requirements.txt
+#
+# 最小可用（脚本执行 / HTTP / HTML 解析）：
+requests>=2.31,<3
+beautifulsoup4>=4.12,<5
+lxml>=4.9                 # 可选，缺失时自动降级 html.parser
+
+# AI 工具层新增能力：
+websocket-client>=1.6     # net.ws / ws.exchange
+cryptography>=41.0        # capture.mitm 本地 CA 与动态签发
+
+# 服务器本身（MCP stdio / HTTP /invoke）只用 Python 标准库，无需额外依赖

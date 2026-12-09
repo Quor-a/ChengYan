@@ -1,0 +1,7 @@
+[
+  { "name": "启动应用", "cap": "app.launch" },
+  { "name": "查找控件", "cap": "ui.read" },
+  { "name": "点击/输入", "cap": "ui.action" },
+  { "name": "截图留证", "cap": "screen.capture" },
+  { "name": "写出报告", "cap": "files.write" }
+]

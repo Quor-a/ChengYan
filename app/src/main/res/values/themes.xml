@@ -1,0 +1,21 @@
+<resources>
+    <!-- 磨砂黑主题：状态栏/导航栏/窗口底色全部对齐 #2C2F35，
+         状态栏图标改为浅色（windowLightStatusBar=false），否则白字看不见。 -->
+    <style name="Theme.Seltran" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:statusBarColor">@color/paper</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/paper</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+
+    <!-- 外部应用申请接入 Seltran 时的确认页：浮层式、半透明、不进最近任务 -->
+    <style name="Theme.Seltran.PermissionDialog" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+</resources>

@@ -1,0 +1,24 @@
+*.iml
+.gradle/
+build/
+local.properties
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 构建产物 / 日志
+*.apk
+build_*.log
+test_*.log
+
+# 本地交叉编译实验目录（不参与 APK 构建；现役用户空间是预编译 Alpine 3.24 rootfs）
+toolchain/
+userspace-build/
+.wb-tmp/
+
+# SeltranBox 脚本匣：PC 侧运行时的**工作目录**与 Python 缓存不进版本库
+# （.seltranbox/ 里是 runs/<runId>/ 的产物与 AI 生成的临时包，随时可重建）
+seltranbox/.seltranbox/
+__pycache__/
+*.pyc

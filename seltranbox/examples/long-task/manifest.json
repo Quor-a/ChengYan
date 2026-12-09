@@ -1,0 +1,21 @@
+{
+  "schema": "seltranbox/3",
+  "id": "com.seltranbox.longtask",
+  "name": "长任务（可停止示例）",
+  "version": "1.0.0",
+  "description": "每 500ms 写一次进度，用来验证 ps / stop / onStop 钩子 / 日志刷盘",
+  "author": "SeltranBox",
+  "engine": { "lang": "javascript", "minRuntime": "1.0.0", "profile": "es6" },
+  "main": "main.js",
+  "hooks": { "onStop": "hooks/on_stop.js", "onError": "hooks/on_error.js" },
+  "capabilities": ["log", "timer", "files.write"],
+  "optionalCapabilities": [],
+  "permissions": [],
+  "limits": {
+    "timeoutMs": 120000, "maxMemoryMb": 64, "maxThreads": 2,
+    "maxApiCallsPerMin": 600, "maxFileWriteBytes": 65536, "maxLogLines": 2000
+  },
+  "lifecycle": { "restartOnCrash": false, "maxRestarts": 0, "keepAlive": false },
+  "config": { "defaults": "config/default.json", "userEditable": true },
+  "build": { "apk": { "enabled": false } }
+}

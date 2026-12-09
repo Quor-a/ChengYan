@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Seltran 图标：全身体态的黑猫吉祥物（米白脸 + 橘色鼻尖，尾巴尖一点橘）。
+     纸感浅底（背景层 vector）+ 深墨前景（icon 前景 PNG，多密度 108dp）。
+     前景内容压在 60% 安全区内 —— 圆形 / 方圆 / 水滴遮罩都不会切掉耳朵与尾巴；
+     单色层给 Android 13+ 主题图标用（纯白剪影，系统按壁纸染色）。
+     三个文件（foreground / monochrome / brand_cat）都由 scripts/make_icons.py 从同一张原图生成。 -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
+</adaptive-icon>

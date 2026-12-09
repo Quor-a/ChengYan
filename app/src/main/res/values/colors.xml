@@ -1,0 +1,14 @@
+<resources>
+    <!-- Seltran配色：一整块朦胧磨砂玻璃。
+         窗口底色必须与 Compose 端 Paper 完全一致，否则冷启会闪一下别的颜色。
+         🔴 这里**不能写黑**：底一旦压到 #0F~#18，颗粒无处落脚，整屏塌成“一片黑”。
+         🔴 也**不能写半透明白**（历史值 glass=#12FFFFFF）：那等于把“透明玻璃”写进主题，
+            弹窗/菜单一出来就是透明片。面一律用实体灰。 -->
+    <color name="paper">#ECEDEF</color>
+    <color name="ink">#17191C</color>
+    <color name="accent">#17191C</color>
+    <!-- 面：实体灰，不是白 alpha -->
+    <color name="glass">#F2F3F5</color>
+    <color name="line">#14000000</color>
+
+</resources>

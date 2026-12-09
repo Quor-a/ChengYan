@@ -1,0 +1,18 @@
+{
+  "_comment": "把 <项目绝对路径> 换成你解压后的目录，然后合并到 Claude Desktop / Cursor 的 mcpServers 配置里。Windows 路径用正斜杠。",
+  "mcpServers": {
+    "seltranbox": {
+      "command": "python3",
+      "args": [
+        "<项目绝对路径>/runtime/aitools/server.py",
+        "--stdio"
+      ],
+      "env": {
+        "PYTHONPATH": "<项目绝对路径>/runtime"
+      }
+    }
+  },
+  "_optional": {
+    "SELTRANBOX_RESTRICTED": "设为 1 即切回限制模式（白名单必填 / 逐项授权 / 脱敏）"
+  }
+}
