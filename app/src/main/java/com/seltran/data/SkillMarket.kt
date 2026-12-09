@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import com.seltran.core.SeltranUa
 
 /**
  * Skills 市场（Seltran独立自研，不依赖任何第三方项目）。
@@ -337,7 +338,7 @@ object SkillMarket {
             connectTimeout = 10_000
             readTimeout = 30_000
             setRequestProperty("Accept", "application/json, text/plain, */*")
-            setRequestProperty("User-Agent", "Seltran/1.9 SkillMarket")
+            setRequestProperty("User-Agent", "${SeltranUa.value} SkillMarket")
             instanceFollowRedirects = true
         }
 

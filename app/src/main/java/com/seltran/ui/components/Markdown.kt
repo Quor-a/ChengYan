@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.*
 import com.seltran.ui.theme.*
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.gestures.detectTapGestures
+import com.seltran.core.SeltranUa
 
 /** 轻量 Markdown 解析结果节点。 */
 sealed interface MdNode {
@@ -597,7 +598,7 @@ private fun MdImage(img: MdNode.Image) {
             withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val conn = java.net.URL(img.url).openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 8000; conn.readTimeout = 15000
-                conn.setRequestProperty("User-Agent", "Seltran/1.9")
+                conn.setRequestProperty("User-Agent", SeltranUa.value)
                 val bytes = conn.inputStream.use { it.readBytes() }
                 conn.disconnect()
                 val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -56,6 +56,7 @@ import com.seltran.ui.theme.Line
 import com.seltran.ui.theme.Ok
 import com.seltran.ui.theme.Paper2
 import com.seltran.ui.theme.Paper3
+import com.seltran.core.SeltranUa
 
 // ════════════════════════════════════════════════════════════════════
 // 可视化弹窗：可操作的表单浮层（要一组结构化结果）
@@ -357,7 +358,7 @@ private fun PopupImage(url: String) {
                 val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 6000
                 conn.readTimeout = 12000
-                conn.setRequestProperty("User-Agent", "Seltran/1.9")
+                conn.setRequestProperty("User-Agent", SeltranUa.value)
                 val bytes = conn.inputStream.use { it.readBytes() }
                 conn.disconnect()
                 val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }

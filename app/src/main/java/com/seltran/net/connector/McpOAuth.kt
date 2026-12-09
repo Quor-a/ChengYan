@@ -11,6 +11,7 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import com.seltran.core.SeltranUa
 
 /**
  * MCP OAuth 2.0 + PKCE（完整移植自 上游 SeltranMcpOAuth，去品牌化）。
@@ -595,7 +596,7 @@ object McpOAuth {
             // OAuth 端点（GitHub 尤其）按 Accept 决定回 JSON 还是 form 编码；
             // 同时带上 UA，少数反代/风控会拒绝空或默认的 Dalvik UA。
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "Seltran/1.9.76")
+            setRequestProperty("User-Agent", SeltranUa.value)
         }
 
     private fun get(url: String): String = open(url).let { c ->

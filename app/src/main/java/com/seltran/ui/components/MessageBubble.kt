@@ -58,6 +58,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import androidx.compose.foundation.layout.widthIn
+import com.seltran.core.SeltranUa
 
 private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
@@ -2462,7 +2463,7 @@ private fun UiCardThumb(url: String, label: String = "") {
             bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 6000; conn.readTimeout = 12000
-                conn.setRequestProperty("User-Agent", "Seltran/1.9")
+                conn.setRequestProperty("User-Agent", SeltranUa.value)
                 val bytes = conn.inputStream.use { it.readBytes() }
                 conn.disconnect()
                 val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }

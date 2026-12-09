@@ -81,7 +81,7 @@ object BrowserTools {
                         "\n· auth{do:\"set|remove|list\",host,user,password}：HTTP Basic/Digest 认证凭据。" +
                         "\n· download{url}：把这个地址交给系统下载器。" +
                         "\n· net：联网状态（连接类型/是否可达外网/代理）+ 最近下载。" +
-                        "\n\n【抓数据（v1.9.81 新增，跑在真实页面里，带登录态）】" +
+                        "\n\n【抓数据（跑在真实页面里，带登录态）】" +
                         "\n· capture{do}：抓包。do=\"list\" 看最近请求（method/status/类型/耗时/URL），" +
                         "do=\"detail\"{id} 看某条的请求头/请求体/响应体，do=\"curl\"{id} 生成可粘进终端的 cURL，" +
                         "do=\"har\" 导出 HAR，do=\"clear\" 清空。filter 可按 URL 片段过滤，limit 控制条数。" +

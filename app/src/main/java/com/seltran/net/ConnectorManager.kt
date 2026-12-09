@@ -3,6 +3,7 @@ package com.seltran.net
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import com.seltran.core.SeltranUa
 
 /**
  * 连接器框架（对标 Dify builtin_tool provider 模型重做）：
@@ -220,7 +221,7 @@ object ConnectorManager {
         conn.connectTimeout = 10_000; conn.readTimeout = 30_000
         conn.setRequestProperty("Accept", "application/json")
         conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-        conn.setRequestProperty("User-Agent", "Seltran/1.9")
+        conn.setRequestProperty("User-Agent", SeltranUa.value)
         conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         conn.disconnect()
@@ -381,7 +382,7 @@ object ConnectorManager {
         // 3) 头
         val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
         conn.connectTimeout = 10_000; conn.readTimeout = 30_000
-        conn.setRequestProperty("User-Agent", "Seltran/1.9")
+        conn.setRequestProperty("User-Agent", SeltranUa.value)
         p.headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
         // 工具级头覆盖 provider 级同名头（例如 GitHub 读文件要 raw、其它工具要 +json）
         t.headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }

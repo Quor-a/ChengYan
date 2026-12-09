@@ -24,6 +24,7 @@ import com.seltran.data.A2uiParser
 import com.seltran.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.seltran.core.SeltranUa
 
 /**
  * A2UI 画布渲染（Compose 原生）——组件树按 id 引用挂到 root，
@@ -435,7 +436,7 @@ private fun ImageOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
             bmp = withContext(Dispatchers.IO) {
                 val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 8000; conn.readTimeout = 15000
-                conn.setRequestProperty("User-Agent", "Seltran/1.9")
+                conn.setRequestProperty("User-Agent", SeltranUa.value)
                 val bytes = conn.inputStream.use { it.readBytes() }
                 conn.disconnect()
                 val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }

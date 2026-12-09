@@ -64,6 +64,7 @@ import com.seltran.ui.theme.Paper3
 import com.seltran.ui.theme.Warn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.seltran.core.SeltranUa
 
 /**
  * AIP 文档排版（Seltran 版，重新设计，不是Canvas）。
@@ -521,7 +522,7 @@ private fun AipImage(ref: String) {
                 bmp = withContext(Dispatchers.IO) {
                     val conn = java.net.URL(ref).openConnection() as java.net.HttpURLConnection
                     conn.connectTimeout = 6000; conn.readTimeout = 12000
-                    conn.setRequestProperty("User-Agent", "Seltran/1.9")
+                    conn.setRequestProperty("User-Agent", SeltranUa.value)
                     val bytes = conn.inputStream.use { it.readBytes() }
                     conn.disconnect()
                     val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
