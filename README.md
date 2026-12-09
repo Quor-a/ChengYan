@@ -10,6 +10,12 @@
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4)](https://developer.android.com/jetpack/compose)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9-7f52ff)](https://kotlinlang.org)
 
+<p align="center">
+  <img src="docs/assets/demo.gif" width="300" alt="Seltran 演示：内置浏览器抓页、SeltranShell 查设备、后台虚拟屏刷抖音">
+</p>
+
+<p align="center"><sub>24 秒实录 · 内置浏览器抓页 → SeltranShell 查设备与运行状态 → 后台虚拟屏刷抖音并出分析表 → 终端</sub></p>
+
 ---
 
 ## 目录
